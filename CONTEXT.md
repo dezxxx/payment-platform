@@ -16,8 +16,9 @@ Project context for humans and LLMs. Read this first before touching anything.
 | 1 - individuals-api | [`individuals-api/CONTEXT.md`](individuals-api/CONTEXT.md) |
 | 2 - person-service | [`person-service/CONTEXT.md`](person-service/CONTEXT.md) |
 | 3 - transaction-service | [`transaction-service/CONTEXT.md`](transaction-service/CONTEXT.md) |
-| 3 - fake-payment-provider | [`fake-payment-provider/CONTEXT.md`](fake-payment-provider/CONTEXT.md) |
 | 4 - currency-rate-service | [`currency-rate-service/CONTEXT.md`](currency-rate-service/CONTEXT.md) |
+| 5 - fake-payment-provider | [`fake-payment-provider/CONTEXT.md`](fake-payment-provider/CONTEXT.md) |
+| 5 - webhook-service | [`webhook-service/CONTEXT.md`](webhook-service/CONTEXT.md) |
 
 ---
 
@@ -39,7 +40,7 @@ because it happens to be there is the easiest way to lose this boundary — see
 `/me` in section 3 of `individuals-api/CONTEXT.md` for where module 1 does exactly that, and why.
 
 The root is deliberately named after the platform, not after one service:
-`transaction-service`, `payment-service`, `webhook-collector-service` and
+`transaction-service`, `payment-service`, `webhook-service` and
 `notification-service` land here in later modules.
 
 ### The whole platform, for later modules
@@ -47,8 +48,8 @@ The root is deliberately named after the platform, not after one service:
 The system the platform grows into. Built: Individuals API (individuals-api),
 Keycloak, Users Service (person-service), Wallets and Payments Service (both in
 transaction-service), Currency Service (currency-rate-service), Fake Payment
-Provider (fake-payment-provider). Not built yet: Webhook Service, Notification
-Service.
+Provider (fake-payment-provider), Webhook Service (webhook-service). Not built yet:
+Notification Service.
 
 | Service | Type | Owns | Talks to |
 |---|---|---|---|
@@ -56,11 +57,11 @@ Service.
 | **Keycloak** | external IAM | credentials, roles, JWT issuing and validation | - |
 | **Users Service** | domain | the business profile: name, country, address | called only through Individuals API |
 | **Wallets Service** | domain | wallets and balances, internal transfers | Kafka consumer |
-| **Payments Service** | domain | deposit, transfer and withdrawal transactions | Fake Payment Provider, Kafka; gets the rates from Individuals API |
+| **Payments Service** | domain | deposit, transfer and withdrawal transactions | Kafka (the gateway only through Webhook Service); gets the rates from Individuals API |
 | **Currency Service** | utility | exchange rates from an external provider | called only by Individuals API |
-| **Webhook Service** | integration | inbound webhooks from the provider | publishes to Kafka, processes nothing itself |
+| **Webhook Service** | integration | the integration with the payment gateway, both ways: a Kafka request → a REST call to the gateway, the gateway's signed webhook → a Kafka event | Kafka, Fake Payment Provider; processes no money itself |
 | **Notification Service** | infrastructure | user notifications, plus a REST API to read them | Kafka consumer |
-| **Fake Payment Provider** | external stub | imitates a real payment gateway, answers by webhook | - |
+| **Fake Payment Provider** | external stub | imitates a real payment gateway: merchants, operations, outcome after a delay, signed webhooks; its own PostgreSQL | sends webhooks to the merchant's address (webhook-service) |
 
 How money moves today (details: `transaction-service/CONTEXT.md`):
 
@@ -74,6 +75,12 @@ How money moves today (details: `transaction-service/CONTEXT.md`):
 - **Withdrawal**: `/confirm` debits `amount + fee` as a reserve and writes a
   `PENDING` transaction and `WithdrawalRequested` in one database transaction;
   `WithdrawalCompleted` keeps the reserve, `WithdrawalFailed` returns it.
+
+The provider's answers reach Kafka through webhook-service: it takes `DepositRequested` /
+`WithdrawalRequested`, calls the gateway over REST, and turns the gateway's signed webhook into
+`*Completed` / `*Failed`; a refusal of the gateway at once becomes `*Failed` too. How a gateway
+failure is told from an unknown outcome, and why an unknown one never ends as `FAILED`, is in
+`webhook-service/CONTEXT.md` §2.
 
 Two integration styles coexist on purpose: synchronous REST where an answer is
 needed now, Kafka where the work can finish later. Compensation exists because
@@ -311,6 +318,8 @@ Host ports of the whole stack. Values live in `.env`, never in
 | nexus | 8083 | 8081 |
 | currency-rate-service | 8088 | 8088 |
 | currency-postgres | 5437 | 5432 |
+| provider-postgres | 5438 | 5432 |
+| webhook-service | 8089 | 8089 |
 | transaction-postgres-0-exporter, -1-exporter | - | 9187 |
 | prometheus | 9090 | 9090 |
 | tempo | 3200, 4318 | 3200, 4318 |
@@ -346,8 +355,11 @@ payment-platform/              a Git root, NOT a Gradle project
 │                              its C4 diagrams in diagrams-c4/
 ├── transaction-service/       wallets and transactions (module 3); also publishes transaction-service-client
 │                              and transaction-service-events -> Nexus; its C4 diagrams in diagrams-c4/
-├── fake-payment-provider/     the payment provider stub (module 3): answers the Kafka requests of transaction-service
-└── currency-rate-service/     exchange rates (module 4); also publishes currency-rate-service-client -> Nexus;
+├── currency-rate-service/     exchange rates (module 4); also publishes currency-rate-service-client -> Nexus;
+│                              its C4 diagrams in diagrams-c4/
+├── fake-payment-provider/     the payment gateway imitation (module 5), its own PostgreSQL; also publishes
+│                              fake-payment-provider-client -> Nexus; its C4 diagrams in diagrams-c4/
+└── webhook-service/           the integration with the gateway (module 5): Kafka ⇄ REST and webhooks, no database;
                                its C4 diagrams in diagrams-c4/
 ```
 
@@ -358,7 +370,7 @@ artifact: a module can be built, versioned and deployed without the others.
 
 individuals-api reads `gradle/libs.versions.toml` as
 `from(files("../gradle/libs.versions.toml"))`. person-service, transaction-service,
-currency-rate-service and fake-payment-provider read nothing from outside their
+currency-rate-service, fake-payment-provider and webhook-service read nothing from outside their
 folder: their versions are in their own `build.gradle.kts`.
 
 ---
@@ -368,17 +380,18 @@ folder: their versions are in their own `build.gradle.kts`.
 `make` does all of it: `make` alone starts Nexus, builds the image and starts
 the stack, and `make help` lists the rest. The `Makefile` exists because there
 is no root build to hang the order on. `make verify` runs the whole order from
-scratch (person-service, transaction-service and currency-rate-service
-`clean check`, their clients and the events into Nexus, individuals-api and fake-payment-provider
-`clean build`, images `--no-cache`, stack up);
+scratch (person-service, transaction-service, currency-rate-service and
+fake-payment-provider `clean check`, their clients and the events into Nexus,
+individuals-api and webhook-service `clean build`, images `--no-cache`, stack up);
 `make verify-down` stops the stack first, because the integration tests need
 its memory.
 
 The `Makefile` is one file in blocks: the platform (stack, `verify`), all
 modules (`build`, `test`, `it`, `check`, `publish`, `clean`), then one block per
 module with the same commands under its prefix - `person-`, `individuals-`,
-`transaction-`, `provider-`, `currency-` - so one module is checked on its own, e.g.
-`make transaction-publish-local`.
+`transaction-`, `provider-`, `currency-`, `webhook-` - so one module is checked on its own, e.g.
+`make transaction-publish-local`. `make provider-db` starts only the gateway database
+(for SQL from the IDE), `make provider-reset-db` wipes only it.
 
 What it runs, for when it is not installed:
 
@@ -536,11 +549,15 @@ flowchart LR
     GRAF --> LOKI
     TS["transaction-service"] -->|5432| TSDB[("transaction-postgres-0 / -1")]
     TS -->|19092| KAFKA["kafka"]
-    FPP["fake-payment-provider"] -->|19092| KAFKA
+    WS["webhook-service"] -->|19092| KAFKA
     TS -->|8081| SR["schema-registry"]
-    FPP -->|8081| SR
+    WS -->|8081| SR
+    WS -->|8086 Basic Auth| FPP["fake-payment-provider"]
+    FPP -->|8089 signed webhook| WS
+    FPP -->|5432| FPPDB[("provider-postgres")]
     PROM -->|scrape 8084| TS
     PROM -->|scrape 8086| FPP
+    PROM -->|scrape 8089| WS
     API -->|8088 service token| CRS["currency-rate-service"]
     CRS -->|8080 JWKS| KC
     CRS -->|5432| CRSDB[("currency-postgres")]
@@ -557,7 +574,9 @@ never call each other; currency-rate-service calls nobody but the rate provider.
 transaction-service (module 3) is called by individuals-api on 8084 with the
 service token (rule 7 of §3) and the user from the token in `X-User-Uid`; the `offerToken` of init travels through
 individuals-api untouched and back in confirm, only transaction-service can
-check it. transaction-service talks to the payment provider only through Kafka.
+check it. transaction-service talks to the payment provider only through Kafka; on
+the other side of Kafka webhook-service is the only service that knows the gateway
+(Basic Auth to it, an HMAC signature on its webhooks).
 
 Two opposite mechanics, and they are easy to confuse. **Prometheus pulls** -
 it walks to the application on a schedule, so the application's address lives
@@ -582,10 +601,12 @@ error anywhere.
 | service token check | compose `KEYCLOAK_URL`, `KEYCLOAK_REALM` of person-service, transaction-service and currency-rate-service → `jwk-set-uri` | the Keycloak and realm that issue the token | host and realm |
 | service role | `realm-export.json` `SERVICE` on `service-account-individuals-api` | `SecurityConfig` `hasRole("SERVICE")` | the name |
 | app port | `application.yml` `server.port` | compose `8081:8081` | the right-hand side |
-| transaction-service scrape | `prometheus.yml` targets `transaction-service:8084`, `fake-payment-provider:8086` | compose service names plus `server.port` | name and port |
+| transaction-service scrape | `prometheus.yml` target `transaction-service:8084` | compose service names plus `server.port` | name and port |
 | currency-rate-service scrape | `prometheus.yml` target `currency-rate-service:8088` | compose service name plus `server.port` | name and port |
-| Kafka inside compose | compose `KAFKA_BOOTSTRAP_SERVERS: kafka:19092` of both services | `KAFKA_ADVERTISED_LISTENERS` `PLAINTEXT://kafka:19092` | host and port |
-| Schema Registry | compose `SCHEMA_REGISTRY_URL: http://schema-registry:8081` of both services | `SCHEMA_REGISTRY_LISTENERS` | the port |
+| Kafka inside compose | compose `KAFKA_BOOTSTRAP_SERVERS: kafka:19092` of transaction-service and webhook-service | `KAFKA_ADVERTISED_LISTENERS` `PLAINTEXT://kafka:19092` | host and port |
+| Schema Registry | compose `SCHEMA_REGISTRY_URL: http://schema-registry:8081` of transaction-service and webhook-service | `SCHEMA_REGISTRY_LISTENERS` | the port |
+| gateway merchant | `.env` `PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET` (webhook-service) | the row in `merchants` of `provider-postgres`, issued by `POST /api/v1/merchants` | all three; after `make provider-reset-db` register again |
+| gateway scrape | `prometheus.yml` targets `fake-payment-provider:8086`, `webhook-service:8089` | compose service names plus `server.port` | name and port |
 
 How this bites: change `server.port` to 8080 and forget `prometheus.yml`. The
 application starts, `/actuator/prometheus` answers, and Prometheus quietly

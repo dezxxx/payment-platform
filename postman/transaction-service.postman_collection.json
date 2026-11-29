@@ -590,7 +590,7 @@
                   "  pm.collectionVariables.set('tries', 0);",
                   "  pm.test('the provider answered: FAILED', () => pm.expect(t.status).to.eql('FAILED'));",
                   "  pm.test('the same transaction', () => pm.expect(t.transactionId).to.eql(pm.collectionVariables.get('declinedId')));",
-                  "  pm.test('the reason of the provider', () => pm.expect(t.failureReason).to.be.a('string').and.not.empty);",
+                  "  pm.test('the reason of the bank: LIMIT_EXCEEDED, the card limit is 10000', () => pm.expect(t.failureReason).to.match(/^LIMIT_EXCEEDED/));",
                   "}"
                 ]
               }

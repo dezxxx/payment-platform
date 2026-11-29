@@ -7,9 +7,9 @@ participant "webhook-service\n(bank adapter)" as WH
 box "fake-payment-provider" #F5F9FF
     participant "SecurityConfig" as Sec
     participant "TransactionService" as TS
-    participant "PaymentMethodStrategy\n(CARD)" as Str
+    participant "PaymentMethodRules\n(CARD)" as Str
     participant "SimulatorScheduler" as Sim
-    participant "WebhookService" as WS
+    participant "OperationOutcomeService" as WS
     database "DB" as DB
 end box
 
@@ -23,7 +23,7 @@ else
     alt invalid body (amount < 0.01, currency, method)
         TS --> WH: 400 VALIDATION_ERROR
     else amount > limit
-        TS -> Str: limit(CARD) = 10 000
+        TS -> Str: checkWithinLimit(CARD): limit 10 000
         TS --> WH: 400 LIMIT_EXCEEDED (nothing written)
     else
         group one DB transaction
@@ -43,10 +43,10 @@ note right of DB: DB error → 500, nothing stored
 
 == simulator: the outcome, once ==
 loop @Scheduled
-    Sim -> Str: delay(CARD) = 3 s
+    Sim -> Str: delayOf(CARD) = 3 s
     group one DB transaction
         Sim -> DB: SELECT PENDING older than 3 s\nFOR UPDATE SKIP LOCKED
-        Sim -> WS: applyResult(SUCCESS)
+        Sim -> WS: finishTransaction(SUCCESS)
         WS -> DB: UPDATE status = SUCCESS WHERE status = PENDING
         WS -> DB: INSERT webhooks OUTBOUND\n(payload, delivered = false, next_attempt_at = now)
         WS -> DB: COMMIT

@@ -33,6 +33,11 @@ scrape_configs:
     static_configs:
       - targets: ["fake-payment-provider:8086"]
 
+  - job_name: "webhook-service"
+    metrics_path: "/actuator/prometheus"
+    static_configs:
+      - targets: ["webhook-service:8089"]
+
   # one target per shard; the shard label lets one Grafana panel draw both
   - job_name: "transaction-shards"
     static_configs:

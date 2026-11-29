@@ -5,51 +5,190 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:8081" },
-    { "key": "transactionServiceUrl", "value": "http://localhost:8084", "description": "Only to warm transaction-service up before the first request through individuals-api." },
-    { "key": "personServiceUrl", "value": "http://localhost:8082", "description": "Only to check that user_uid is the id of the individual person-service stored." },
-    { "key": "keycloakUrl", "value": "http://localhost:8080", "description": "Only for the service token of the two direct person-service checks." },
-    { "key": "currencyRateServiceUrl", "value": "http://localhost:8088", "description": "Only to read the rates a transfer between currencies must carry." },
-    { "key": "realm", "value": "payment-platform" },
-    { "key": "clientId", "value": "individuals-api" },
-    { "key": "clientSecret", "value": "", "description": "KEYCLOAK_CLIENT_SECRET from .env - set it here or pass --env-var clientSecret=... to newman; it is never stored in the collection." },
-    { "key": "serviceToken", "value": "" },
-    { "key": "password", "value": "Str0ngPass!", "description": "The same for both users, to keep the collection short." },
-
-    { "key": "ivanEmail", "value": "ivan.petrov@example.com" },
-    { "key": "ivanAccessToken", "value": "" },
-    { "key": "ivanRefreshToken", "value": "" },
-    { "key": "ivanUserUid", "value": "" },
-
-    { "key": "annaEmail", "value": "anna.smirnova@example.com" },
-    { "key": "annaAccessToken", "value": "" },
-    { "key": "annaRefreshToken", "value": "" },
-    { "key": "annaUserUid", "value": "" },
-
-    { "key": "usdType", "value": "00000000-0000-0000-0000-000000000840", "description": "Wallet types are seeded in transaction-service (V003__seed_wallet_types.sql); no endpoint lists them." },
-    { "key": "eurType", "value": "00000000-0000-0000-0000-000000000978" },
-    { "key": "uahType", "value": "00000000-0000-0000-0000-000000000980" },
-    { "key": "tries", "value": "0", "description": "Counter of the status polling while a transaction is PENDING." },
-    { "key": "ivanMainWallet", "value": "" },
-    { "key": "ivanSavingsWallet", "value": "" },
-    { "key": "ivanDepositOfferToken", "value": "" },
-    { "key": "ivanDepositId", "value": "" },
-    { "key": "ivanWithdrawalOfferToken", "value": "" },
-    { "key": "ivanWithdrawalId", "value": "" },
-    { "key": "ivanTransferOfferToken", "value": "" },
-    { "key": "ivanTransferId", "value": "" },
-    { "key": "ivanTravelEurWallet", "value": "" },
-    { "key": "ivanConversionRate", "value": "" },
-    { "key": "ivanConversionTarget", "value": "" },
-    { "key": "ivanConversionOfferToken", "value": "" },
-    { "key": "ivanConversionId", "value": "" },
-    { "key": "ivanMainUahWallet", "value": "" },
-    { "key": "ivanUahDepositOfferToken", "value": "" },
-    { "key": "ivanUahDepositId", "value": "" },
-    { "key": "uahEurRate", "value": "" },
-    { "key": "uahUsdRate", "value": "" },
-    { "key": "ivanUahConversionOfferToken", "value": "" },
-    { "key": "ivanUahConversionTarget", "value": "" }
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8081"
+    },
+    {
+      "key": "transactionServiceUrl",
+      "value": "http://localhost:8084",
+      "description": "Only to warm transaction-service up before the first request through individuals-api."
+    },
+    {
+      "key": "personServiceUrl",
+      "value": "http://localhost:8082",
+      "description": "Only to check that user_uid is the id of the individual person-service stored."
+    },
+    {
+      "key": "keycloakUrl",
+      "value": "http://localhost:8080",
+      "description": "Only for the service token of the two direct person-service checks."
+    },
+    {
+      "key": "currencyRateServiceUrl",
+      "value": "http://localhost:8088",
+      "description": "Only to read the rates a transfer between currencies must carry."
+    },
+    {
+      "key": "realm",
+      "value": "payment-platform"
+    },
+    {
+      "key": "clientId",
+      "value": "individuals-api"
+    },
+    {
+      "key": "clientSecret",
+      "value": "",
+      "description": "KEYCLOAK_CLIENT_SECRET from .env - set it here or pass --env-var clientSecret=... to newman; it is never stored in the collection."
+    },
+    {
+      "key": "serviceToken",
+      "value": ""
+    },
+    {
+      "key": "password",
+      "value": "Str0ngPass!",
+      "description": "The same for both users, to keep the collection short."
+    },
+    {
+      "key": "ivanEmail",
+      "value": "ivan.petrov@example.com"
+    },
+    {
+      "key": "ivanAccessToken",
+      "value": ""
+    },
+    {
+      "key": "ivanRefreshToken",
+      "value": ""
+    },
+    {
+      "key": "ivanUserUid",
+      "value": ""
+    },
+    {
+      "key": "annaEmail",
+      "value": "anna.smirnova@example.com"
+    },
+    {
+      "key": "annaAccessToken",
+      "value": ""
+    },
+    {
+      "key": "annaRefreshToken",
+      "value": ""
+    },
+    {
+      "key": "annaUserUid",
+      "value": ""
+    },
+    {
+      "key": "usdType",
+      "value": "00000000-0000-0000-0000-000000000840",
+      "description": "Wallet types are seeded in transaction-service (V003__seed_wallet_types.sql); no endpoint lists them."
+    },
+    {
+      "key": "eurType",
+      "value": "00000000-0000-0000-0000-000000000978"
+    },
+    {
+      "key": "uahType",
+      "value": "00000000-0000-0000-0000-000000000980"
+    },
+    {
+      "key": "tries",
+      "value": "0",
+      "description": "Counter of the status polling while a transaction is PENDING."
+    },
+    {
+      "key": "ivanMainWallet",
+      "value": ""
+    },
+    {
+      "key": "ivanSavingsWallet",
+      "value": ""
+    },
+    {
+      "key": "ivanDepositOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanDepositId",
+      "value": ""
+    },
+    {
+      "key": "ivanWithdrawalOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanWithdrawalId",
+      "value": ""
+    },
+    {
+      "key": "ivanTransferOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanTransferId",
+      "value": ""
+    },
+    {
+      "key": "ivanTravelEurWallet",
+      "value": ""
+    },
+    {
+      "key": "ivanConversionRate",
+      "value": ""
+    },
+    {
+      "key": "ivanConversionTarget",
+      "value": ""
+    },
+    {
+      "key": "ivanConversionOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanConversionId",
+      "value": ""
+    },
+    {
+      "key": "ivanMainUahWallet",
+      "value": ""
+    },
+    {
+      "key": "ivanUahDepositOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanUahDepositId",
+      "value": ""
+    },
+    {
+      "key": "uahEurRate",
+      "value": ""
+    },
+    {
+      "key": "uahUsdRate",
+      "value": ""
+    },
+    {
+      "key": "ivanUahConversionOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanUahConversionTarget",
+      "value": ""
+    },
+    {
+      "key": "ivanOverLimitOfferToken",
+      "value": ""
+    },
+    {
+      "key": "ivanOverLimitId",
+      "value": ""
+    }
   ],
   "item": [
     {
@@ -72,7 +211,16 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{baseUrl}}/actuator/health", "host": ["{{baseUrl}}"], "path": ["actuator", "health"] }
+            "url": {
+              "raw": "{{baseUrl}}/actuator/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            }
           }
         },
         {
@@ -262,7 +410,15 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{baseUrl}}/swagger-ui.html", "host": ["{{baseUrl}}"], "path": ["swagger-ui.html"] },
+            "url": {
+              "raw": "{{baseUrl}}/swagger-ui.html",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "swagger-ui.html"
+              ]
+            },
             "description": "Open it in a browser: http://localhost:8081/swagger-ui.html"
           }
         },
@@ -286,7 +442,17 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{baseUrl}}/v3/api-docs/swagger-config", "host": ["{{baseUrl}}"], "path": ["v3", "api-docs", "swagger-config"] }
+            "url": {
+              "raw": "{{baseUrl}}/v3/api-docs/swagger-config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v3",
+                "api-docs",
+                "swagger-config"
+              ]
+            }
           }
         },
         {
@@ -311,7 +477,16 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{baseUrl}}/openapi/individuals-api.yaml", "host": ["{{baseUrl}}"], "path": ["openapi", "individuals-api.yaml"] }
+            "url": {
+              "raw": "{{baseUrl}}/openapi/individuals-api.yaml",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openapi",
+                "individuals-api.yaml"
+              ]
+            }
           }
         }
       ]
@@ -345,8 +520,24 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/registration", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "registration"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/registration",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "registration"
+              ]
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{ivanEmail}}\",\n  \"password\": \"{{password}}\",\n  \"confirmPassword\": \"{{password}}\",\n  \"firstName\": \"Ivan\",\n  \"lastName\": \"Petrov\",\n  \"address\": {\n    \"countryAlpha3\": \"UKR\",\n    \"city\": \"Kyiv\",\n    \"zipCode\": \"01001\",\n    \"addressLine\": \"1 Example St.\"\n  },\n  \"individual\": {\n    \"passportNumber\": \"123456789\",\n    \"phoneNumber\": \"+380441234567\"\n  }\n}"
@@ -381,8 +572,24 @@
           ],
           "request": {
             "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{ivanAccessToken}}" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "me"] }
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
           }
         },
         {
@@ -412,13 +619,27 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
             "body": {
               "mode": "urlencoded",
               "urlencoded": [
-                { "key": "grant_type", "value": "client_credentials" },
-                { "key": "client_id", "value": "{{clientId}}" },
-                { "key": "client_secret", "value": "{{clientSecret}}" }
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials"
+                },
+                {
+                  "key": "client_id",
+                  "value": "{{clientId}}"
+                },
+                {
+                  "key": "client_secret",
+                  "value": "{{clientSecret}}"
+                }
               ]
             },
             "url": "{{keycloakUrl}}/realms/{{realm}}/protocol/openid-connect/token",
@@ -446,10 +667,30 @@
             }
           ],
           "request": {
-            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{serviceToken}}", "type": "string" }] },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{serviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{personServiceUrl}}/api/v1/individuals/{{ivanUserUid}}", "host": ["{{personServiceUrl}}"], "path": ["api", "v1", "individuals", "{{ivanUserUid}}"] },
+            "url": {
+              "raw": "{{personServiceUrl}}/api/v1/individuals/{{ivanUserUid}}",
+              "host": [
+                "{{personServiceUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "individuals",
+                "{{ivanUserUid}}"
+              ]
+            },
             "description": "Straight to person-service: the userUid in the token is the id of the individual it stored."
           }
         },
@@ -468,11 +709,39 @@
             }
           ],
           "request": {
-            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{serviceToken}}", "type": "string" }] },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{serviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
             "method": "PATCH",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"user\": { \"lastName\": \"Petrov-Senior\" }\n}" },
-            "url": { "raw": "{{personServiceUrl}}/api/v1/individuals/{{ivanUserUid}}", "host": ["{{personServiceUrl}}"], "path": ["api", "v1", "individuals", "{{ivanUserUid}}"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user\": { \"lastName\": \"Petrov-Senior\" }\n}"
+            },
+            "url": {
+              "raw": "{{personServiceUrl}}/api/v1/individuals/{{ivanUserUid}}",
+              "host": [
+                "{{personServiceUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "individuals",
+                "{{ivanUserUid}}"
+              ]
+            },
             "description": "The profile changes where it lives. Keycloak keeps its old copy of the name - nobody updates it."
           }
         },
@@ -497,8 +766,24 @@
           ],
           "request": {
             "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{ivanAccessToken}}" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "me"] },
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            },
             "description": "The same access token as before: its family_name claim still says Petrov, yet /me answers Petrov-Senior."
           }
         },
@@ -525,9 +810,28 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/refresh-token", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "refresh-token"] },
-            "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"{{ivanRefreshToken}}\"\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ivanRefreshToken}}\"\n}"
+            }
           }
         },
         {
@@ -551,9 +855,28 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/login", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "login"] },
-            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{ivanEmail}}\",\n  \"password\": \"{{password}}\"\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ivanEmail}}\",\n  \"password\": \"{{password}}\"\n}"
+            }
           }
         }
       ]
@@ -588,8 +911,24 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/registration", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "registration"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/registration",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "registration"
+              ]
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{annaEmail}}\",\n  \"password\": \"{{password}}\",\n  \"confirmPassword\": \"{{password}}\",\n  \"firstName\": \"Anna\",\n  \"lastName\": \"Smirnova\",\n  \"address\": {\n    \"countryAlpha3\": \"UKR\",\n    \"city\": \"Kyiv\",\n    \"zipCode\": \"01001\",\n    \"addressLine\": \"1 Example St.\"\n  },\n  \"individual\": {\n    \"passportNumber\": \"123456789\",\n    \"phoneNumber\": \"+380441234567\"\n  }\n}"
@@ -619,8 +958,24 @@
           ],
           "request": {
             "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{annaAccessToken}}" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "me"] }
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{annaAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
           }
         },
         {
@@ -644,9 +999,28 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/refresh-token", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "refresh-token"] },
-            "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"{{annaRefreshToken}}\"\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{annaRefreshToken}}\"\n}"
+            }
           }
         },
         {
@@ -669,9 +1043,28 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/login", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "login"] },
-            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{annaEmail}}\",\n  \"password\": \"{{password}}\"\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{annaEmail}}\",\n  \"password\": \"{{password}}\"\n}"
+            }
           }
         }
       ]
@@ -698,8 +1091,24 @@
           ],
           "request": {
             "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer {{ivanAccessToken}}" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "me"] }
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
           }
         }
       ]
@@ -728,8 +1137,24 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/registration", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "registration"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/registration",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "registration"
+              ]
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"mismatch@example.com\",\n  \"password\": \"Str0ngPass!\",\n  \"confirmPassword\": \"Different1!\",\n  \"firstName\": \"Ivan\",\n  \"lastName\": \"Petrov\",\n  \"address\": {\n    \"countryAlpha3\": \"UKR\",\n    \"city\": \"Kyiv\",\n    \"zipCode\": \"01001\",\n    \"addressLine\": \"1 Example St.\"\n  },\n  \"individual\": {\n    \"passportNumber\": \"123456789\",\n    \"phoneNumber\": \"+380441234567\"\n  }\n}"
@@ -752,8 +1177,24 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/registration", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "registration"] },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/registration",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "registration"
+              ]
+            },
             "body": {
               "mode": "raw",
               "raw": "{\n  \"email\": \"{{ivanEmail}}\",\n  \"password\": \"{{password}}\",\n  \"confirmPassword\": \"{{password}}\",\n  \"firstName\": \"Ivan\",\n  \"lastName\": \"Petrov\",\n  \"address\": {\n    \"countryAlpha3\": \"UKR\",\n    \"city\": \"Kyiv\",\n    \"zipCode\": \"01001\",\n    \"addressLine\": \"1 Example St.\"\n  },\n  \"individual\": {\n    \"passportNumber\": \"123456789\",\n    \"phoneNumber\": \"+380441234567\"\n  }\n}"
@@ -777,9 +1218,28 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/login", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "login"] },
-            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{annaEmail}}\",\n  \"password\": \"WrongPassword1!\"\n}" },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{annaEmail}}\",\n  \"password\": \"WrongPassword1!\"\n}"
+            },
             "description": "Keycloak answers 400 invalid_grant; we answer 401 - the caller is wrong, not us."
           }
         },
@@ -801,9 +1261,28 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/refresh-token", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "refresh-token"] },
-            "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"not-a-real-token\"\n}" }
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh-token"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"not-a-real-token\"\n}"
+            }
           }
         },
         {
@@ -827,7 +1306,18 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "me"] }
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
           }
         },
         {
@@ -846,8 +1336,24 @@
           ],
           "request": {
             "method": "GET",
-            "header": [{ "key": "Authorization", "value": "Bearer not.a.jwt" }],
-            "url": { "raw": "{{baseUrl}}/api/v1/auth/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "auth", "me"] }
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer not.a.jwt"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
           }
         }
       ]
@@ -1182,6 +1688,198 @@
         },
         {
           "name": "Ivan - Main USD balance is 1000",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('balance 1000', () => pm.expect(pm.response.json().balance).to.eql(1000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/wallets/{{ivanMainWallet}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "wallets",
+                "{{ivanMainWallet}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Ivan - deposit init, 20000.00: over the card limit of the bank",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('tries', 0);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK: the platform has no limit of its own, the bank decides', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('ivanOverLimitOfferToken', pm.response.json().offerToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/deposit/init",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "transactions",
+                "deposit",
+                "init"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 20000\n}"
+            }
+          }
+        },
+        {
+          "name": "Ivan - deposit confirm over the limit, PENDING until the bank answers",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('PENDING', () => pm.expect(t.status).to.eql('PENDING'));",
+                  "pm.collectionVariables.set('ivanOverLimitId', t.transactionId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/deposit/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "transactions",
+                "deposit",
+                "confirm"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerToken\": \"{{ivanOverLimitOfferToken}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Ivan - over-the-limit deposit status, wait for FAILED LIMIT_EXCEEDED",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (Number(pm.collectionVariables.get('tries') || 0) > 0) { setTimeout(() => {}, 500); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
+                  "if (t.status === 'PENDING' && tries < 120) {",
+                  "  pm.collectionVariables.set('tries', tries + 1);",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('tries', 0);",
+                  "  pm.test('the bank refused at once: FAILED', () => pm.expect(t.status).to.eql('FAILED'));",
+                  "  pm.test('the reason is the bank's: LIMIT_EXCEEDED', () => pm.expect(t.failureReason).to.match(/^LIMIT_EXCEEDED/));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/{{ivanOverLimitId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "transactions",
+                "{{ivanOverLimitId}}",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Ivan - Main USD balance is still 1000 after the refused deposit",
           "event": [
             {
               "listen": "test",
@@ -2347,7 +3045,16 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{baseUrl}}/actuator/prometheus", "host": ["{{baseUrl}}"], "path": ["actuator", "prometheus"] }
+            "url": {
+              "raw": "{{baseUrl}}/actuator/prometheus",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "prometheus"
+              ]
+            }
           }
         }
       ]

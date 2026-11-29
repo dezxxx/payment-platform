@@ -6,17 +6,17 @@ skinparam linetype ortho
 entity merchants {
     * id : bigserial <<PK>>
     --
-    * merchant_id : varchar(50) <<UNIQUE>>
-    * secret_key : varchar(255) BCrypt hash
-    * webhook_secret : bytea AES-GCM cipher
-    name : varchar(100)
+    * login : varchar(50) <<UNIQUE>> merchantId in the API
+    * secret_key_hash : varchar(255) BCrypt hash
+    * webhook_secret_encrypted : bytea AES-GCM cipher
+    * name : varchar(100)
     * created_at : timestamptz = now()
 }
 
 entity transactions {
     * id : bigserial <<PK>>
     --
-    * uid : uuid <<UNIQUE>>
+    * uid : uuid <<UNIQUE>> = uuidv7()
     * merchant_id : bigint <<FK>>
     * external_id : varchar(100)
     * amount : numeric(18,2) CHECK > 0
@@ -31,12 +31,13 @@ entity transactions {
     ..
     UNIQUE (merchant_id, external_id)
     INDEX (merchant_id, created_at)
+    INDEX (created_at) WHERE PENDING
 }
 
 entity payouts {
     * id : bigserial <<PK>>
     --
-    * uid : uuid <<UNIQUE>>
+    * uid : uuid <<UNIQUE>> = uuidv7()
     * merchant_id : bigint <<FK>>
     * external_id : varchar(100)
     * amount : numeric(18,2) CHECK > 0
@@ -49,6 +50,7 @@ entity payouts {
     ..
     UNIQUE (merchant_id, external_id)
     INDEX (merchant_id, created_at)
+    INDEX (created_at) WHERE PENDING
 }
 
 entity webhooks {
@@ -67,7 +69,6 @@ entity webhooks {
     * created_at : timestamptz = now()
     delivered_at : timestamptz
     ..
-    INDEX (event_type, entity_id)
     INDEX (next_attempt_at) WHERE OUTBOUND AND NOT delivered
 }
 

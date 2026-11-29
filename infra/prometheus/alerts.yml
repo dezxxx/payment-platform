@@ -81,3 +81,54 @@ groups:
         annotations:
           summary: "An hourly rate update failed"
           description: "No provider gave valid rates or the write failed; the previous rates stay valid until their rate_end_time."
+
+  - name: fake-payment-provider
+    rules:
+      # the platform does not know a finished payment: its operation stays PENDING
+      - alert: ProviderWebhookUndelivered
+        expr: max(provider_webhook_undelivered_oldest_seconds{job="fake-payment-provider"}) > 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A webhook to a merchant has been undelivered for more than 5 minutes"
+          description: "The oldest undelivered webhook is {{ $value | humanizeDuration }} old: the merchant does not take it."
+
+  - name: webhook-service
+    rules:
+      # the bank stayed unavailable after the retries: the operation is FAILED, the user sees it
+      - alert: BankUnavailableFailures
+        expr: sum(increase(webhook_bank_unavailable_failures_total{job="webhook-service"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Operations failed with PROVIDER_UNAVAILABLE"
+          description: "{{ $value | humanize }} operations in the last 5 minutes ended because the bank did not accept them."
+
+      # no call goes to the bank: every request waits for the retries or fails
+      - alert: BankCircuitBreakerOpen
+        expr: max(resilience4j_circuitbreaker_state{job="webhook-service", name="bank", state="open"}) == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "webhook-service cut off the bank"
+          description: "The circuit breaker to the bank has been open for a minute."
+
+      # the bank's outcome is unknown: a person checks the operation in the bank
+      - alert: BankRequestDeadLetters
+        expr: sum by (topic) (increase(webhook_events_dead_letter_total{job="webhook-service"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Requests from {{ $labels.topic }} went to {{ $labels.topic }}-dlt"
+          description: "{{ $value | humanize }} requests in the last 5 minutes: the bank never answered clearly, the operation stays PENDING."
+
+      # someone without the bank's secret calls /webhook/*, or the secrets differ
+      - alert: WebhookSignatureRejected
+        expr: sum(increase(webhook_rejected_total{job="webhook-service", reason="signature"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhooks with a wrong signature"
+          description: "{{ $value | humanize }} webhooks in the last 5 minutes were refused with 401."

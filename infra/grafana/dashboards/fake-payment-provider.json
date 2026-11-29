@@ -1,7 +1,7 @@
 {
   "uid": "fake-payment-provider",
   "title": "fake-payment-provider",
-  "description": "The provider: payments by outcome, requests taken from Kafka, answers published, processing time, lag, JVM and the logs.",
+  "description": "The payment gateway: operations accepted and finished, webhooks to the merchants and the oldest undelivered one, the breaker per merchant, HTTP answers, JVM and the logs.",
   "tags": [
     "payment-platform"
   ],
@@ -16,8 +16,8 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Payments per minute, by operation and outcome",
-      "description": "What the provider decided: deposit or withdrawal, completed or failed.",
+      "title": "Operations finished per minute, by type and status",
+      "description": "SUCCESS from the simulator after the method delay, FAILED from the payment network; once per operation.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -40,16 +40,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (operation, outcome) (increase(provider_payments_total{job=\"fake-payment-provider\"}[1m]))",
-          "legendFormat": "{{operation}} {{outcome}}"
+          "expr": "sum by (type, status) (increase(provider_operations_finished_total{job=\"fake-payment-provider\"}[1m]))",
+          "legendFormat": "{{type}} {{status}}"
         }
       ]
     },
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Requests processed per second, by topic",
-      "description": "Messages the listener took from deposit-requested and withdrawal-requested; an error other than none means the request was not answered.",
+      "title": "API answers per minute, by path and status",
+      "description": "POST and GET of merchants, transactions, payouts and the incoming /webhook/*.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -72,16 +72,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (messaging_source_name, error) (rate(spring_kafka_listener_seconds_count{job=\"fake-payment-provider\"}[1m]))",
-          "legendFormat": "{{messaging_source_name}} {{error}}"
+          "expr": "sum by (uri, status) (increase(http_server_requests_seconds_count{job=\"fake-payment-provider\", uri=~\"/api/.*|/webhook/.*\"}[1m]))",
+          "legendFormat": "{{uri}} {{status}}"
         }
       ]
     },
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Processing time, average by topic",
-      "description": "From taking the request to committing the answer and the offset in one Kafka transaction.",
+      "title": "Webhook delivery attempts per minute",
+      "description": "delivered: the merchant answered 2xx; failed: retried with a growing pause up to 5 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -90,6 +90,38 @@
         "h": 8,
         "w": 12,
         "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(provider_webhook_delivery_attempts_total{job=\"fake-payment-provider\"}[1m]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Oldest undelivered webhook",
+      "description": "How long the platform has not known about a finished payment; 0 when everything is delivered.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
         "y": 8
       },
       "fieldConfig": {
@@ -104,48 +136,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (messaging_source_name) (rate(spring_kafka_listener_seconds_sum{job=\"fake-payment-provider\"}[5m])) / sum by (messaging_source_name) (rate(spring_kafka_listener_seconds_count{job=\"fake-payment-provider\"}[5m]))",
-          "legendFormat": "{{messaging_source_name}}"
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "timeseries",
-      "title": "Answers published per second, by topic",
-      "description": "Answers sent to deposit-completed, deposit-failed, withdrawal-completed and withdrawal-failed.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "fillOpacity": 10
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (messaging_destination_name, error) (rate(spring_kafka_template_seconds_count{job=\"fake-payment-provider\"}[1m]))",
-          "legendFormat": "{{messaging_destination_name}} {{error}}"
+          "expr": "max(provider_webhook_undelivered_oldest_seconds{job=\"fake-payment-provider\"})",
+          "legendFormat": "oldest"
         }
       ]
     },
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Consumer lag, by topic",
-      "description": "Requests waiting for the provider. Stays at 0 while it keeps up.",
+      "title": "Breaker per merchant",
+      "description": "open: the merchant failed too often, its webhooks wait 30 s before the next try.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -168,8 +168,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (topic) (kafka_consumer_fetch_manager_records_lag_max{job=\"fake-payment-provider\"})",
-          "legendFormat": "{{topic}}"
+          "expr": "max by (name, state) (resilience4j_circuitbreaker_state{job=\"fake-payment-provider\"}) == 1",
+          "legendFormat": "{{name}} {{state}}"
         }
       ]
     },
@@ -177,7 +177,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "JVM heap",
-      "description": "Used against the limit.",
+      "description": "Used and max heap.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -213,8 +213,8 @@
     {
       "id": 7,
       "type": "stat",
-      "title": "Payments completed",
-      "description": "Since the start.",
+      "title": "Oldest undelivered now",
+      "description": "Seconds; red after 2 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -227,7 +227,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "s",
           "color": {
             "mode": "thresholds"
           },
@@ -239,8 +239,8 @@
                 "value": null
               },
               {
-                "color": "green",
-                "value": 1
+                "color": "red",
+                "value": 120
               }
             ]
           }
@@ -262,7 +262,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(provider_payments_total{job=\"fake-payment-provider\", outcome=\"completed\"}) or vector(0)",
+          "expr": "max(provider_webhook_undelivered_oldest_seconds{job=\"fake-payment-provider\"}) or vector(0)",
           "instant": true
         }
       ]
@@ -270,8 +270,8 @@
     {
       "id": 8,
       "type": "stat",
-      "title": "Payments failed",
-      "description": "Since the start: the provider refused them.",
+      "title": "Operations SUCCESS",
+      "description": "Since the start.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -296,8 +296,8 @@
                 "value": null
               },
               {
-                "color": "green",
-                "value": 1
+                "color": "red",
+                "value": 1000000000000
               }
             ]
           }
@@ -319,7 +319,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(provider_payments_total{job=\"fake-payment-provider\", outcome=\"failed\"}) or vector(0)",
+          "expr": "sum(provider_operations_finished_total{job=\"fake-payment-provider\", status=\"SUCCESS\"}) or vector(0)",
           "instant": true
         }
       ]
@@ -327,8 +327,8 @@
     {
       "id": 9,
       "type": "stat",
-      "title": "Processing errors",
-      "description": "Requests the listener failed on, since the start.",
+      "title": "Operations FAILED",
+      "description": "Since the start.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -354,7 +354,7 @@
               },
               {
                 "color": "red",
-                "value": 1
+                "value": 1000000000000
               }
             ]
           }
@@ -376,7 +376,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(spring_kafka_listener_seconds_count{job=\"fake-payment-provider\", error!=\"none\"}) or vector(0)",
+          "expr": "sum(provider_operations_finished_total{job=\"fake-payment-provider\", status=\"FAILED\"}) or vector(0)",
           "instant": true
         }
       ]
@@ -384,8 +384,8 @@
     {
       "id": 10,
       "type": "stat",
-      "title": "Consumer lag now",
-      "description": "Requests not taken yet.",
+      "title": "Failed deliveries",
+      "description": "Webhook attempts the merchant did not take, last hour.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -433,7 +433,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(kafka_consumer_fetch_manager_records_lag_max{job=\"fake-payment-provider\"} >= 0) or vector(0)",
+          "expr": "sum(increase(provider_webhook_delivery_attempts_total{job=\"fake-payment-provider\", result=\"failed\"}[1h])) or vector(0)",
           "instant": true
         }
       ]
@@ -469,7 +469,7 @@
       "id": 12,
       "type": "logs",
       "title": "All logs",
-      "description": "Every line of the provider.",
+      "description": "A line opens its trace in Tempo.",
       "datasource": {
         "type": "loki",
         "uid": "loki"

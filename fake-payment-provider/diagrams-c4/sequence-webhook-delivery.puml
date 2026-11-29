@@ -5,7 +5,7 @@ skinparam responseMessageBelowArrow true
 
 box "fake-payment-provider" #F5F9FF
     participant "WebhookDeliveryScheduler" as Del
-    participant "WebhookSigner\n+ SecretEncryptor" as Sig
+    participant "WebhookSigner\n+ WebhookSecretEncryptor" as Sig
     database "DB" as DB
 end box
 participant "webhook-service\n(bank adapter)" as WH

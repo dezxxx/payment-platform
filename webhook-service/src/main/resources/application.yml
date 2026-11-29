@@ -1,0 +1,116 @@
+server:
+  port: 8089
+
+spring:
+  application:
+    name: webhook-service
+  web:
+    locale: en
+    locale-resolver: fixed
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    properties:
+      schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+      avro.use.logical.type.converters: true
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      # the outcome counts as sent only when every in-sync replica has it
+      acks: all
+      properties:
+        enable.idempotence: true
+        # send() waits for the topic's metadata up to this long before send-timeout starts; the default is 60 s
+        max.block.ms: 5000
+    consumer:
+      group-id: webhook-service
+      auto-offset-reset: earliest
+      isolation-level: read_committed
+      # the offset is committed by the container after the bank answered
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: io.confluent.kafka.serializers.KafkaAvroDeserializer
+        specific.avro.reader: true
+    listener:
+      ack-mode: record
+      observation-enabled: true
+    template:
+      observation-enabled: true
+
+webhook:
+  # the bank and our merchant account in it; the three values come from POST /api/v1/merchants of the bank
+  bank:
+    url: ${PROVIDER_URL:http://localhost:8086}
+    merchant-id: ${PROVIDER_MERCHANT_ID:}
+    secret-key: ${PROVIDER_SECRET_KEY:}
+    webhook-secret: ${PROVIDER_WEBHOOK_SECRET:}
+    connect-timeout: 2s
+    read-timeout: 10s
+    # deposits from the platform are card payments; payouts are always BANK_TRANSFER at the bank
+    deposit-method: CARD
+  # /webhook/* is open to anyone: a larger body is refused before it is read into memory
+  receiver:
+    max-body-size: 64KB
+  # where the bank sends the outcome: this service, as the bank reaches it
+  notification:
+    transaction-url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/webhook/transaction
+    payout-url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/webhook/payout
+  # the answer of the bank to our POST (decision 11)
+  retry:
+    # 401 or connection refused: the bank created nothing; then *Failed PROVIDER_UNAVAILABLE
+    unavailable:
+      max-attempts: 8
+      first-delay: 1s
+      max-delay: 30s
+    # timeout, broken connection, 5xx: outcome unknown; the same externalId again, then DLT
+    unknown-outcome:
+      max-attempts: 20
+      delay: 30s
+  # the webhook is answered 200 only after Kafka took the event, 503 otherwise
+  kafka:
+    send-timeout: 10s
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      bank:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 1
+        # only a broken call counts; 4xx is the bank's answer, not a failure
+        record-exceptions:
+          - org.springframework.web.client.HttpServerErrorException
+          - org.springframework.web.client.ResourceAccessException
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info,prometheus,metrics"
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    annotations:
+      enabled: true
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+logging:
+  structured:
+    format:
+      console: ecs

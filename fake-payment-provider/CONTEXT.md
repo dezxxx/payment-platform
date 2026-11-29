@@ -1,35 +1,345 @@
 # CONTEXT - fake-payment-provider
 
-Module 3. Shared rules, ports and how the platform is started: [`CONTEXT.md`](../CONTEXT.md).
-The events, the topics and the whole deposit / withdrawal flow: [`transaction-service/CONTEXT.md`](../transaction-service/CONTEXT.md).
+Shared rules, ports and how the platform is started: [`CONTEXT.md`](../CONTEXT.md).
+The C4 diagrams of this service: [`diagrams-c4/`](diagrams-c4/) - container, component, tables and one sequence per flow.
 
 ---
 
 ## 1. What it is
 
-The stand-in for an external payment provider. transaction-service publishes `DepositRequested` and
-`WithdrawalRequested`; this service reads them and answers `*Completed` or `*Failed`. No card is charged
-and no bank is called: the answer depends only on the amount.
+The imitation of an **external payment gateway**: a system that does not belong to the platform and is written here
+only because no real one is available. It has its own database, its own REST API with its own authentication, and it
+knows nothing of Kafka, Keycloak, `user_uid` or the transaction shards. It shares no code with the platform.
 
-## 2. Decisions
+What it imitates, and nothing more:
 
-| Decision | Value |
+1. accept an operation and answer **201 `PENDING`** (accepted, the outcome comes later);
+2. refuse at once: **400** over the method limit, an invalid request, a conflicting repeat; **401** without valid credentials;
+3. after the delay of the payment method, set **`SUCCESS`** (the simulator of the payment network);
+4. take an outcome from the payment network on `/webhook/*` (signed), which is how **`FAILED`** happens;
+5. send the outcome to the merchant as a signed webhook on its `notificationUrl` and repeat until it is delivered;
+6. show the merchant its own operations.
+
+**No balances, no accounts, no currency bookkeeping.** Money exists only in the platform's wallets; the gateway only
+confirms. Every branch of the integration (success, refusal, unknown outcome, repeat, duplicate) can be checked without
+balances, and a refusal "not enough money on the card" is not imitated: refusals come from the limit and from a `FAILED`
+of the network.
+
+Who talks to it: **webhook-service** is the only platform service that knows the gateway, in both directions (an
+Anti-Corruption Layer: the gateway's format is translated in one place). The platform is **one merchant**.
+
+Rejected:
+- accepting the gateway's webhook in transaction-service - a domain service holding money would be open to the outside;
+- transaction-service calling the gateway itself - the knowledge of the gateway would be spread over two services, and
+  the outbox path of deposits would break;
+- individuals-api calling the gateway on confirm - a deposit is asynchronous through the outbox, and individuals-api has no Kafka.
+
+## 2. Build, package, ports
+
+| | |
 |---|---|
-| Module | its own Gradle build and container (`fake-payment-provider`, port 8086), package `com.dezxxx.provider`; Spring MVC only for health and `/actuator/prometheus`, the work is Kafka |
-| Classes | `kafka/PaymentKafkaConsumer` → `service/PaymentService` → `kafka/PaymentKafkaProducer`; `metrics/PaymentMetrics`; `config/KafkaConfig`, `config/ProviderProperties` |
-| Contract | the `transaction-service-events` jar from Nexus: the Avro classes, `EventTopics`, `TrustedEvents`. The provider never defines an event of its own |
-| Answer | the charge up to `provider.approval-limit` (10000) → `DepositCompleted` / `WithdrawalCompleted`; above → `DepositFailed` "Not enough funds on the card" / `WithdrawalFailed` "The bank refused the payout". The charge of a deposit is `total` (`amount + fee`: the card pays the fee, the wallet gets `amount`), of a withdrawal `amount` (the fee stays with the platform). Every answer carries `transactionId` and `userId` from the request |
-| Delivery | read and answer in one Kafka transaction (`transaction-id-prefix`): the offset is committed with the answer, so a crash never leaves an answer without its offset or the other way round. Exactly-once Kafka → Kafka; `read_committed` consumer |
-| Topics | transaction-service creates them; the provider starts after it (`depends_on: service_healthy`) |
-| Trace | the `traceparent` header of the request continues in the answer: one trace from confirm to finalize |
-| Metrics | `provider_payments_total{operation, outcome}`; Kafka client metrics (lag of the `fake-payment-provider` group) from Spring Boot; Prometheus job `fake-payment-provider` |
+| Module | its own Gradle build, package `com.dezxxx.provider`, Spring MVC, port **8086** |
+| Database | its own PostgreSQL `provider-postgres`, host port **5438**, database / user `provider`; Flyway `V001__create_tables.sql`, `ddl-auto: validate` |
+| Contract | `openapi/fake-payment-provider.yaml`; the server interfaces are generated (`interfaceOnly`, `delegatePattern`, `useBeanValidation`, suffix `Dto`); controllers `rest/*RestControllerV1` implement them |
+| Client | the same contract generates `fake-payment-provider-client` (non-reactive `@HttpExchange` interfaces + DTOs), published to Nexus (`make provider-publish`); webhook-service uses it, the contract lives in one place |
+| Image | the `Dockerfile` builds the jar inside the image; the gateway reads nothing from Nexus |
+| Libraries | Spring Security, Data JPA, Flyway, RestClient (webhook delivery), Resilience4j circuit breaker, Micrometer + Prometheus, OpenTelemetry tracing, springdoc, Lombok |
 
-## 3. Build and tests
+Packages: `rest` (controllers), `service` (business flow), `simulator` (the payment network), `scheduler` (webhook
+delivery), `security` (signature filter), `crypto` (HMAC and AES-GCM), `repository`, `entity`, `mapper`, `metrics`,
+`config` (properties records), `exception`.
 
-```bash
-make provider-test   # unit: PaymentService, PaymentKafkaConsumer
-make provider-it     # PaymentKafkaIT against a real Kafka (Testcontainers), stack down
+## 3. API
+
+Every path, its codes and its bodies are in the contract; Swagger UI on http://localhost:8086/swagger-ui.html.
+
+| Method | Path | Who | Answers |
+|---|---|---|---|
+| `POST` | `/api/v1/merchants` | `ADMIN` | **201** `{merchantId, secretKey, webhookSecret}`, shown once |
+| `POST` | `/api/v1/transactions` | `MERCHANT` | **201** new `PENDING` deposit; **200** the same operation for a repeat |
+| `GET` | `/api/v1/transactions` | `MERCHANT` | **200** own deposits, newest first; `start_date`, `end_date` optional, `page` (0), `size` (20, max 100) |
+| `GET` | `/api/v1/transactions/{id}` | `MERCHANT` | **200**; a foreign or unknown id **404** `Transaction not found` |
+| `POST` | `/api/v1/payouts` | `MERCHANT` | the same as deposits, always `BANK_TRANSFER` |
+| `GET` | `/api/v1/payouts`, `/api/v1/payouts/{id}` | `MERCHANT` | the same as deposits; **404** `Payout not found` |
+| `POST` | `/webhook/transaction`, `/webhook/payout` | the payment network, signed | **200**; unknown id **404**; wrong signature **401**; body over 64 KB or invalid **400** |
+
+Requests:
+
+- `TransactionRequest`: `externalId` (1-100), `amount`, `currency` (`^[A-Z]{3}$`), `method` (`CARD`, `BANK_TRANSFER`),
+  `description` (≤ 255, optional), `notificationUrl`, `metadata` (optional, ≤ 20 string keys → string values).
+- `PayoutRequest`: the same without `method` and `description`.
+- `amount`: minimum `0.01`, at most two decimals (`@Digits(16, 2)`); `BigDecimal` in code, `NUMERIC(18, 2)` in the
+  database. A JSON number without `format: double`: money in a float loses cents.
+- `notificationUrl`: a string, `maxLength: 2048`, pattern `^https?://\S+$`. **Not `format: uri`**: the generator makes
+  it `java.net.URI`, and the `@Size` generated from `maxLength` cannot validate a `URI` - Hibernate Validator fails with
+  HV000030 and every create answers 500.
+- `StatusUpdate` (incoming): `id` (the operation's uid), `status` (`SUCCESS` or `FAILED`; `PENDING` is refused),
+  `reason` (optional), `metadata` (optional).
+
+Answers carry `id` (uid), `merchantId` (the login), `externalId`, the terms, `status`, `createdAt`, `updatedAt`.
+The outgoing webhook to the merchant is `StatusUpdate` plus `externalId` and `metadata`, so the receiver builds its
+event without a database of its own (`metadata.userId` gives the platform its shard).
+
+**Errors**: one body `ErrorResponse {error, message}`.
+
+| `error` | HTTP | When |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | a broken field (`field: reason`, several sorted and joined by `; `), not JSON or an unknown enum (`Request body is not valid JSON`), a bad query parameter, a webhook body over 64 KB |
+| `LIMIT_EXCEEDED` | 400 | over the method limit: `Transfer limit for CARD is 10000.00` |
+| `IDEMPOTENCY_CONFLICT` | 400 | the `externalId` exists with other terms: `externalId order-100 is already used with other data` |
+| `UNAUTHORIZED` | 401 | no or wrong Basic credentials (`WWW-Authenticate: Basic realm="fake-payment-provider"`), wrong webhook signature (`Wrong signature`) |
+| `FORBIDDEN` | 403 | the role does not fit: a merchant registers a merchant, the admin calls the merchant API |
+| `NOT_FOUND` | 404 | a foreign or unknown operation, an unknown path |
+| `METHOD_NOT_ALLOWED` | 405 | e.g. `DELETE /api/v1/transactions/{id}` |
+| `INTERNAL_ERROR` | 500 | anything else; logged at ERROR with the stack trace |
+
+One 400 for every refused request, the reason is in `error`. Rejected: 422 for the limit - `error` already tells the
+cases apart, and the gateway's own spec knows only 400, 401 and 404.
+
+## 4. Merchants and authentication
+
+- **Basic Auth** everywhere except `/webhook/*` and the infrastructure endpoints (`/actuator/health/**`, `info`,
+  `prometheus`, `metrics/**`, `/v3/api-docs/**`, `/openapi/**`, Swagger UI): `permitAll`. Anything else is `denyAll`.
+- **Two roles.** `ADMIN` - one account from the environment (`PROVIDER_ADMIN_USER` / `PROVIDER_ADMIN_PASSWORD`;
+  `@NotBlank`, the gateway does not start without the password), the only one who registers merchants. `MERCHANT` -
+  every row of `merchants`. `AuthService` is the `UserDetailsService`: the admin login gives `ROLE_ADMIN` with a BCrypt
+  hash of the configured password, any other login is looked up in `merchants`.
+- **Registration** `POST /api/v1/merchants {name}`: the gateway generates `merchantId` `m_` + 16 hex, `secretKey`
+  `sk_` + 32 random bytes base64url, `webhookSecret` `whsec_` + 32 random bytes (`SecureRandom`), and shows them **once**.
+  Stored: `login`, `secret_key_hash` (BCrypt), `webhook_secret_encrypted`.
+- **Why the webhook secret is encrypted, not hashed**: the gateway must sign every outgoing webhook with it, so it has
+  to read the secret back; a hash cannot be read back. AES-GCM through `Encryptors.stronger(password, salt)`
+  (`PROVIDER_ENCRYPTION_PASSWORD`, `PROVIDER_ENCRYPTION_SALT` - hex, at least 8 bytes, `@Pattern`): a fresh nonce every
+  time, so two ciphers of one secret differ, and a changed byte fails the decryption. A cipher that does not decrypt
+  (the password or salt changed) → `SecretDecryptionException`; that webhook's attempt is marked failed.
+- **Why a separate webhook secret**: signing with `secretKey` would require storing it in clear. Each direction is set
+  by the gateway: how to call it (its API: Basic Auth) and how it signs what it sends (HMAC). Another gateway would
+  bring its own pair (API key, RSA signature, mTLS); webhook-service absorbs the difference.
+- **The platform's merchant** on a local stand: an empty gateway database → one `POST /api/v1/merchants` by the admin →
+  the three values into `.env` (`PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET`) → restart
+  webhook-service. Again only after the gateway database is wiped. Production: the secrets go to Vault or a Kubernetes
+  Secret.
+
+Rejected:
+- seeding the merchant in a migration - the secret or its hash in git, every change a new migration;
+- the gateway creating the merchant from env at start - the secrets would be invented by the platform, not issued by
+  the gateway;
+- Keycloak for the gateway - the gateway is a foreign system.
+
+## 5. Operations
+
+**Idempotent create.** `UNIQUE (merchant_id, external_id)`; the insert is a native
+`INSERT ... ON CONFLICT (merchant_id, external_id) DO NOTHING` that returns the rows inserted:
+
+- `1` → read the new row → **201**;
+- `0` → read the existing row and compare the terms (`Operation.hasSameTerms`: amount by value - `500` equals `500.00`,
+  currency, `notificationUrl`, metadata - a missing map equals an empty one; deposits also `method` and `description`)
+  → **200** with that operation, or **400** `IDEMPOTENCY_CONFLICT`.
+
+Why not `save()` and catch the unique violation: two identical requests at the same moment (a repeat after a timeout)
+- the second would fail the whole database transaction and get 500 instead of 200. A check in code before the insert
+lets both through. The parallel test sends 8 identical requests at once: one 201, seven 200, one row.
+
+**The limit is checked before anything is read or written** (`PaymentMethodRules.checkWithinLimit`), so a refused
+request stores nothing. The limit is the gateway's rule; the platform does not copy it.
+
+**Reading.** `findOwn(uid)` and `findOwnPage(...)` filter by the authenticated merchant in the query
+(`findByUidAndMerchantId`), so a foreign operation does not exist for the caller: **404**, not 403 - a 403 would confirm
+that the id exists. Lists: `created_at BETWEEN :from AND :to`, newest first. A missing date becomes an open bound
+(`CreatedAtRange`: `1970-01-01` .. `9999-12-31T23:59:59Z`). Not `:from IS NULL OR ...`: a NULL parameter has no type
+and PostgreSQL fails with "could not determine data type of parameter".
+
+**Identifiers.** Outside only `uid UUID` (`DEFAULT uuidv7()`, PostgreSQL 18: grows with time, so the index appends at
+the end); inside `id BIGSERIAL` for keys. Sequential ids outside could be enumerated. All times `TIMESTAMPTZ`, Hibernate
+`jdbc.time_zone: UTC`.
+
+## 6. The payment network (simulator) and the outcome
+
+**Method rules** - data, not a Strategy: the methods differ only in numbers, the behaviour is one. A Strategy comes when
+a method gets behaviour of its own.
+
+| Method | Limit | Delay to `SUCCESS` |
+|---|---|---|
+| `CARD` | 10000 | 3 s |
+| `BANK_TRANSFER` | 100000 | 15 s |
+
+From `provider.methods` in `application.yml`; without a rule for every method the gateway does not start
+(`IllegalStateException` naming the method). Payouts always go by `BANK_TRANSFER` (`PaymentMethodRules.PAYOUT_METHOD`).
+
+**`SimulatorScheduler.finishDueOperations`**, every second (`provider.simulator.interval`), one database transaction:
+per method, `lockPendingCreatedBefore(method, now - delay, 100)`:
+
+```sql
+SELECT * FROM transactions
+WHERE status = 'PENDING' AND method = :method AND created_at <= :createdBefore
+ORDER BY created_at LIMIT :limit
+FOR UPDATE SKIP LOCKED
 ```
 
-The events jar must be in the local Maven repository (`make transaction-publish-local`) or in Nexus
-(`make transaction-publish`) before the build; the image build reads it from Nexus.
+`SKIP LOCKED`: a second instance takes the next rows instead of waiting; the same for payouts. The condition repeats the
+partial index `idx_*_pending ... WHERE status = 'PENDING'` word for word, otherwise the planner does not use it.
+
+**`OperationOutcomeService`** sets the outcome for both callers - the simulator and the incoming webhook of the network:
+
+1. `finishPending(id, status, PENDING)`: `UPDATE ... SET status = :status WHERE id = :id AND status = 'PENDING'`;
+2. 1 row changed → an OUTBOUND row in `webhooks` (payload = the outgoing `StatusUpdate`, `next_attempt_at = now()`)
+   in **the same** database transaction, and the counter after commit;
+3. 0 rows → the operation already has its outcome: nothing changes, nothing is sent.
+
+**The outcome is set once**, and the delivery of the webhook is a separate record: a webhook that is not delivered never
+changes the status. Rejected: "`SUCCESS` only after the webhook is delivered, 3 failures → `FAILED`" - the money went
+through, and the payment would fail because of the receiver's network.
+
+**Incoming `/webhook/transaction`, `/webhook/payout`** (the network's answer): `findWithLockByUid` (row lock `FOR UPDATE`)
+→ unknown **404**; an INBOUND row with the received body is always kept (audit, even when nothing changes) → then the
+steps above. A repeated or late outcome → **200**, no second OUTBOUND.
+
+## 7. Webhook delivery to the merchant
+
+Outbox style: the row is written with the status, HTTP happens outside any database transaction.
+
+**`WebhookDeliveryScheduler.deliverDueWebhooks`**, every second:
+
+1. **claim** in a short transaction: `lockDueOutbound(50)` -
+   `direction = 'OUTBOUND' AND delivered = false AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED`
+   - and set `next_attempt_at = now + 30 s` (the **lease**): other instances skip these rows, and a crash before the
+   result makes them due again after 30 s;
+2. **sign**: HMAC-SHA256 of the exact stored payload bytes with the merchant's decrypted `webhookSecret`, lowercase hex
+   in `X-Signature`;
+3. **breaker** per merchant (named after its login): open → nothing is sent, nothing is marked, the row waits out its lease;
+4. **POST** to `notificationUrl` (`RestClient`, connect 2 s, read 5 s);
+5. **result** in its own short update: 2xx → `markDelivered` (`delivered = true`, `delivered_at`, `attempts + 1`);
+   anything else → `markFailed` (`attempts + 1`, `last_error` cut to 500 characters - `VARCHAR(500)`, a longer text
+   would fail the update itself - and `next_attempt_at = now + backoff`).
+
+**Backoff** 1 s, 2 s, 4 s ... doubling, at most **5 minutes**. **Repeated until delivered**, not "3 times": after the
+last of 3 attempts the outcome would stay in the gateway and the platform's operation would hang in `PENDING`. The row
+in the database keeps it from being lost, the breaker keeps a dead receiver from being hammered, the gauge of the oldest
+undelivered webhook raises the alarm.
+
+**Breaker** `webhook-delivery`: window 10 calls, at least 5, opens at 50 % failures, open 30 s, then 1 trial call.
+
+Rejected: retry in memory ("async later") - a restart loses the webhook; a separate database for webhooks - the
+gateway's own table is enough.
+
+## 8. Signature of the incoming webhooks
+
+The network signs the body with `PROVIDER_NETWORK_SECRET` (HMAC-SHA256, hex, `X-Signature`). A separate security filter
+chain for `/webhook/**` (`@Order(1)`, no Basic Auth, no session, `permitAll`) with `WebhookSignatureFilter` before
+authorization:
+
+1. read at most `max-body-size` (64 KB) + 1 bytes: `Content-Length` over the limit or more bytes than the limit →
+   **400** `Body is larger than 65536B`, before the body is held in memory. The path is open to anyone, so without a
+   limit one large request could take the memory;
+2. compare the signature of the raw bytes in constant time (`MessageDigest.isEqual`: the response time does not tell how
+   many characters matched) → **401** `Wrong signature`;
+3. pass on a `CachedBodyRequest` so that the controller can read the body again.
+
+The signature is checked on the raw bytes, before any DTO: a re-serialised object would not give the same bytes.
+The filter is not a bean - created in `SecurityConfig` only for this chain, so it never runs on the merchant API.
+
+HTTPS protects the road, not the door: the address of a webhook is public, so the sender must be proved by the
+signature. mTLS is a possible production addition.
+
+## 9. Tables
+
+```
+merchants     id, login UNIQUE, secret_key_hash, webhook_secret_encrypted BYTEA, name, created_at
+transactions  id, uid UNIQUE, merchant_id FK, external_id, amount, currency, method, status, description,
+              notification_url, metadata JSONB, created_at, updated_at
+              UNIQUE (merchant_id, external_id); CHECK amount > 0, currency ^[A-Z]{3}$, method, status
+payouts       the same without method and description
+webhooks      id, merchant_id FK, direction (INBOUND | OUTBOUND), event_type (TRANSACTION | PAYOUT), entity_id,
+              payload JSONB, notification_url, delivered, attempts >= 0, next_attempt_at, last_error VARCHAR(500),
+              created_at, delivered_at
+              CHECK direction = 'INBOUND' OR (notification_url and next_attempt_at are set)
+```
+
+| Index | Serves |
+|---|---|
+| `idx_transactions_merchant_date`, `idx_payouts_merchant_date` `(merchant_id, created_at)` | the lists |
+| `idx_transactions_pending`, `idx_payouts_pending` `(created_at) WHERE status = 'PENDING'` | the simulator |
+| `idx_webhooks_due` `(next_attempt_at) WHERE direction = 'OUTBOUND' AND NOT delivered` | the delivery |
+
+The database repeats every rule of the contract as a constraint, so a row is refused even if a check in code is lost.
+`merchants.login` is the Basic login and `merchantId` in the API; `merchant_id` in the other tables is the foreign key
+to `merchants.id` - one name, one meaning. A generated request carries an empty `metadata` map when the field is
+missing, so a deposit without labels stores `{}`; `hasSameTerms` treats `{}` and NULL alike.
+
+## 10. Configuration
+
+| Property | Env | Default |
+|---|---|---|
+| `spring.datasource.*` | `PROVIDER_DB_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` | `localhost:5438/provider`, `provider` |
+| `provider.admin.username / password` | `PROVIDER_ADMIN_USER`, `PROVIDER_ADMIN_PASSWORD` | `admin`, none (required) |
+| `provider.encryption.password / salt` | `PROVIDER_ENCRYPTION_PASSWORD`, `PROVIDER_ENCRYPTION_SALT` | none (required) |
+| `provider.network.webhook-secret` | `PROVIDER_NETWORK_SECRET` | none |
+| `provider.network.max-body-size` | - | `64KB` |
+| `provider.methods.{CARD,BANK_TRANSFER}.limit / delay` | - | 10000 / 3s, 100000 / 15s |
+| `provider.simulator.interval / batch-size` | - | 1s / 100 |
+| `provider.webhook.delivery-interval / batch-size / lease` | - | 1s / 50 / 30s |
+| `provider.webhook.first-retry-delay / max-retry-delay` | - | 1s / 5m |
+| `provider.webhook.connect-timeout / read-timeout` | - | 2s / 5s |
+| `provider.metrics.refresh-interval` | - | 15s |
+| `spring.task.scheduling.pool.size` | - | 3: simulator, delivery and metrics each get a thread, a slow merchant does not hold up the simulator |
+| `spring.web.locale` | - | `en`, fixed: validation messages are English on any machine |
+
+## 11. Observability
+
+| Meter | Type | Tags | Meaning |
+|---|---|---|---|
+| `provider.operations.finished` | counter | `type` (`TRANSACTION`, `PAYOUT`), `status` | operations that reached their outcome, once each, counted **after commit** (a rolled back transaction is not counted) |
+| `provider.webhook.delivery.attempts` | counter | `result` (`delivered`, `failed`) | attempts to deliver a webhook |
+| `provider.webhook.undelivered.oldest` | gauge, seconds | - | age of the oldest undelivered OUTBOUND webhook, 0 when none; refreshed every 15 s, a scrape only reads it |
+
+Prometheus job `fake-payment-provider` (`/actuator/prometheus`); `http.server.requests` with histogram buckets. Logs:
+ECS JSON to stdout, `traceId` / `spanId`, INFO for business events (merchant registered, outcome set, webhook delivered),
+WARN for refused requests and failed deliveries, ERROR for 5xx. No secret, key or signature is ever logged.
+
+## 12. Tests
+
+`make provider-test` (unit, `com.dezxxx.provider.unit.*`), `make provider-it` (integration, `com.dezxxx.provider.integration.*`,
+Testcontainers `postgres:18.2`, Docker running), `make provider-check` (both + contract validation + JaCoCo **80 %** of
+lines, excluding the generated code).
+
+Unit (JUnit 5, Mockito): `WebhookSignerTest` (a reference HMAC pair), `WebhookSecretEncryptorTest`,
+`PaymentMethodRulesTest` (limits that are not the `application.yml` ones), `OperationTest`, `TransactionServiceTest`,
+`OperationOutcomeServiceTest`, `WebhookDeliverySchedulerTest` (`MockRestServiceServer`, a real breaker registry),
+`ProviderMetricsTest`, `AuthServiceTest`.
+
+Integration - one class per interaction, against the whole application (`@SpringBootTest(RANDOM_PORT)`, `RestTestClient`):
+
+| Class | Checks |
+|---|---|
+| `MerchantRegistrationIT` | 201, hash and cipher in the database, 401, 403 both ways, 400 |
+| `TransactionRestIT` | create, repeat, 8 parallel repeats, conflicts, limits at the boundary, every invalid field, own / foreign, lists and their bounds, 405 |
+| `PayoutRestIT` | the same for payouts, amounts 0 / -5 / 1.001 |
+| `SimulatorIT` | finished after the delay and once, not before; two simulators in parallel on 10 operations → 10 webhooks |
+| `IncomingWebhookIT` | signed FAILED, late outcome, the same outcome twice, wrong / changed / missing signature, body over 64 KB |
+| `WebhookDeliveryIT` | the merchant gets the stored payload signed with its secret; 500, backoff, its cap, a dead address, the breaker, the gauge |
+| `DatabaseConstraintsIT` | every CHECK, UNIQUE and FK of `V001` |
+| `QueryPlanIT` | `EXPLAIN` of the simulator, delivery and list queries uses their indexes |
+
+Support: `IntegrationTest` - one PostgreSQL container and one `FakeWebhookReceiver` (a JDK `HttpServer` that records
+each webhook and answers with queued codes) for the whole run, started in a static block: Spring caches the context
+across the test classes, and a container stopped after one class would leave the cached context on a dead port. The
+scheduled intervals are set to 1000 days, so a scheduler never races a test; the tests call them.
+
+Postman: `postman/fake-payment-provider.postman_collection.json` - fresh merchants on every run, every endpoint and
+error, the simulator, the signed network outcome. Requests by hand from the IDE: `http/`.
+
+## 13. Local work
+
+- `make provider-db` - only the gateway database, for SQL from the IDE (`localhost:5438`, schema `public`) or running
+  the gateway from the IDE;
+- `make provider-reset-db` - wipe the gateway database (merchants, operations, webhooks) and start it empty; Flyway
+  creates the tables on the next start. The platform's merchant must be registered again (section 4).
+
+## 14. State
+
+Done: the whole gateway - contract, `V001`, security, operations, simulator, incoming and outgoing webhooks, metrics,
+unit and integration tests, Postman collection.
+
+Next: webhook-service (the platform's side of the integration), then the integration tests of individuals-api for the
+deposit and withdrawal flows through both services, the Grafana panel and alerts (oldest undelivered webhook,
+`PROVIDER_UNAVAILABLE`).
