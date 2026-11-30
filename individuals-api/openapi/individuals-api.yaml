@@ -51,6 +51,11 @@ paths:
         the domain user is deleted from person-service; the caller gets the
         original error. Only when that delete fails too do the two systems
         disagree, and the answer is REGISTRATION_INCONSISTENT.
+
+        If Keycloak gives no clear answer to the account create, the account
+        is looked up by its user_uid and deleted when found; when that lookup
+        or delete fails, the domain user is kept and the answer is
+        REGISTRATION_INCONSISTENT.
       security: []
       requestBody:
         required: true

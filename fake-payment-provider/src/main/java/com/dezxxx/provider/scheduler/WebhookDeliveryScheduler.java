@@ -4,6 +4,7 @@ import com.dezxxx.provider.config.WebhookDeliveryProperties;
 import com.dezxxx.provider.crypto.WebhookSecretEncryptor;
 import com.dezxxx.provider.crypto.WebhookSigner;
 import com.dezxxx.provider.entity.Webhook;
+import com.dezxxx.provider.exception.WebhookNotAcceptedException;
 import com.dezxxx.provider.metrics.ProviderMetrics;
 import com.dezxxx.provider.repository.WebhookRepository;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -20,7 +21,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
 // outbox delivery: rows are taken in a short DB transaction, the HTTP call runs outside any transaction
 @Slf4j
@@ -89,12 +89,20 @@ public class WebhookDeliveryScheduler {
                     .header(SIGNATURE_HEADER, signature)
                     .body(body)
                     .retrieve()
+                    // only 4xx and 5xx throw by default; a redirect is not followed for POST and is not a delivery,
+                    // and the signed body never goes to an address taken from a foreign answer
+                    .onStatus(status -> !status.is2xxSuccessful(), (request, response) -> {
+                        throw new WebhookNotAcceptedException(response.getStatusCode(),
+                                response.getHeaders().getLocation());
+                    })
                     .toBodilessEntity();
             breaker.onSuccess(System.nanoTime() - start, TimeUnit.NANOSECONDS);
             webhookRepository.markDelivered(delivery.id(), Instant.now());
             metrics.webhookDelivered();
             log.info("Webhook {} delivered to merchant {}", delivery.id(), delivery.merchantLogin());
-        } catch (RestClientException ex) {
+        } catch (RuntimeException ex) {
+            // not only HTTP errors: a stored address that does not parse fails in uri(), and an exception leaving
+            // the loop would stop the rest of the batch
             breaker.onError(System.nanoTime() - start, TimeUnit.NANOSECONDS, ex);
             log.warn("Webhook {} to merchant {} failed: {}", delivery.id(), delivery.merchantLogin(), ex.getMessage());
             recordFailure(delivery, ex);

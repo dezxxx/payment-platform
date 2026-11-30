@@ -72,7 +72,10 @@ Requests:
   database. A JSON number without `format: double`: money in a float loses cents.
 - `notificationUrl`: a string, `maxLength: 2048`, pattern `^https?://\S+$`. **Not `format: uri`**: the generator makes
   it `java.net.URI`, and the `@Size` generated from `maxLength` cannot validate a `URI` - Hibernate Validator fails with
-  HV000030 and every create answers 500.
+  HV000030 and every create answers 500. The pattern checks only the scheme, so `create` starts with
+  `NotificationUrlValidator.requireValid`: the address must parse as a URI and have a host, otherwise **400**
+  `VALIDATION_ERROR` "notificationUrl is not a valid URL: …" and nothing is stored. `http://[` passes the pattern and
+  would fail only at the delivery.
 - `StatusUpdate` (incoming): `id` (the operation's uid), `status` (`SUCCESS` or `FAILED`; `PENDING` is refused),
   `reason` (optional), `metadata` (optional).
 
@@ -128,11 +131,13 @@ Rejected:
 
 ## 5. Operations
 
-**Idempotent create.** `UNIQUE (merchant_id, external_id)`; the insert is a native
+**Idempotent create.** The first step is the lookup by the key `(merchant_id, external_id)`; a found row is a repeat
+and is answered from the row: compare the terms → **200** or **400** `IDEMPOTENCY_CONFLICT`. Only a new operation goes
+on to the limit and the insert. `UNIQUE (merchant_id, external_id)`; the insert is a native
 `INSERT ... ON CONFLICT (merchant_id, external_id) DO NOTHING` that returns the rows inserted:
 
 - `1` → read the new row → **201**;
-- `0` → read the existing row and compare the terms (`Operation.hasSameTerms`: amount by value - `500` equals `500.00`,
+- `0` → an identical parallel request inserted first: read that row and compare the terms (`Operation.hasSameTerms`: amount by value - `500` equals `500.00`,
   currency, `notificationUrl`, metadata - a missing map equals an empty one; deposits also `method` and `description`)
   → **200** with that operation, or **400** `IDEMPOTENCY_CONFLICT`.
 
@@ -140,8 +145,11 @@ Why not `save()` and catch the unique violation: two identical requests at the s
 - the second would fail the whole database transaction and get 500 instead of 200. A check in code before the insert
 lets both through. The parallel test sends 8 identical requests at once: one 201, seven 200, one row.
 
-**The limit is checked before anything is read or written** (`PaymentMethodRules.checkWithinLimit`), so a refused
-request stores nothing. The limit is the gateway's rule; the platform does not copy it.
+**The limit applies to a new operation only** (`PaymentMethodRules.checkWithinLimit`, after the lookup, before the
+insert), so a refused request stores nothing. A repeat of a stored operation is never checked against the current limit:
+it was accepted under the limit of its time, and a 400 to a repeat would tell the caller nothing was created while the
+operation exists - the platform would fail a transaction the gateway still carries out. The limit is the gateway's rule;
+the platform does not copy it.
 
 **Reading.** `findOwn(uid)` and `findOwnPage(...)` filter by the authenticated merchant in the query
 (`findByUidAndMerchantId`), so a foreign operation does not exist for the caller: **404**, not 403 - a 403 would confirm
@@ -209,8 +217,11 @@ Outbox style: the row is written with the status, HTTP happens outside any datab
 3. **breaker** per merchant (named after its login): open → nothing is sent, nothing is marked, the row waits out its lease;
 4. **POST** to `notificationUrl` (`RestClient`, connect 2 s, read 5 s);
 5. **result** in its own short update: 2xx → `markDelivered` (`delivered = true`, `delivered_at`, `attempts + 1`);
-   anything else → `markFailed` (`attempts + 1`, `last_error` cut to 500 characters - `VARCHAR(500)`, a longer text
-   would fail the update itself - and `next_attempt_at = now + backoff`).
+   anything else, a redirect included, → `WebhookNotAcceptedException` (the code and `Location`) → `markFailed`
+   (`attempts + 1`, `last_error` cut to 500 characters - `VARCHAR(500)`, a longer text would fail the update itself -
+   and `next_attempt_at = now + backoff`). Any exception of one row is caught the same way, not only HTTP errors: a
+   stored address that does not parse fails in `uri()`, and an exception leaving the loop would stop the rest of the
+   batch every 30 s.
 
 **Backoff** 1 s, 2 s, 4 s ... doubling, at most **5 minutes**. **Repeated until delivered**, not "3 times": after the
 last of 3 attempts the outcome would stay in the gateway and the platform's operation would hang in `PENDING`. The row
@@ -303,6 +314,7 @@ Testcontainers `postgres:18.2`, Docker running), `make provider-check` (both + c
 lines, excluding the generated code).
 
 Unit (JUnit 5, Mockito): `WebhookSignerTest` (a reference HMAC pair), `WebhookSecretEncryptorTest`,
+`NotificationUrlValidatorTest` (no host, does not parse),
 `PaymentMethodRulesTest` (limits that are not the `application.yml` ones), `OperationTest`, `TransactionServiceTest`,
 `OperationOutcomeServiceTest`, `WebhookDeliverySchedulerTest` (`MockRestServiceServer`, a real breaker registry),
 `ProviderMetricsTest`, `AuthServiceTest`.
@@ -312,11 +324,11 @@ Integration - one class per interaction, against the whole application (`@Spring
 | Class | Checks |
 |---|---|
 | `MerchantRegistrationIT` | 201, hash and cipher in the database, 401, 403 both ways, 400 |
-| `TransactionRestIT` | create, repeat, 8 parallel repeats, conflicts, limits at the boundary, every invalid field, own / foreign, lists and their bounds, 405 |
-| `PayoutRestIT` | the same for payouts, amounts 0 / -5 / 1.001 |
+| `TransactionRestIT` | create, a `notificationUrl` without a host → 400, repeat, a repeat over the current limit → 200, a conflict over the limit → `IDEMPOTENCY_CONFLICT`, 8 parallel repeats, conflicts, limits at the boundary, every invalid field, own / foreign, lists and their bounds, 405 |
+| `PayoutRestIT` | the same for payouts, a repeat over the current limit, addresses `ftp://`, `http://[`, no host, amounts 0 / -5 / 1.001 |
 | `SimulatorIT` | finished after the delay and once, not before; two simulators in parallel on 10 operations → 10 webhooks |
 | `IncomingWebhookIT` | signed FAILED, late outcome, the same outcome twice, wrong / changed / missing signature, body over 64 KB |
-| `WebhookDeliveryIT` | the merchant gets the stored payload signed with its secret; 500, backoff, its cap, a dead address, the breaker, the gauge |
+| `WebhookDeliveryIT` | the merchant gets the stored payload signed with its secret; 500, 302 / 307 (not delivered, the redirect not followed), a broken stored address does not stop the batch, backoff, its cap, a dead address, the breaker, the gauge |
 | `DatabaseConstraintsIT` | every CHECK, UNIQUE and FK of `V001` |
 | `QueryPlanIT` | `EXPLAIN` of the simulator, delivery and list queries uses their indexes |
 

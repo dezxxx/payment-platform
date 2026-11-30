@@ -11,18 +11,21 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-// the merchant's notificationUrl: records every webhook and answers with the queued statuses, 200 when none is queued
+// the merchant's notificationUrl: records every webhook and answers with the queued answers, 200 when none is queued
 public class FakeWebhookReceiver {
 
     private static final int OK = 200;
 
-    private final Queue<Integer> statuses = new ConcurrentLinkedQueue<>();
+    private final Queue<Answer> answers = new ConcurrentLinkedQueue<>();
 
     private final List<ReceivedWebhook> received = new CopyOnWriteArrayList<>();
 
     private HttpServer server;
 
     public record ReceivedWebhook(String path, String signature, String body) {
+    }
+
+    private record Answer(int status, String location) {
     }
 
     public void start() {
@@ -41,8 +44,12 @@ public class FakeWebhookReceiver {
 
     public void willAnswer(int... statuses) {
         for (int status : statuses) {
-            this.statuses.add(status);
+            answers.add(new Answer(status, null));
         }
+    }
+
+    public void willRedirect(int status, String location) {
+        answers.add(new Answer(status, location));
     }
 
     public List<ReceivedWebhook> received() {
@@ -50,7 +57,7 @@ public class FakeWebhookReceiver {
     }
 
     public void reset() {
-        statuses.clear();
+        answers.clear();
         received.clear();
     }
 
@@ -60,8 +67,11 @@ public class FakeWebhookReceiver {
                     exchange.getRequestHeaders().getFirst("X-Signature"),
                     new String(in.readAllBytes(), StandardCharsets.UTF_8)));
         }
-        Integer next = statuses.poll();
-        exchange.sendResponseHeaders(next == null ? OK : next, -1);
+        Answer next = answers.poll();
+        if (next != null && next.location() != null) {
+            exchange.getResponseHeaders().add("Location", next.location());
+        }
+        exchange.sendResponseHeaders(next == null ? OK : next.status(), -1);
         exchange.close();
     }
 }

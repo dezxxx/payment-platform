@@ -9,7 +9,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.dezxxx.provider.api.model.TransactionDto;
@@ -77,13 +76,36 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given an amount over the configured card limit 300, when creating, then LIMIT_EXCEEDED before anything is read or written")
-    void refusesOverLimitBeforeTouchingDatabase() {
+    @DisplayName("given a new externalId over the configured card limit 300, when creating, then LIMIT_EXCEEDED and nothing is written")
+    void refusesNewDepositOverLimit() {
+        // given
+        when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
+        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100")).thenReturn(Optional.empty());
+
         // when, then
         assertThatThrownBy(() -> service.create(depositRequest("300.01")))
                 .isInstanceOfSatisfying(ProviderException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.LIMIT_EXCEEDED));
-        verifyNoInteractions(transactionRepository, merchantService);
+        verify(transactionRepository, never()).insertIfAbsent(anyLong(), anyString(), any(), anyString(),
+                anyString(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("given a stored deposit of 500 and the card limit 300, when the same request comes again, then the stored deposit: the limit applies to a new operation only")
+    void answersRepeatOverCurrentLimit() {
+        // given
+        when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
+        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+                .thenReturn(Optional.of(storedTransaction("500.00")));
+
+        // when
+        AcceptedOperation<TransactionDto> accepted = service.create(depositRequest("500.00"));
+
+        // then
+        assertThat(accepted.created()).isFalse();
+        assertThat(accepted.operation().getAmount()).isEqualByComparingTo("500.00");
+        verify(transactionRepository, never()).insertIfAbsent(anyLong(), anyString(), any(), anyString(),
+                anyString(), any(), anyString(), any());
     }
 
     @Test
@@ -94,7 +116,7 @@ class TransactionServiceTest {
         when(transactionRepository.insertIfAbsent(eq(1L), eq("order-100"), any(), eq("USD"), eq("CARD"),
                 eq("Top up"), eq(URL), anyString())).thenReturn(1);
         when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
-                .thenReturn(Optional.of(storedTransaction("299.99")));
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(storedTransaction("299.99")));
 
         // when
         AcceptedOperation<TransactionDto> accepted = service.create(depositRequest("299.99"));
@@ -119,7 +141,8 @@ class TransactionServiceTest {
                 anyString(), isNull())).thenReturn(1);
         Transaction stored = storedTransaction("10.00");
         stored.setMetadata(null);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100")).thenReturn(Optional.of(stored));
+        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+                .thenReturn(Optional.empty()).thenReturn(Optional.of(stored));
 
         // when
         AcceptedOperation<TransactionDto> accepted = service.create(depositRequest("10.00").metadata(null));
@@ -133,8 +156,6 @@ class TransactionServiceTest {
     void returnsStoredDepositOnRepeat() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
-        when(transactionRepository.insertIfAbsent(anyLong(), anyString(), any(), anyString(), anyString(), any(),
-                anyString(), any())).thenReturn(0);
         when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
                 .thenReturn(Optional.of(storedTransaction("250.00")));
 
@@ -151,8 +172,6 @@ class TransactionServiceTest {
     void refusesRepeatWithOtherDescription() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
-        when(transactionRepository.insertIfAbsent(anyLong(), anyString(), any(), anyString(), anyString(), any(),
-                anyString(), any())).thenReturn(0);
         when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
                 .thenReturn(Optional.of(storedTransaction("250.00")));
 

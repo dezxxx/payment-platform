@@ -10,7 +10,6 @@ import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
 @DisplayName("bank → Kafka: a signed webhook becomes an outcome in Kafka, 200 only after Kafka confirmed it")
@@ -146,18 +145,5 @@ class WebhookReceiveIT extends IntegrationTest {
     void otherPathsAreClosed() {
         // when, then
         client.get().uri("/api/v1/anything").exchange().expectStatus().isForbidden();
-    }
-
-    private RestTestClient.ResponseSpec sendWebhook(String path, String body, String signature) {
-        return client.post().uri(path)
-                .contentType(MediaType.APPLICATION_JSON)
-                .header("X-Signature", signature)
-                .body(body)
-                .exchange();
-    }
-
-    private static String statusUpdate(String status, UUID transactionId, UUID userId) {
-        return "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"" + status + "\",\"externalId\":\""
-                + transactionId + "\",\"metadata\":{\"userId\":\"" + userId + "\"}}";
     }
 }

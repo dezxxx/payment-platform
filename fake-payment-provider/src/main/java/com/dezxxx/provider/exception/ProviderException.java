@@ -19,4 +19,9 @@ public class ProviderException extends RuntimeException {
         super(message);
         this.errorCode = errorCode;
     }
+
+    public static ProviderException idempotencyConflict(String externalId) {
+        return new ProviderException(ErrorCode.IDEMPOTENCY_CONFLICT,
+                "externalId " + externalId + " is already used with other data");
+    }
 }

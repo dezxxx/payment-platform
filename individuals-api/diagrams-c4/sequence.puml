@@ -31,20 +31,46 @@ group Keycloak account - compensated on failure
   Svc -> KCl : createAccount
   activate KCl
   KCl -> Kc : POST /admin/realms/REALM/users\nno password, plus user_uid attribute
-  Kc --> KCl : keycloak user id (Location header)
-  Svc -> KCl : resetUserPassword
-  KCl -> Kc : PUT .../users/{id}/reset-password
-  Svc -> KCl : assignPlatformRole
-  KCl -> Kc : GET .../roles/USER\nPOST .../users/{id}/role-mappings/realm
+  alt 201 (created) with the id in Location
+    Kc --> KCl : keycloak user id (Location header)
+    Svc -> KCl : setAccountPassword
+    KCl -> Kc : PUT .../users/{id}/reset-password
+    Svc -> KCl : assignPlatformRole
+    KCl -> Kc : GET .../roles/USER\nPOST .../users/{id}/role-mappings/realm
+  else 409 (email taken) / 400 (bad request): Keycloak stored nothing
+    Kc --> KCl : 409 / 400
+  else no answer (timeout, connection lost), 5xx, 201 without an id: the account may exist
+    Svc -> KCl : findAccountIdByUserUid(user_uid)
+    KCl -> Kc : GET .../users?q=user_uid:{user_uid}
+    alt account found
+      Kc --> KCl : 200 (found), [account]
+      Svc -> KCl : deleteAccount(id)
+      KCl -> Kc : DELETE .../users/{id}
+      Kc --> KCl : 204 (deleted)
+    else no account
+      Kc --> KCl : 200 (found), []
+    else search or delete failed
+      Svc --> Ctl : 503 REGISTRATION_INCONSISTENT
+      Ctl --> Client : 503 (service unavailable)
+      note right of Svc : the individual stays in person-service,\nuser_uid logged at ERROR:\nsupport removes both halves by user_uid
+    end
+  end
   deactivate KCl
 end
 
 alt password or role failed
-  Svc -> KCl : rollbackAccountWithError
+  Svc -> KCl : deleteAccount(id)
   KCl -> Kc : DELETE .../users/{id}
+  alt deleted
+    Kc --> KCl : 204 (deleted)
+  else delete failed
+    Svc --> Ctl : 503 REGISTRATION_INCONSISTENT
+    Ctl --> Client : 503 (service unavailable)
+    note right of Svc : the individual stays in person-service,\nuser_uid logged at ERROR:\nsupport removes both halves by user_uid
+  end
 end
 
-alt any step of the Keycloak account failed
+alt any step of the Keycloak account failed, no account left
   Svc -> PCl : compensateRegistration(user_uid)
   activate PCl
   PCl -> Per : DELETE /api/v1/individuals/compensate-registration/{user_uid}\n+ Authorization: Bearer service token
@@ -53,6 +79,17 @@ alt any step of the Keycloak account failed
   Svc --> Ctl : the original error (e.g. 503 DEPENDENCY_UNAVAILABLE)
   Ctl --> Client : error response
   note right of Svc : the compensation fails too ->\n503 REGISTRATION_INCONSISTENT,\nuser_uid logged for a manual clean-up
+end
+
+alt the client closed the connection during the Keycloak steps
+  note right of Svc : a cancel, not an error: no answer can be sent,\nthe roll-back runs on its own subscription
+  Svc -> KCl : findAccountIdByUserUid(user_uid)
+  KCl -> Kc : GET .../users?q=user_uid:{user_uid}
+  Svc -> KCl : deleteAccount(id), if found
+  KCl -> Kc : DELETE .../users/{id}
+  Svc -> PCl : compensateRegistration(user_uid)
+  PCl -> Per : DELETE /api/v1/individuals/compensate-registration/{user_uid}
+  note right of Svc : a failed roll-back is logged at ERROR with user_uid;\na cancel while person-service creates the individual\nleaves it to support (its user_uid is not known yet)
 end
 
 Svc -> Tok : issueTokens
@@ -71,6 +108,8 @@ note over Svc, Kc
   succeeded, so no account is ever left without an individual.
   The compensation is a saga step: it undoes the individual
   completely, so the same email can register again.
+  A lost answer to the create is resolved by searching
+  the account by its user_uid: Keycloak has no idempotency key.
 end note
 
 @enduml

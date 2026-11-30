@@ -4,12 +4,14 @@ import com.dezxxx.provider.client.model.StatusUpdateDto;
 import com.dezxxx.webhook.adapter.FakePaymentProviderAdapter;
 import com.dezxxx.webhook.exception.InvalidWebhookException;
 import com.dezxxx.webhook.mapper.FakePaymentProviderMapper;
+import com.dezxxx.webhook.security.WebhookSignatureFilter;
 import jakarta.validation.Valid;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -21,16 +23,20 @@ public class FakePaymentProviderAdapterRestControllerV1 {
     private final FakePaymentProviderAdapter fakePaymentProviderAdapter;
 
     @PostMapping("/webhook/transaction")
-    public ResponseEntity<Void> receiveTransactionOutcome(@Valid @RequestBody StatusUpdateDto update) {
+    public ResponseEntity<Void> receiveTransactionOutcome(
+            @RequestAttribute(WebhookSignatureFilter.WEBHOOK_ID) Long webhookId,
+            @Valid @RequestBody StatusUpdateDto update) {
         requireOurIds(update);
-        fakePaymentProviderAdapter.applyTransactionOutcome(update);
+        fakePaymentProviderAdapter.applyTransactionOutcome(webhookId, update);
         return ResponseEntity.ok().build();
     }
 
     @PostMapping("/webhook/payout")
-    public ResponseEntity<Void> receivePayoutOutcome(@Valid @RequestBody StatusUpdateDto update) {
+    public ResponseEntity<Void> receivePayoutOutcome(
+            @RequestAttribute(WebhookSignatureFilter.WEBHOOK_ID) Long webhookId,
+            @Valid @RequestBody StatusUpdateDto update) {
         requireOurIds(update);
-        fakePaymentProviderAdapter.applyPayoutOutcome(update);
+        fakePaymentProviderAdapter.applyPayoutOutcome(webhookId, update);
         return ResponseEntity.ok().build();
     }
 

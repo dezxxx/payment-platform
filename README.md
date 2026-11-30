@@ -43,6 +43,7 @@ rates for transfers between currencies.
                                                                │ Kafka
                                                                ▼
                                                         webhook-service :8089
+                                                        (own PostgreSQL)
                                                           REST ▼   ▲ signed webhook
                                                         fake-payment-provider :8086
                                                         (the payment gateway, own PostgreSQL)
@@ -54,7 +55,7 @@ rates for transfers between currencies.
 | `person-service` | 8082 | The individual aggregate: individual, user, address. Soft delete, audit history, compensation of a failed registration | PostgreSQL, Envers history schema `person_history` |
 | `transaction-service` | 8084 | Wallets and transactions: deposit, withdrawal, transfer, status, search. Sends payment requests to Kafka through an outbox, applies the provider's answers idempotently | PostgreSQL, two shards by `user_uid` |
 | `fake-payment-provider` | 8086 | The payment gateway imitation, an external system with its own API: merchants with Basic Auth, deposits and payouts accepted as `PENDING`, refused over the limit of the payment method, finished with `SUCCESS` after the method's delay or with `FAILED` from the payment network; the outcome goes to the merchant as a signed webhook, repeated until delivered | PostgreSQL |
-| `webhook-service` | 8089 | The integration with the gateway: turns the deposit and withdrawal requests from Kafka into gateway calls, and the gateway's signed webhooks into completed or failed events | — |
+| `webhook-service` | 8089 | The integration with the gateway: turns the deposit and withdrawal requests from Kafka into gateway calls, and the gateway's signed webhooks into completed or failed events; keeps a journal of every call to the gateway and every webhook | PostgreSQL |
 | `currency-rate-service` | 8088 | Exchange rates. Takes the rates from Open Exchange Rates once an hour (ShedLock: one instance at a time), computes every pair of the active currencies through USD, answers the rate of a pair valid now or at a given moment; called only by individuals-api | PostgreSQL |
 
 **Identifiers.** `user_uid` is issued by person-service and is the only user
@@ -182,10 +183,11 @@ make help       # every command
 | Command | Does |
 |---|---|
 | `make up` / `make down` | start / stop the stack, volumes kept |
-| `make reset-db` | stop, wipe Keycloak, person-service, both transaction shards, currency-rate-service, the payment gateway and Kafka, start |
+| `make reset-db` | stop, wipe Keycloak, person-service, both transaction shards, currency-rate-service, the payment gateway, webhook-service and Kafka, start |
 | `make provider-db`, `make provider-reset-db` | start only the gateway database (SQL from the IDE on `localhost:5438`) / wipe only it |
 | `make rebuild` | rebuild the images without cache, start |
 | `make logs`, `make ps` | follow the application logs, list the containers |
+| `make status` | each container: service, state (healthy or not), published ports |
 | `make test` | unit tests of every service, nothing needs to run |
 | `make it` | integration tests of every service; stops the stack first |
 | `make verify-down` | stop the stack, run every test, publish the clients and events to Nexus, rebuild the images, start |
@@ -259,12 +261,12 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 
 | Service | Tests | Unit | Integration |
 |---|---|---|---|
-| individuals-api | 154 | 104 | 50, real Keycloak and PostgreSQL |
+| individuals-api | 176 | 119 | 57, real Keycloak and PostgreSQL |
 | person-service | 65 | 38 | 27, real PostgreSQL; 97% of lines |
 | transaction-service | 240 | 126 | 114, two real PostgreSQL shards and Kafka |
 | currency-rate-service | 57 | 27 | 30, real PostgreSQL, a stub of the rate provider |
-| fake-payment-provider | 114 | 43 | 71, real PostgreSQL; 95% of lines |
-| webhook-service | 63 | 42 | 21, real Kafka, the gateway faked over HTTP; 94% of lines |
+| fake-payment-provider | 127 | 49 | 78, real PostgreSQL; 95% of lines |
+| webhook-service | 87 | 51 | 36, real Kafka and PostgreSQL, the gateway faked over HTTP; 94% of lines |
 
 individuals-api, person-service, currency-rate-service, fake-payment-provider and webhook-service fail the build below 80% line coverage.
 

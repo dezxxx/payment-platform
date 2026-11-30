@@ -1,6 +1,7 @@
 package com.dezxxx.webhook.config;
 
 import com.dezxxx.webhook.metrics.WebhookMetrics;
+import com.dezxxx.webhook.repository.ProviderWebhookRepository;
 import com.dezxxx.webhook.security.SecurityErrorWriter;
 import com.dezxxx.webhook.security.SignatureVerifier;
 import com.dezxxx.webhook.security.WebhookSignatureFilter;
@@ -35,11 +36,13 @@ public class SecurityConfig {
     SecurityFilterChain webhookFilterChain(HttpSecurity http, SignatureVerifier signatureVerifier,
                                            SecurityErrorWriter errorWriter,
                                            WebhookReceiverProperties receiverProperties,
-                                           WebhookMetrics metrics) {
+                                           WebhookMetrics metrics,
+                                           ProviderWebhookRepository providerWebhookRepository) {
         return statelessWithoutLogin(http)
                 .securityMatcher("/webhook/**")
                 .authorizeHttpRequests(requests -> requests.anyRequest().permitAll())
-                .addFilterBefore(new WebhookSignatureFilter(signatureVerifier, errorWriter, receiverProperties, metrics),
+                .addFilterBefore(new WebhookSignatureFilter(signatureVerifier, errorWriter, receiverProperties, metrics,
+                                providerWebhookRepository),
                         AuthorizationFilter.class)
                 .build();
     }

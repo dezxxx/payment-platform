@@ -10,9 +10,11 @@ import com.dezxxx.provider.exception.ProviderException;
 import com.dezxxx.provider.mapper.OperationMapper;
 import com.dezxxx.provider.repository.TransactionRepository;
 import com.dezxxx.provider.simulator.PaymentMethodRules;
+import com.dezxxx.provider.util.NotificationUrlValidator;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -32,14 +34,13 @@ public class TransactionService {
 
     @Transactional
     public AcceptedOperation<TransactionDto> create(TransactionRequestDto request) {
+        NotificationUrlValidator.requireValid(request.getNotificationUrl());
         PaymentMethod method = PaymentMethod.valueOf(request.getMethod().name());
-        paymentMethodRules.checkWithinLimit(method, request.getAmount());
         Merchant merchant = merchantService.getAuthenticatedMerchant();
 
-        boolean created = insertIfAbsent(merchant, method, request) == 1;
-        Transaction transaction = transactionRepository
-                .findByMerchantIdAndExternalId(merchant.getId(), request.getExternalId())
-                .orElseThrow();
+        // a repeat is answered from the stored row: the limit is a rule for a new operation only
+        boolean created = findStored(merchant, request).isEmpty() && insertWithinLimit(merchant, method, request);
+        Transaction transaction = findStored(merchant, request).orElseThrow();
         if (!created) {
             requireSameRequest(transaction, request);
         }
@@ -66,6 +67,15 @@ public class TransactionService {
                 .toList();
     }
 
+    private Optional<Transaction> findStored(Merchant merchant, TransactionRequestDto request) {
+        return transactionRepository.findByMerchantIdAndExternalId(merchant.getId(), request.getExternalId());
+    }
+
+    private boolean insertWithinLimit(Merchant merchant, PaymentMethod method, TransactionRequestDto request) {
+        paymentMethodRules.checkWithinLimit(method, request.getAmount());
+        return insertIfAbsent(merchant, method, request) == 1;
+    }
+
     private int insertIfAbsent(Merchant merchant, PaymentMethod method, TransactionRequestDto request) {
         return transactionRepository.insertIfAbsent(merchant.getId(), request.getExternalId(),
                 request.getAmount(), request.getCurrency(), method.name(), request.getDescription(),
@@ -78,8 +88,7 @@ public class TransactionService {
                 && transaction.getMethod().name().equals(request.getMethod().name())
                 && Objects.equals(transaction.getDescription(), request.getDescription());
         if (!same) {
-            throw new ProviderException(ErrorCode.IDEMPOTENCY_CONFLICT,
-                    "externalId " + request.getExternalId() + " is already used with other data");
+            throw ProviderException.idempotencyConflict(request.getExternalId());
         }
     }
 }

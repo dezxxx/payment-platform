@@ -14,6 +14,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.dezxxx.provider.config.EncryptionProperties;
@@ -27,6 +28,7 @@ import com.dezxxx.provider.repository.WebhookRepository;
 import com.dezxxx.provider.scheduler.WebhookDeliveryScheduler;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -41,6 +43,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -149,6 +152,25 @@ class WebhookDeliverySchedulerTest {
         assertThat(next.getValue()).isCloseTo(before.plusSeconds(4), within(1, ChronoUnit.SECONDS));
         verify(metrics).webhookDeliveryFailed();
         verify(webhookRepository, never()).markDelivered(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("given the merchant answers 302 with a Location, when delivering, then markFailed with the code and the address, never markDelivered, and the redirect is not followed")
+    void redirectIsNotDelivery() {
+        // given
+        when(webhookRepository.lockDueOutbound(50)).thenReturn(List.of(dueWebhook(7L, 0, encryptor.encrypt(WEBHOOK_SECRET))));
+        merchant.expect(requestTo(URL))
+                .andRespond(withStatus(HttpStatus.FOUND).location(URI.create("https://merchant/moved")));
+
+        // when
+        scheduler.deliverDueWebhooks();
+
+        // then
+        merchant.verify();
+        verify(webhookRepository).markFailed(eq(7L),
+                eq("The receiver answered 302, Location: https://merchant/moved"), any(Instant.class));
+        verify(webhookRepository, never()).markDelivered(anyLong(), any());
+        verify(metrics).webhookDeliveryFailed();
     }
 
     @Test

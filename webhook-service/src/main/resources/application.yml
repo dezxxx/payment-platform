@@ -7,6 +7,16 @@ spring:
   web:
     locale: en
     locale-resolver: fixed
+  datasource:
+    url: jdbc:postgresql://${WEBHOOK_DB_HOST:localhost}:${WEBHOOK_DB_PORT:5439}/${WEBHOOK_DB_NAME:webhook}
+    username: ${WEBHOOK_DB_USER:webhook}
+    password: ${WEBHOOK_DB_PASSWORD:webhook}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     properties:

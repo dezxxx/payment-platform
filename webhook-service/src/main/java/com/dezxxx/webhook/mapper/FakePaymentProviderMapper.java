@@ -28,6 +28,7 @@ public class FakePaymentProviderMapper {
 
     public static final String USER_ID = "userId";
     static final String NO_REASON_FROM_BANK = "The bank gave no reason";
+    static final String IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT";
 
     // failure_reason is VARCHAR(256) in transaction-service: a longer text would fail its UPDATE
     private static final int FAILURE_REASON_MAX_LENGTH = 256;
@@ -72,12 +73,21 @@ public class FakePaymentProviderMapper {
     }
 
     public String toRefusalReason(HttpClientErrorException ex) {
-        ErrorResponseDto error = ex.getResponseBodyAs(ErrorResponseDto.class);
+        ErrorResponseDto error = errorOf(ex);
         return error == null ? NO_REASON_FROM_BANK : error.getError() + ": " + error.getMessage();
+    }
+
+    public boolean isIdempotencyConflict(HttpClientErrorException ex) {
+        ErrorResponseDto error = errorOf(ex);
+        return error != null && IDEMPOTENCY_CONFLICT.equals(error.getError());
     }
 
     public UUID transactionIdOf(StatusUpdateDto update) {
         return UUID.fromString(update.getExternalId());
+    }
+
+    private static ErrorResponseDto errorOf(HttpClientErrorException ex) {
+        return ex.getResponseBodyAs(ErrorResponseDto.class);
     }
 
     private static Map<String, String> userMetadata(UUID userId) {

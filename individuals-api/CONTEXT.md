@@ -103,13 +103,26 @@ if the Keycloak steps fail, the individual already exists in person-service.
 When that happens the service:
 
 - deletes the half-made Keycloak account if the password or the role failed
-  (`KeycloakClient.rollbackAccountWithError`);
+  (`UserService.removeHalfMadeAccount` through `KeycloakClient.deleteAccount`); if that
+  delete fails, keeps the individual and answers `503 REGISTRATION_INCONSISTENT` with the
+  `user_uid` in the log - the account with a password and no role must not stay silently;
+- if the create itself got no clear answer (no answer, a lost connection, a 5xx,
+  a 201 without an id in `Location`), looks the account up by its `user_uid`
+  attribute and deletes it when found (`UserService.removeAccountIfCreated`);
+  Keycloak has no idempotency key, and `user_uid`, unlike the email, never changes;
+- if that lookup or delete fails, keeps the individual and answers
+  `503 REGISTRATION_INCONSISTENT` with the `user_uid` in the log: the account may
+  still hold the email, and support removes both halves by `user_uid`;
 - removes the whole individual through
   `DELETE /api/v1/individuals/compensate-registration/{id}` (`UserService.compensate`),
   so the same email can register again;
 - returns the original error to the client;
 - if that delete fails too, answers `503 REGISTRATION_INCONSISTENT` and logs the
-  `user_uid` for a manual clean-up - the partial failure is never hidden.
+  `user_uid` for a manual clean-up - the partial failure is never hidden;
+- if the client closes the connection during the Keycloak steps, rolls the same way
+  back in the background (`UserService.rollBackCancelledRegistration`): the account
+  found by `user_uid` and the individual are deleted, a failed roll-back is logged at
+  ERROR with the `user_uid`.
 
 Nothing here silently retries or pretends the registration succeeded.
 
@@ -249,8 +262,13 @@ implemented; the cost is the gap described below.
 | person-service gives no answer within 30 s (`individuals.person-service.response-timeout`; the default 5 s is too short for its first request after a cold start) | **503** `DEPENDENCY_UNAVAILABLE` | the individual, if person-service finishes after we stopped waiting |
 | person-service `400` | **500** `INTERNAL_ERROR` — their validation and ours disagree, which is our bug | nothing |
 | *— `user_uid` issued; from here a failure is compensated —* | | |
-| Keycloak create | the Keycloak error as is (**503** `DEPENDENCY_UNAVAILABLE`, **409** `USER_ALREADY_EXISTS`) | nothing — the individual is removed |
+| Keycloak create refused (`409`, other `4xx`) or the admin token not issued | the Keycloak error as is (**409** `USER_ALREADY_EXISTS`, **503** `DEPENDENCY_UNAVAILABLE`) | nothing — Keycloak stored nothing, the individual is removed |
+| Keycloak create with no clear answer (no answer, lost connection, `5xx`, `201` without an id) | **503** `DEPENDENCY_UNAVAILABLE` (**500** `INTERNAL_ERROR` for the missing id) | nothing — the account found by `user_uid` and the individual are removed |
+| the lookup by `user_uid` or the delete of the found account | **503** `REGISTRATION_INCONSISTENT` | the individual and maybe the account; `user_uid` in the log for a manual clean-up |
 | Keycloak reset-password or role | the same | nothing — the account and the individual are removed |
+| the delete of that half-made account | **503** `REGISTRATION_INCONSISTENT` | the individual and the account; `user_uid` in the log for a manual clean-up |
+| the client closes the connection during the Keycloak steps | nothing — the connection is gone | nothing — the account found by `user_uid` and the individual are removed in the background |
+| the client closes the connection while person-service creates the individual, or individuals-api stops mid-registration | nothing | the individual; no `user_uid` is known to us, support finds it by the email |
 | the compensation itself | **503** `REGISTRATION_INCONSISTENT` | the individual; `user_uid` in the log for a manual clean-up |
 | login | **503** `DEPENDENCY_UNAVAILABLE` | everything — **not** an inconsistency |
 
@@ -259,13 +277,37 @@ account both exist and work; we merely failed to hand tokens over, and the calle
 can log in normally. So the login is outside the compensation.
 
 **Compensation.** A failure at step 7 or 8 leaves an account that can never be
-logged into while its email stays taken, so `KeycloakClient.rollbackAccountWithError`
-deletes it first. Then, for any Keycloak failure, `UserService.compensate` calls
+logged into while its email stays taken, so `UserService.removeHalfMadeAccount`
+deletes it first; a failed delete is reported, never swallowed. Then, for any Keycloak failure, `UserService.compensate` calls
 `DELETE /api/v1/individuals/compensate-registration/{id}`: person-service removes
 the whole aggregate (a hard delete, unlike the soft `DELETE /api/v1/individuals/{id}`),
 so a registration that never completed leaves no data and the email is free again.
 The client gets the original error. Only if that delete fails too do the systems
 disagree, and that is `REGISTRATION_INCONSISTENT` with the `user_uid` in the log.
+
+**A lost answer to the create.** Keycloak may have written the account before the
+answer was lost, and the id comes only in that answer. `KeycloakClient.createAccount`
+throws `KeycloakAccountOutcomeUnknownException` for errors of the create request
+itself; a failed admin token stays `DEPENDENCY_UNAVAILABLE`, because the create was
+never sent, so a Keycloak outage still compensates cleanly instead of reaching support.
+`UserService` then calls `KeycloakClient.findAccountIdByUserUid`
+(`GET .../users?q=user_uid:{id}`, filtered by the attribute) and `deleteAccount`,
+then the usual compensation. Repeating the create is no way to learn the outcome:
+an existing account only answers 409. Rejected: looking up on every
+`DEPENDENCY_UNAVAILABLE` — with Keycloak down, the lookup fails too and every
+registration would end in support. Known limit: an account Keycloak writes after
+our lookup (the create still running past the timeout) stays; support finds it by
+`user_uid`.
+
+**A client that leaves.** A closed connection cancels the chain; a cancel is not an
+error, so no `onErrorResume` runs and the half-made registration would stay with the
+email taken. `doOnCancel` around the Keycloak steps starts the roll-back on its own
+subscription (`subscribe()`): nobody waits for its answer, its outcome is only logged.
+It reuses the lookup by `user_uid`, since the cut-off step may have written the account
+before its answer. A cancel during the final login rolls nothing back: the account is
+complete and the user can log in. Rejected: finishing the registration in the
+background regardless of the client - the user sees no answer either way, and a
+registration nobody confirmed should leave no data.
 
 ```mermaid
 sequenceDiagram

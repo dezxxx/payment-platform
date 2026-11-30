@@ -330,6 +330,22 @@ services:
       timeout: 5s
       retries: 10
 
+  webhook-postgres:
+    image: ${POSTGRES_IMAGE}
+    environment:
+      POSTGRES_DB: ${WEBHOOK_DB_NAME}
+      POSTGRES_USER: ${WEBHOOK_DB_USER}
+      POSTGRES_PASSWORD: ${WEBHOOK_DB_PASSWORD}
+    ports:
+      - "${WEBHOOK_POSTGRES_PORT}:5432"
+    volumes:
+      - webhook-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WEBHOOK_DB_USER} -d ${WEBHOOK_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   webhook-service:
     build:
       context: ./webhook-service
@@ -339,6 +355,8 @@ services:
       extra_hosts:
         - "host.docker.internal:host-gateway"
     depends_on:
+      webhook-postgres:
+        condition: service_healthy
       schema-registry:
         condition: service_healthy
       transaction-service:
@@ -350,6 +368,11 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      WEBHOOK_DB_HOST: webhook-postgres
+      WEBHOOK_DB_PORT: 5432
+      WEBHOOK_DB_NAME: ${WEBHOOK_DB_NAME}
+      WEBHOOK_DB_USER: ${WEBHOOK_DB_USER}
+      WEBHOOK_DB_PASSWORD: ${WEBHOOK_DB_PASSWORD}
       PROVIDER_URL: http://fake-payment-provider:8086
       PROVIDER_MERCHANT_ID: ${PROVIDER_MERCHANT_ID}
       PROVIDER_SECRET_KEY: ${PROVIDER_SECRET_KEY}
@@ -490,6 +513,7 @@ volumes:
   transaction-postgres-1-data:
   currency-postgres-data:
   provider-postgres-data:
+  webhook-postgres-data:
   kafka-data:
   prometheus-data:
   nexus-data:

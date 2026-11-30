@@ -9,11 +9,13 @@ import com.dezxxx.webhook.exception.BankOutcomeUnknownException;
 import com.dezxxx.webhook.exception.BankUnavailableException;
 import com.dezxxx.webhook.exception.OutcomeNotPublishedException;
 import com.dezxxx.webhook.metrics.WebhookMetrics;
+import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.DataAccessException;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaOperations;
@@ -21,6 +23,7 @@ import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
+import org.springframework.transaction.TransactionException;
 import org.springframework.util.backoff.BackOff;
 import org.springframework.util.backoff.FixedBackOff;
 
@@ -60,19 +63,14 @@ public class KafkaConfig {
         };
         // the default back-off must allow retries: with no retries the handler goes straight to the recoverer
         // and never asks backOffFor; the default itself is never used, backOffFor answers for every exception
-        DefaultErrorHandler errorHandler = new DefaultErrorHandler((consumerRecord, exception) -> {
-            if (causedBy(exception, BankUnavailableException.class)) {
-                failAsBankUnavailable(consumerRecord, exception, fakePaymentProviderAdapter, deadLetterAndCount);
-            } else {
-                deadLetterAndCount.accept(consumerRecord, exception);
-            }
-            forgetOutcome(consumerRecord, fakePaymentProviderAdapter);
-        }, new FixedBackOff(0, 1));
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler((consumerRecord, exception) ->
+                finishAfterRetries(consumerRecord, exception, fakePaymentProviderAdapter, deadLetterAndCount),
+                new FixedBackOff(0, 1));
         errorHandler.setBackOffFunction((consumerRecord, exception) -> backOffFor(exception, properties));
         return errorHandler;
     }
 
-    // decision 11: nothing created → short growing pauses; outcome unknown or Kafka down → the same request
+    // decision 11: nothing created → short growing pauses; outcome unknown, Kafka or the database down → the same request
     // again for a long time, then the dead letter; anything else will not heal by itself
     private static BackOff backOffFor(Exception exception, BankRetryProperties properties) {
         if (causedBy(exception, BankUnavailableException.class)) {
@@ -84,33 +82,42 @@ public class KafkaConfig {
             return backOff;
         }
         if (causedBy(exception, BankOutcomeUnknownException.class)
-                || causedBy(exception, OutcomeNotPublishedException.class)) {
+                || causedBy(exception, OutcomeNotPublishedException.class)
+                || isDatabaseUnavailable(exception)) {
             BankRetryProperties.UnknownOutcome unknown = properties.unknownOutcome();
             return new FixedBackOff(unknown.delay().toMillis(), unknown.maxAttempts());
         }
         return NO_RETRIES;
     }
 
-    private static void failAsBankUnavailable(ConsumerRecord<?, ?> consumerRecord, Exception exception,
-                                              FakePaymentProviderAdapter adapter,
-                                              ConsumerRecordRecoverer deadLetters) {
-        // an earlier call got 5xx or a timeout and the bank may have created the operation: FAILED would lose it
+    // the decision is taken from the provider_calls row: FAILED only when no call may have reached the bank;
+    // the database unavailable here throws, nothing is published and the message is read again
+    private static void finishAfterRetries(ConsumerRecord<?, ?> consumerRecord, Exception exception,
+                                           FakePaymentProviderAdapter adapter,
+                                           ConsumerRecordRecoverer deadLetterAndCount) {
         switch (consumerRecord.value()) {
-            case DepositRequested event when !adapter.isOutcomeUnknown(event.getTransactionId()) ->
+            case DepositRequested event when adapter.providerSurelyCreatedNothing(event.getTransactionId()) ->
                     adapter.failDepositAsBankUnavailable(event);
-            case WithdrawalRequested event when !adapter.isOutcomeUnknown(event.getTransactionId()) ->
+            case WithdrawalRequested event when adapter.providerSurelyCreatedNothing(event.getTransactionId()) ->
                     adapter.failWithdrawalAsBankUnavailable(event);
-            case null, default -> deadLetters.accept(consumerRecord, exception);
+            case DepositRequested event ->
+                    deadLetterAndMark(consumerRecord, exception, event.getTransactionId(), adapter, deadLetterAndCount);
+            case WithdrawalRequested event ->
+                    deadLetterAndMark(consumerRecord, exception, event.getTransactionId(), adapter, deadLetterAndCount);
+            case null, default -> deadLetterAndCount.accept(consumerRecord, exception);
         }
     }
 
-    private static void forgetOutcome(ConsumerRecord<?, ?> consumerRecord, FakePaymentProviderAdapter adapter) {
-        switch (consumerRecord.value()) {
-            case DepositRequested event -> adapter.forgetOutcome(event.getTransactionId());
-            case WithdrawalRequested event -> adapter.forgetOutcome(event.getTransactionId());
-            case null, default -> {
-            }
-        }
+    private static void deadLetterAndMark(ConsumerRecord<?, ?> consumerRecord, Exception exception, UUID transactionId,
+                                          FakePaymentProviderAdapter adapter,
+                                          ConsumerRecordRecoverer deadLetterAndCount) {
+        deadLetterAndCount.accept(consumerRecord, exception);
+        adapter.markDeadLettered(transactionId);
+    }
+
+    // a lost connection fails the DB transaction before any SQL runs, so it is not a DataAccessException
+    private static boolean isDatabaseUnavailable(Exception exception) {
+        return causedBy(exception, DataAccessException.class) || causedBy(exception, TransactionException.class);
     }
 
     // the listener's exception arrives wrapped in ListenerExecutionFailedException

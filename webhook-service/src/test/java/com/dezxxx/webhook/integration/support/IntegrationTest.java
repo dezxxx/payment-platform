@@ -23,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -30,6 +31,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.testcontainers.kafka.KafkaContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 // one context per class, closed after it: two live contexts would both consume deposit-requested
 @SpringBootTest(
@@ -52,12 +54,15 @@ public abstract class IntegrationTest {
 
     protected static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.3.2");
 
+    protected static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18.2");
+
     protected static final FakeBank BANK = new FakeBank();
 
     // the bank's address goes in as a system property: a subclass's @DynamicPropertySource for webhook.bank.url
     // then always wins, while two @DynamicPropertySource values for one key have no promised order
     static {
         KAFKA.start();
+        POSTGRES.start();
         BANK.start();
         System.setProperty("PROVIDER_URL", BANK.url());
     }
@@ -78,6 +83,9 @@ public abstract class IntegrationTest {
     @DynamicPropertySource
     static void platform(DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.kafka.properties.schema.registry.url", () -> "mock://webhook-service");
         registry.add("webhook.bank.merchant-id", () -> MERCHANT_ID);
         registry.add("webhook.bank.secret-key", () -> SECRET_KEY);
@@ -128,6 +136,19 @@ public abstract class IntegrationTest {
     protected double counted(String name, String... tags) {
         Counter counter = meterRegistry.find(name).tags(tags).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    protected RestTestClient.ResponseSpec sendWebhook(String path, String body, String signature) {
+        return client.post().uri(path)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("X-Signature", signature)
+                .body(body)
+                .exchange();
+    }
+
+    protected static String statusUpdate(String status, UUID transactionId, UUID userId) {
+        return "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"" + status + "\",\"externalId\":\""
+                + transactionId + "\",\"metadata\":{\"userId\":\"" + userId + "\"}}";
     }
 
     // the bank's side of the signature, written apart from SignatureVerifier so a mistake there is caught

@@ -25,7 +25,7 @@ export NEXUS_USERNAME ?= $(NEXUS_ADMIN_USER)
 export NEXUS_PASSWORD ?= $(NEXUS_ADMIN_PASSWORD)
 
 .DEFAULT_GOAL := all
-.PHONY: all help verify verify-down up down restart rebuild reset-db logs ps \
+.PHONY: all help verify verify-down up down restart rebuild reset-db logs ps status \
         build jar publish-local publish test it check clean \
         person-build person-jar person-test person-it person-check person-publish-local person-publish person-clean \
         individuals-build individuals-jar individuals-test individuals-it individuals-clean \
@@ -46,9 +46,10 @@ help:
 	@echo   make down         stop the stack, keep the volumes
 	@echo   make restart      down, then up
 	@echo   make rebuild      rebuild the images from scratch, then start
-	@echo   make reset-db     wipe every database - Keycloak users, persons, wallets and transactions, exchange rates, the gateway merchants and operations - and the Kafka messages, then start
+	@echo   make reset-db     wipe every database - Keycloak users, persons, wallets and transactions, exchange rates, the gateway merchants and operations, the journal of provider calls and webhooks - and the Kafka messages, then start
 	@echo   make logs         follow the application logs
 	@echo   make ps           what is running
+	@echo   make status       each container: service, state - healthy or not, published ports
 	@echo == all modules ==
 	@echo   make build        publish the clients and events locally, then build every module with tests
 	@echo   make jar          publish the clients and events locally, then package every jar
@@ -116,7 +117,8 @@ rebuild:
 reset-db: down
 	docker volume rm -f $(PROJECT)_keycloak-postgres-data $(PROJECT)_person-postgres-data \
 		$(PROJECT)_transaction-postgres-0-data $(PROJECT)_transaction-postgres-1-data \
-		$(PROJECT)_currency-postgres-data $(PROJECT)_provider-postgres-data $(PROJECT)_kafka-data
+		$(PROJECT)_currency-postgres-data $(PROJECT)_provider-postgres-data \
+		$(PROJECT)_webhook-postgres-data $(PROJECT)_kafka-data
 	$(MAKE) up
 
 logs:
@@ -124,6 +126,9 @@ logs:
 
 ps:
 	$(DOCKER_COMPOSE) ps
+
+status:
+	@$(DOCKER_COMPOSE) ps --format "table {{.Service}}\t{{.Status}}\t{{.Ports}}"
 
 # ---------------------------------------------------------------- all modules
 

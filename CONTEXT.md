@@ -59,7 +59,7 @@ Notification Service.
 | **Wallets Service** | domain | wallets and balances, internal transfers | Kafka consumer |
 | **Payments Service** | domain | deposit, transfer and withdrawal transactions | Kafka (the gateway only through Webhook Service); gets the rates from Individuals API |
 | **Currency Service** | utility | exchange rates from an external provider | called only by Individuals API |
-| **Webhook Service** | integration | the integration with the payment gateway, both ways: a Kafka request → a REST call to the gateway, the gateway's signed webhook → a Kafka event | Kafka, Fake Payment Provider; processes no money itself |
+| **Webhook Service** | integration | the integration with the payment gateway, both ways: a Kafka request → a REST call to the gateway, the gateway's signed webhook → a Kafka event | Kafka, Fake Payment Provider, its own PostgreSQL (a journal of every call and webhook); processes no money itself |
 | **Notification Service** | infrastructure | user notifications, plus a REST API to read them | Kafka consumer |
 | **Fake Payment Provider** | external stub | imitates a real payment gateway: merchants, operations, outcome after a delay, signed webhooks; its own PostgreSQL | sends webhooks to the merchant's address (webhook-service) |
 
@@ -78,9 +78,10 @@ How money moves today (details: `transaction-service/CONTEXT.md`):
 
 The provider's answers reach Kafka through webhook-service: it takes `DepositRequested` /
 `WithdrawalRequested`, calls the gateway over REST, and turns the gateway's signed webhook into
-`*Completed` / `*Failed`; a refusal of the gateway at once becomes `*Failed` too. How a gateway
-failure is told from an unknown outcome, and why an unknown one never ends as `FAILED`, is in
-`webhook-service/CONTEXT.md` §2.
+`*Completed` / `*Failed`; a refusal of the gateway at once becomes `*Failed` too. Every call and
+every webhook is a row in its own database, and the decision after the retries is read from that
+row. How a gateway failure is told from an unknown outcome, and why an unknown one never ends as
+`FAILED`, is in `webhook-service/CONTEXT.md` §2.
 
 Two integration styles coexist on purpose: synchronous REST where an answer is
 needed now, Kafka where the work can finish later. Compensation exists because
@@ -319,6 +320,7 @@ Host ports of the whole stack. Values live in `.env`, never in
 | currency-rate-service | 8088 | 8088 |
 | currency-postgres | 5437 | 5432 |
 | provider-postgres | 5438 | 5432 |
+| webhook-postgres | 5439 | 5432 |
 | webhook-service | 8089 | 8089 |
 | transaction-postgres-0-exporter, -1-exporter | - | 9187 |
 | prometheus | 9090 | 9090 |
@@ -359,7 +361,7 @@ payment-platform/              a Git root, NOT a Gradle project
 │                              its C4 diagrams in diagrams-c4/
 ├── fake-payment-provider/     the payment gateway imitation (module 5), its own PostgreSQL; also publishes
 │                              fake-payment-provider-client -> Nexus; its C4 diagrams in diagrams-c4/
-└── webhook-service/           the integration with the gateway (module 5): Kafka ⇄ REST and webhooks, no database;
+└── webhook-service/           the integration with the gateway (module 5): Kafka ⇄ REST and webhooks, its own PostgreSQL journal;
                                its C4 diagrams in diagrams-c4/
 ```
 
@@ -555,6 +557,7 @@ flowchart LR
     WS -->|8086 Basic Auth| FPP["fake-payment-provider"]
     FPP -->|8089 signed webhook| WS
     FPP -->|5432| FPPDB[("provider-postgres")]
+    WS -->|5432| WSDB[("webhook-postgres")]
     PROM -->|scrape 8084| TS
     PROM -->|scrape 8086| FPP
     PROM -->|scrape 8089| WS

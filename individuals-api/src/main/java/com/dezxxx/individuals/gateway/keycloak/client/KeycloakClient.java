@@ -4,6 +4,7 @@ import com.dezxxx.individuals.api.model.TokenResponseDto;
 import com.dezxxx.individuals.config.KeycloakProperties;
 import com.dezxxx.individuals.error.ApiException;
 import com.dezxxx.individuals.error.ErrorCode;
+import com.dezxxx.individuals.error.KeycloakAccountOutcomeUnknownException;
 import com.dezxxx.individuals.util.GatewayErrors;
 import com.dezxxx.individuals.metrics.AuthMetrics;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -13,6 +14,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -44,6 +46,7 @@ public class KeycloakClient {
     private static final String RESET_PASSWORD = "/{id}/reset-password";
     private static final String REALM_ROLE_MAPPINGS = "/{id}/role-mappings/realm";
     private static final String BY_NAME = "/{name}";
+    private static final String BY_ATTRIBUTE = "?q={query}";
 
     // role from realm-export.json - rename both together
     private static final String PLATFORM_ROLE = "USER";
@@ -103,10 +106,30 @@ public class KeycloakClient {
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(body),
                 response -> response.toBodilessEntity()   // 201 has no body, the id is in Location
+                        // only errors of the create itself: a failed admin token means the request was never sent
+                        .onErrorMap(KeycloakClient::mayHaveCreated,
+                                cause -> new KeycloakAccountOutcomeUnknownException(ErrorCode.DEPENDENCY_UNAVAILABLE, cause))
                         .map(KeycloakClient::idFromLocation));
     }
 
-    public Mono<Void> resetUserPassword(String keycloakUserId, String password) {
+    // user_uid never changes, unlike the email, and points at one registration only
+    public Mono<String> findAccountIdByUserUid(String userUid) {
+        return withAdminToken(keycloakWebClient.get()
+                        .uri(properties.usersUri() + BY_ATTRIBUTE, KeycloakUserRequestDto.USER_UID_ATTRIBUTE + ":" + userUid),
+                response -> response.bodyToFlux(KeycloakUserRepresentation.class)
+                        .filter(account -> account.hasUserUid(userUid))
+                        .next()
+                        .map(KeycloakUserRepresentation::id));
+    }
+
+    public Mono<Void> deleteAccount(String keycloakUserId) {
+        return withAdminToken(keycloakWebClient.delete()
+                        .uri(properties.usersUri() + BY_ID, keycloakUserId),
+                KeycloakClient::noBody);
+    }
+
+    // Keycloak names it reset-password; here it sets the first password, Keycloak hashes it
+    public Mono<Void> setAccountPassword(String keycloakUserId, String password) {
         KeycloakCredential body = KeycloakCredential.password(password);
         return withAdminToken(keycloakWebClient.put()
                         .uri(properties.usersUri() + RESET_PASSWORD, keycloakUserId)
@@ -123,19 +146,6 @@ public class KeycloakClient {
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .bodyValue(List.of(role)),
                         KeycloakClient::noBody));
-    }
-
-    // a failed delete is only logged, so it never hides the original error
-    public Mono<Void> rollbackAccountWithError(String keycloakUserId, Throwable cause) {
-        log.warn("Registration failed after Keycloak account {} was created, removing it", keycloakUserId, cause);
-        return withAdminToken(keycloakWebClient.delete()
-                        .uri(properties.usersUri() + BY_ID, keycloakUserId),
-                KeycloakClient::noBody)
-                .onErrorResume(cleanupFailed -> {
-                    log.error("Could not remove the incomplete Keycloak account {}", keycloakUserId, cleanupFailed);
-                    return Mono.empty();
-                })
-                .then(Mono.error(cause));
     }
 
     public Mono<OffsetDateTime> findRegisteredAt(String keycloakUserId) {
@@ -195,15 +205,21 @@ public class KeycloakClient {
         URI location = response.getHeaders().getLocation();
         if (location == null) {
             log.error("Keycloak created an account but sent no Location header");
-            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+            throw new KeycloakAccountOutcomeUnknownException(ErrorCode.INTERNAL_ERROR, null);
         }
         String path = location.getPath();
         String id = path.substring(path.lastIndexOf('/') + 1);
         if (id.isBlank()) {
             log.error("Keycloak sent an unusable Location header: {}", location);
-            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+            throw new KeycloakAccountOutcomeUnknownException(ErrorCode.INTERNAL_ERROR, null);
         }
         return id;
+    }
+
+    // a 4xx is a refusal and stores nothing; no answer, a lost connection or a 5xx may come after the write
+    private static boolean mayHaveCreated(Throwable cause) {
+        return !(cause instanceof ApiException refusal)
+                || refusal.getErrorCode() == ErrorCode.DEPENDENCY_UNAVAILABLE;
     }
 
     private static OffsetDateTime toRegisteredAt(KeycloakUserRepresentation account, String keycloakUserId) {
@@ -290,6 +306,12 @@ public class KeycloakClient {
     private record KeycloakRealmRole(String id, String name) {
     }
 
-    private record KeycloakUserRepresentation(Long createdTimestamp) {
+    private record KeycloakUserRepresentation(String id, Long createdTimestamp,
+                                              Map<String, List<String>> attributes) {
+
+        boolean hasUserUid(String userUid) {
+            return attributes != null
+                    && attributes.getOrDefault(KeycloakUserRequestDto.USER_UID_ATTRIBUTE, List.of()).contains(userUid);
+        }
     }
 }

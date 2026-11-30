@@ -25,6 +25,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 
@@ -106,6 +108,28 @@ class WebhookDeliveryIT extends IntegrationTest {
         assertThat(FAKE_WEBHOOK_RECEIVER.received()).hasSize(2);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {302, 307})
+    @DisplayName("given the merchant answers a redirect, when the delivery runs, then the row stays undelivered with the code and the Location, the next try is planned, and nothing goes to the redirect address")
+    void redirectIsNotDelivery(int status) {
+        // given
+        finishedDeposit("order-100", depositRequest("order-100", "500.00", MethodEnum.CARD));
+        FAKE_WEBHOOK_RECEIVER.willRedirect(status, FAKE_WEBHOOK_RECEIVER.url("/moved"));
+
+        // when
+        Instant before = Instant.now();
+        delivery.deliverDueWebhooks();
+
+        // then
+        Map<String, Object> row = jdbc.queryForMap("SELECT delivered, attempts, last_error, next_attempt_at FROM webhooks");
+        assertThat(row.get("delivered")).isEqualTo(false);
+        assertThat(row.get("attempts")).isEqualTo(1);
+        assertThat((String) row.get("last_error")).contains(String.valueOf(status), "/moved");
+        assertThat(nextAttempt(row)).isCloseTo(before.plusSeconds(1), within(1, ChronoUnit.SECONDS));
+        assertThat(FAKE_WEBHOOK_RECEIVER.received()).extracting(ReceivedWebhook::path)
+                .containsExactly("/webhook/transaction");
+    }
+
     @Test
     @DisplayName("given 3 failed attempts, when the 4th fails, then the next try is in 8 s; after 20 attempts it is capped at 5 minutes")
     void growsBackoffUpToCap() {
@@ -130,6 +154,30 @@ class WebhookDeliveryIT extends IntegrationTest {
 
         // then
         assertThat(nextAttempt()).isCloseTo(before.plus(Duration.ofMinutes(5)), within(1, ChronoUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("given a stored address that does not parse first in the batch and a healthy merchant after it, when the delivery runs, then the healthy one is delivered and the broken one keeps its error and waits")
+    void brokenAddressDoesNotStopBatch() {
+        // given
+        finishedDeposit("order-100", depositRequest("order-100", "500.00", MethodEnum.CARD));
+        finishedDeposit("order-101", depositRequest("order-101", "600.00", MethodEnum.CARD));
+        Long broken = jdbc.queryForObject("SELECT min(id) FROM webhooks", Long.class);
+        jdbc.update("UPDATE webhooks SET notification_url = 'http://[', next_attempt_at = now() - interval '1 minute'"
+                + " WHERE id = ?", broken);
+
+        // when
+        delivery.deliverDueWebhooks();
+
+        // then
+        Map<String, Object> brokenRow = jdbc.queryForMap(
+                "SELECT delivered, attempts, last_error FROM webhooks WHERE id = ?", broken);
+        assertThat(brokenRow.get("delivered")).isEqualTo(false);
+        assertThat(brokenRow.get("attempts")).isEqualTo(1);
+        assertThat(brokenRow.get("last_error")).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT delivered FROM webhooks WHERE id <> ?", Boolean.class, broken)).isTrue();
+        assertThat(FAKE_WEBHOOK_RECEIVER.received()).hasSize(1);
+        assertThat(FAKE_WEBHOOK_RECEIVER.received().getFirst().body()).contains("order-101");
     }
 
     @Test

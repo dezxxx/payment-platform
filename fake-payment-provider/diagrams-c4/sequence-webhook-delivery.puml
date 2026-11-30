@@ -24,7 +24,7 @@ loop @Scheduled
         Del -> WH: POST notificationUrl\nX-Signature, body {id, externalId, status, metadata}\n(outside a DB transaction)
         alt 2xx
             Del -> DB: UPDATE delivered = true, delivered_at = now
-        else 4xx / 5xx / timeout
+        else 3xx (not followed) / 4xx / 5xx / timeout / any error of this row
             Del -> DB: UPDATE attempts + 1, last_error,\nnext_attempt_at = now + 1, 2, 4 … s (≤ 5 min)
         end
     end

@@ -137,6 +137,38 @@ class TransactionRestIT extends IntegrationTest {
     }
 
     @Test
+    @DisplayName("given a deposit of 20000 stored while the card limit was higher, when the same request comes again under the limit 10000, then 200 with the stored deposit: the limit applies to a new operation only")
+    void answersRepeatOverCurrentLimit() {
+        // given
+        TransactionRequestDto request = depositRequest("order-100", "9000.00", MethodEnum.CARD);
+        UUID id = create(shop1, request).expectStatus().isCreated()
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+        jdbc.update("UPDATE transactions SET amount = 20000.00 WHERE uid = ?", id);
+
+        // when
+        TransactionDto repeated = create(shop1, depositRequest("order-100", "20000.00", MethodEnum.CARD))
+                .expectStatus().isOk()
+                .expectBody(TransactionDto.class).returnResult().getResponseBody();
+
+        // then
+        assertThat(repeated.getId()).isEqualTo(id);
+        assertThat(repeated.getAmount()).isEqualByComparingTo("20000.00");
+        assertThat(countTransactions()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("given a stored deposit, when its externalId comes with another amount over the limit, then 400 IDEMPOTENCY_CONFLICT, not LIMIT_EXCEEDED: the number is taken")
+    void reportsConflictBeforeLimit() {
+        // given
+        create(shop1, depositRequest("order-100", "500.00", MethodEnum.CARD)).expectStatus().isCreated();
+
+        // when, then
+        create(shop1, depositRequest("order-100", "20000.00", MethodEnum.CARD)).expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.error").isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(countTransactions()).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("given 8 identical requests sent at the same moment, when they all arrive, then one 201, seven 200 and one row: the unique key holds where a check in code would let both through")
     void acceptsParallelRepeatsOnce() throws Exception {
         // given
@@ -176,6 +208,19 @@ class TransactionRestIT extends IntegrationTest {
         // when, then
         create(shop2, depositRequest("order-100", "75.00", MethodEnum.CARD)).expectStatus().isCreated();
         assertThat(countTransactions()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("given a notificationUrl that does not parse or has no host, when creating a deposit, then 400 VALIDATION_ERROR naming it and nothing stored")
+    void refusesNotificationUrlWithoutHost() {
+        // when, then
+        List.of("http://[", "http:///webhook/transaction").forEach(url ->
+                create(shop1, depositRequest("order-100", "10.00", MethodEnum.CARD).notificationUrl(url))
+                        .expectStatus().isBadRequest()
+                        .expectBody()
+                        .jsonPath("$.error").isEqualTo("VALIDATION_ERROR")
+                        .jsonPath("$.message").isEqualTo("notificationUrl is not a valid URL: " + url));
+        assertThat(countTransactions()).isZero();
     }
 
     @Test

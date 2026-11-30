@@ -1,33 +1,84 @@
 @startuml sequence-bank-request
-title Request to the bank
-skinparam maxMessageSize 260
+title Request to the provider
+skinparam maxMessageSize 280
 skinparam responseMessageBelowArrow true
 
 queue "Kafka" as Kafka
 box "webhook-service" #F5F9FF
     participant "BankRequestConsumer" as Cons
     participant "FakePaymentProviderAdapter" as Ad
+    participant "KafkaConfig\nerror handler" as Err
     participant "OutcomeKafkaProducer" as Prod
+    database "webhook-postgres\nprovider_calls" as DB
 end box
-participant "fake-payment-provider" as Bank
+participant "fake-payment-provider" as Provider
 
-Kafka -> Cons: DepositRequested / WithdrawalRequested
+Kafka -> Cons: DepositRequested / WithdrawalRequested\n(offset not committed yet)
 Cons -> Ad: send
-Ad -> Bank: POST /api/v1/transactions (amount = total, CARD)\nor /api/v1/payouts (amount, BANK_TRANSFER)\nexternalId = transactionId, notificationUrl, metadata.userId\nBasic Auth (client from Nexus)
-alt 201 / 200: accepted or a repeat
-    Ad -> Ad: the outcome comes by webhook
-else 400: the bank refused (LIMIT_EXCEEDED, VALIDATION_ERROR, IDEMPOTENCY_CONFLICT)
-    Ad -> Prod: *Failed (reason from the bank)
+Ad -> DB: read the provider_calls row
+alt ACCEPTED: the provider holds the operation
+    Ad -> Ad: nothing, the outcome comes by webhook; the provider is not called
+else REFUSED: the provider refused
+    Ad -> Prod: *Failed again with the stored last_error, the provider is not called
     Prod -> Kafka: send, wait for the ack
-else 401 / connection refused: the bank created nothing
-    Ad -> Bank: short retries
-    Ad -> Prod: still failing → *Failed PROVIDER_UNAVAILABLE + alert
+else FAILED_UNAVAILABLE: the operation already failed
+    Ad -> Prod: *Failed PROVIDER_UNAVAILABLE again, the provider is not called
     Prod -> Kafka: send, wait for the ack
-else timeout / broken connection / 5xx: outcome unknown
-    Ad -> Bank: retry POST with the same externalId
-    Ad -> Kafka: bank silent too long → DLT + alert, no *Failed
-    note right: the bank may have paid;\nsupport checks it by GET /transactions/{id}
 end
+note right of Ad: a known outcome never calls the provider again:\nafter ACCEPTED a new call could end as unavailable,\nafter REFUSED it could create a failed operation
+
+== Before the call: own DB transaction ==
+Ad -> DB: INSERT provider_calls (transaction_id, operation, request, CALLING, attempts 1)\nON CONFLICT: provider_may_have_created |= status NOT IN (NOT_REACHED, REFUSED, FAILED_UNAVAILABLE),\nstatus = CALLING, attempts + 1
+note right of DB: only NOT_REACHED, REFUSED, FAILED_UNAVAILABLE prove nothing was created;\nCALLING (the call never finished), UNKNOWN, DEAD_LETTERED (republished)\nmay have reached the provider
+DB --> Ad: COMMIT
+alt the database is unavailable
+    Ad --> Err: exception: the provider is not called
+    Err -> Err: long retries, then the dead letters
+end
+
+== The call: no DB transaction, no lock ==
+Ad -> Provider: POST /api/v1/transactions (amount = total, CARD)\nor /api/v1/payouts (amount, BANK_TRANSFER)\nexternalId = transactionId, notificationUrl, metadata.userId\nBasic Auth, through the circuit breaker
+
+== The result: own DB transaction ==
+alt 201 (created) / 200 (the same externalId again)
+    Ad -> DB: ACCEPTED, provider_operation_id from the answer
+    note right of Ad: the outcome comes by webhook
+else 400 IDEMPOTENCY_CONFLICT (the operation exists with other data)
+    Ad -> DB: provider_may_have_created = true, UNKNOWN, last_error
+    Ad --> Err: ProviderIdempotencyConflict: no retries, straight to the decision by the row
+    note right of Ad: never *Failed: the outcome comes by webhook
+else 400 (the provider refused: LIMIT_EXCEEDED, VALIDATION_ERROR)
+    Ad -> DB: REFUSED, last_error
+    Ad -> Prod: *Failed with the provider's reason
+    Prod -> Kafka: send, wait for the ack
+    note right of Ad: Kafka unavailable: the message is read again,\nthe row is REFUSED, so the refusal is published again\nwithout calling the provider
+else 401 (not authenticated) / connection refused / the breaker is open: not reached
+    Ad -> DB: NOT_REACHED, or UNKNOWN when provider_may_have_created; last_error
+    Ad --> Err: ProviderUnavailable: short growing pauses, the same message again
+else 5xx / read timeout / broken connection: the provider may have created it
+    Ad -> DB: provider_may_have_created = true, UNKNOWN, last_error
+    Ad --> Err: ProviderOutcomeUnknown: long pauses, the same message again
+end
+alt the database is unavailable after the call
+    Ad --> Err: exception: the message is read again;\nthe row is still CALLING → the next try counts as "may have created";\nthe provider answers 200 by externalId
+end
+
+== The retries are over: own DB transaction ==
+Err -> DB: read the provider_calls row
+alt provider_may_have_created or status CALLING
+    Err -> Kafka: *-requested-dlt, wait for the ack
+    Err -> DB: DEAD_LETTERED
+    note right of Err: alert; support checks the operation\nat the provider by externalId
+else every call surely did not reach the provider
+    Err -> DB: FAILED_UNAVAILABLE
+    Err -> Prod: *Failed PROVIDER_UNAVAILABLE
+    Prod -> Kafka: send, wait for the ack
+    note right of Err: Kafka unavailable: the message is read again\nand only the failure is published again
+end
+alt the database is unavailable
+    Err --> Err: no decision without the row: nothing published,\nthe message is read again
+end
+
 Cons -> Kafka: commit offset
-note over Kafka, Bank: Kafka ack missing → offset not committed → the event is read again; the bank answers 200 by externalId
+note over Kafka, Provider: a Kafka ack missing → the offset is not committed → the event is read again → the same row, attempts + 1
 @enduml

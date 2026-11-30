@@ -1849,7 +1849,7 @@
                   "} else {",
                   "  pm.collectionVariables.set('tries', 0);",
                   "  pm.test('the bank refused at once: FAILED', () => pm.expect(t.status).to.eql('FAILED'));",
-                  "  pm.test('the reason is the bank's: LIMIT_EXCEEDED', () => pm.expect(t.failureReason).to.match(/^LIMIT_EXCEEDED/));",
+                  "  pm.test('the reason comes from the bank: LIMIT_EXCEEDED', () => pm.expect(t.failureReason).to.match(/^LIMIT_EXCEEDED/));",
                   "}"
                 ]
               }

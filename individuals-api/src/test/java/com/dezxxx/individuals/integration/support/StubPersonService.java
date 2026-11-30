@@ -33,7 +33,9 @@ public final class StubPersonService {
 
     private final AtomicReference<ObjectNode> user = new AtomicReference<>(JSON.createObjectNode());
 
-    private final UUID userUid = UUID.randomUUID();
+    private final AtomicReference<UUID> userUid = new AtomicReference<>(UUID.randomUUID());
+
+    private final List<String> compensatedUserUids = new CopyOnWriteArrayList<>();
 
     private DisposableServer server;
 
@@ -41,7 +43,10 @@ public final class StubPersonService {
         server = HttpServer.create()
                 .port(0)
                 .route(routes -> routes
-                        .delete(COMPENSATION_PATH, (request, response) -> response.status(HttpResponseStatus.NO_CONTENT).send())
+                        .delete(COMPENSATION_PATH, (request, response) -> {
+                            compensatedUserUids.add(request.param("id"));
+                            return response.status(HttpResponseStatus.NO_CONTENT).send();
+                        })
                         .post(INDIVIDUALS_PATH, (request, response) -> bodyOf(request).flatMap(body -> {
                             receivedBodies.add(body);
                             receivedAuthorizations.add(request.requestHeaders().get(HttpHeaderNames.AUTHORIZATION));
@@ -74,7 +79,18 @@ public final class StubPersonService {
     }
 
     public UUID userUid() {
-        return userUid;
+        return userUid.get();
+    }
+
+    // a registration gets its own user_uid, as in person-service: a lookup by it must find one account only
+    public UUID issueNewUserUid() {
+        UUID next = UUID.randomUUID();
+        userUid.set(next);
+        return next;
+    }
+
+    public List<String> compensatedUserUids() {
+        return List.copyOf(compensatedUserUids);
     }
 
     public List<String> receivedAuthorizations() {
@@ -91,7 +107,7 @@ public final class StubPersonService {
 
     private Mono<Void> sendIndividual(HttpServerResponse response, HttpResponseStatus status) {
         ObjectNode individual = JSON.createObjectNode();
-        individual.put("id", userUid.toString());
+        individual.put("id", userUid.get().toString());
         individual.set("user", user.get());
         return response.status(status)
                 .header(HttpHeaderNames.CONTENT_TYPE, "application/json")

@@ -24,6 +24,8 @@ import org.springframework.http.ResponseEntity;
 @DisplayName("FakePaymentProviderAdapterRestControllerV1: a webhook without our ids never reaches Kafka")
 class FakePaymentProviderAdapterRestControllerV1Test {
 
+    private static final Long WEBHOOK_ID = 7L;
+
     @Mock
     private FakePaymentProviderAdapter adapter;
 
@@ -42,11 +44,11 @@ class FakePaymentProviderAdapterRestControllerV1Test {
                 UUID.randomUUID().toString()));
 
         // when
-        ResponseEntity<Void> response = controller.receiveTransactionOutcome(update);
+        ResponseEntity<Void> response = controller.receiveTransactionOutcome(WEBHOOK_ID, update);
 
         // then
         assertThat(response.getStatusCode().value()).isEqualTo(200);
-        verify(adapter).applyTransactionOutcome(update);
+        verify(adapter).applyTransactionOutcome(WEBHOOK_ID, update);
     }
 
     @Test
@@ -57,11 +59,11 @@ class FakePaymentProviderAdapterRestControllerV1Test {
                 UUID.randomUUID().toString()));
 
         // when
-        ResponseEntity<Void> response = controller.receivePayoutOutcome(update);
+        ResponseEntity<Void> response = controller.receivePayoutOutcome(WEBHOOK_ID, update);
 
         // then
         assertThat(response.getStatusCode().value()).isEqualTo(200);
-        verify(adapter).applyPayoutOutcome(update);
+        verify(adapter).applyPayoutOutcome(WEBHOOK_ID, update);
     }
 
     @Test
@@ -72,7 +74,7 @@ class FakePaymentProviderAdapterRestControllerV1Test {
                 UUID.randomUUID().toString()));
 
         // when, then
-        assertThatThrownBy(() -> controller.receiveTransactionOutcome(update))
+        assertThatThrownBy(() -> controller.receiveTransactionOutcome(WEBHOOK_ID, update))
                 .isInstanceOf(InvalidWebhookException.class)
                 .hasMessageStartingWith("externalId");
         verifyNoInteractions(adapter);
@@ -85,7 +87,7 @@ class FakePaymentProviderAdapterRestControllerV1Test {
         StatusUpdateDto update = webhook(UUID.randomUUID().toString(), null);
 
         // when, then
-        assertThatThrownBy(() -> controller.receivePayoutOutcome(update))
+        assertThatThrownBy(() -> controller.receivePayoutOutcome(WEBHOOK_ID, update))
                 .isInstanceOf(InvalidWebhookException.class)
                 .hasMessageStartingWith("metadata.userId");
         verifyNoInteractions(adapter);
@@ -98,7 +100,7 @@ class FakePaymentProviderAdapterRestControllerV1Test {
         StatusUpdateDto update = webhook(UUID.randomUUID().toString(), Map.of(FakePaymentProviderMapper.USER_ID, "bob"));
 
         // when, then
-        assertThatThrownBy(() -> controller.receiveTransactionOutcome(update))
+        assertThatThrownBy(() -> controller.receiveTransactionOutcome(WEBHOOK_ID, update))
                 .isInstanceOf(InvalidWebhookException.class);
         verifyNoInteractions(adapter);
     }
@@ -110,7 +112,7 @@ class FakePaymentProviderAdapterRestControllerV1Test {
         StatusUpdateDto update = webhook(null, Map.of(FakePaymentProviderMapper.USER_ID, UUID.randomUUID().toString()));
 
         // when, then
-        assertThatThrownBy(() -> controller.receiveTransactionOutcome(update))
+        assertThatThrownBy(() -> controller.receiveTransactionOutcome(WEBHOOK_ID, update))
                 .isInstanceOf(InvalidWebhookException.class);
         verifyNoInteractions(adapter);
     }

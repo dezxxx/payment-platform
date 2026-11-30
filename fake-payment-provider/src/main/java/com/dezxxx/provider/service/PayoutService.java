@@ -9,8 +9,10 @@ import com.dezxxx.provider.exception.ProviderException;
 import com.dezxxx.provider.mapper.OperationMapper;
 import com.dezxxx.provider.repository.PayoutRepository;
 import com.dezxxx.provider.simulator.PaymentMethodRules;
+import com.dezxxx.provider.util.NotificationUrlValidator;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,13 +32,12 @@ public class PayoutService {
 
     @Transactional
     public AcceptedOperation<PayoutDto> create(PayoutRequestDto request) {
-        paymentMethodRules.checkWithinLimit(PaymentMethodRules.PAYOUT_METHOD, request.getAmount());
+        NotificationUrlValidator.requireValid(request.getNotificationUrl());
         Merchant merchant = merchantService.getAuthenticatedMerchant();
 
-        boolean created = insertIfAbsent(merchant, request) == 1;
-        Payout payout = payoutRepository
-                .findByMerchantIdAndExternalId(merchant.getId(), request.getExternalId())
-                .orElseThrow();
+        // a repeat is answered from the stored row: the limit is a rule for a new operation only
+        boolean created = findStored(merchant, request).isEmpty() && insertWithinLimit(merchant, request);
+        Payout payout = findStored(merchant, request).orElseThrow();
         if (!created) {
             requireSameRequest(payout, request);
         }
@@ -62,6 +63,15 @@ public class PayoutService {
                 .toList();
     }
 
+    private Optional<Payout> findStored(Merchant merchant, PayoutRequestDto request) {
+        return payoutRepository.findByMerchantIdAndExternalId(merchant.getId(), request.getExternalId());
+    }
+
+    private boolean insertWithinLimit(Merchant merchant, PayoutRequestDto request) {
+        paymentMethodRules.checkWithinLimit(PaymentMethodRules.PAYOUT_METHOD, request.getAmount());
+        return insertIfAbsent(merchant, request) == 1;
+    }
+
     private int insertIfAbsent(Merchant merchant, PayoutRequestDto request) {
         return payoutRepository.insertIfAbsent(merchant.getId(), request.getExternalId(), request.getAmount(),
                 request.getCurrency(), request.getNotificationUrl(),
@@ -71,8 +81,7 @@ public class PayoutService {
     private void requireSameRequest(Payout payout, PayoutRequestDto request) {
         if (!payout.hasSameTerms(request.getAmount(), request.getCurrency(),
                 request.getNotificationUrl(), request.getMetadata())) {
-            throw new ProviderException(ErrorCode.IDEMPOTENCY_CONFLICT,
-                    "externalId " + request.getExternalId() + " is already used with other data");
+            throw ProviderException.idempotencyConflict(request.getExternalId());
         }
     }
 }

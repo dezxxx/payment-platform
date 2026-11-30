@@ -20,21 +20,26 @@ alt no / wrong credentials
     Sec --> WH: 401 UNAUTHORIZED
 else
     Sec -> TS: create
-    alt invalid body (amount < 0.01, currency, method)
+    alt invalid body (amount < 0.01, currency, method, notificationUrl without a host)
         TS --> WH: 400 VALIDATION_ERROR
-    else amount > limit
-        TS -> Str: checkWithinLimit(CARD): limit 10 000
-        TS --> WH: 400 LIMIT_EXCEEDED (nothing written)
     else
         group one DB transaction
-            TS -> DB: INSERT transactions PENDING\nON CONFLICT (merchant_id, external_id) DO NOTHING
-            alt new row
-                TS --> WH: 201 PENDING, id
-            else same externalId, same data: a repeat
-                TS -> DB: SELECT by externalId
-                TS --> WH: 200 the same operation
-            else same externalId, other data
+            TS -> DB: SELECT by (merchant_id, externalId)
+            alt found, same data: a repeat
+                TS --> WH: 200 the same operation (the limit is not checked)
+            else found, other data
                 TS --> WH: 400 IDEMPOTENCY_CONFLICT
+            else not found, amount > limit
+                TS -> Str: checkWithinLimit(CARD): limit 10 000
+                TS --> WH: 400 LIMIT_EXCEEDED (nothing written)
+            else not found
+                TS -> DB: INSERT transactions PENDING\nON CONFLICT (merchant_id, external_id) DO NOTHING
+                alt inserted
+                    TS --> WH: 201 PENDING, id
+                else an identical parallel request inserted first
+                    TS -> DB: SELECT by externalId, compare the data
+                    TS --> WH: 200 the same operation / 400 IDEMPOTENCY_CONFLICT
+                end
             end
         end
     end

@@ -5,6 +5,7 @@ import com.dezxxx.individuals.api.model.RegistrationRequestDto;
 import com.dezxxx.individuals.api.model.TokenResponseDto;
 import com.dezxxx.individuals.error.ApiException;
 import com.dezxxx.individuals.error.ErrorCode;
+import com.dezxxx.individuals.error.KeycloakAccountOutcomeUnknownException;
 import com.dezxxx.individuals.gateway.keycloak.client.KeycloakClient;
 import com.dezxxx.individuals.gateway.person.PersonClient;
 import com.dezxxx.individuals.gateway.person.PersonProfile;
@@ -48,6 +49,8 @@ public class UserService {
                 .transform(span("registration.createPerson"))
                 // defer: otherwise login() runs while the chain is built, before the account exists
                 .flatMap(userUid -> createAccount(request, userUid)
+                        // a cancel is no error, so no onErrorResume above runs for it
+                        .doOnCancel(() -> rollBackCancelledRegistration(userUid))
                         .then(Mono.defer(() -> login(request))))
                 .doFirst(metrics::registrationStarted)
                 .doOnError(cause -> metrics.registrationFailed())
@@ -64,14 +67,54 @@ public class UserService {
                 .createAccount(request.getEmail(), request.getFirstName(), request.getLastName(), userUid.toString())
                 .transform(span("registration.createAccount"))
                 .flatMap(keycloakUserId -> keycloakClient
-                        .resetUserPassword(keycloakUserId, request.getPassword())
+                        .setAccountPassword(keycloakUserId, request.getPassword())
                         .transform(span("registration.resetPassword"))
                         .then(Mono.defer(() -> keycloakClient.assignPlatformRole(keycloakUserId)
                                 .transform(span("registration.assignRole"))))
-                        .onErrorResume(cause -> keycloakClient.rollbackAccountWithError(keycloakUserId, cause)
-                                .transform(span("registration.rollbackAccount"))))
+                        .onErrorResume(cause -> removeHalfMadeAccount(userUid, keycloakUserId, cause)))
                 .then()
-                .onErrorResume(cause -> compensate(userUid, cause));
+                .onErrorResume(KeycloakAccountOutcomeUnknownException.class,
+                        cause -> removeAccountIfCreated(userUid, cause))
+                // an account that may still exist keeps its individual: support removes both by user_uid
+                .onErrorResume(cause -> !isInconsistent(cause), cause -> compensate(userUid, cause));
+    }
+
+    // without the password or the role the account can never log in, while its email stays taken
+    private Mono<Void> removeHalfMadeAccount(UUID userUid, String keycloakUserId, Throwable cause) {
+        log.warn("Registration of {} failed after Keycloak account {} was created, removing it",
+                userUid, keycloakUserId, cause);
+        return keycloakClient.deleteAccount(keycloakUserId)
+                .transform(span("registration.rollbackAccount"))
+                .onErrorMap(failure -> accountMayRemain(userUid, cause, failure))
+                .then(Mono.error(cause));
+    }
+
+    // Keycloak has no idempotency key: a lost answer to the create is resolved by searching the account by user_uid
+    private Mono<Void> removeAccountIfCreated(UUID userUid, KeycloakAccountOutcomeUnknownException cause) {
+        log.warn("No clear answer to creating the Keycloak account of {}, looking it up", userUid, cause);
+        return deleteAccountByUserUid(userUid)
+                .transform(span("registration.removeAccountIfCreated"))
+                .onErrorMap(failure -> accountMayRemain(userUid, cause, failure))
+                .then(Mono.error(cause));
+    }
+
+    // the client closed the connection: nobody waits for an answer, so the roll-back runs on its own subscription
+    private void rollBackCancelledRegistration(UUID userUid) {
+        log.warn("Registration of {} was cancelled by the client, rolling it back", userUid);
+        deleteAccountByUserUid(userUid)
+                .then(Mono.defer(() -> personClient.compensateRegistration(userUid)))
+                .subscribe(
+                        nothing -> { },
+                        failure -> log.error("Inconsistent registration: the cancelled registration of {} could not "
+                                + "be rolled back, the individual and maybe its Keycloak account remain", userUid, failure),
+                        () -> log.warn("Cancelled registration of {} rolled back", userUid));
+    }
+
+    // the step may have been cut off before its answer, so the account is found by user_uid, not by a known id
+    private Mono<Void> deleteAccountByUserUid(UUID userUid) {
+        return keycloakClient.findAccountIdByUserUid(userUid.toString())
+                .flatMap(keycloakUserId -> keycloakClient.deleteAccount(keycloakUserId)
+                        .doOnSuccess(done -> log.warn("Keycloak account {} of {} removed", keycloakUserId, userUid)));
     }
 
     private Mono<Void> compensate(UUID userUid, Throwable cause) {
@@ -82,10 +125,24 @@ public class UserService {
                 .then(Mono.error(cause));
     }
 
+    private ApiException accountMayRemain(UUID userUid, Throwable cause, Throwable keycloakFailure) {
+        log.error("Inconsistent registration: individual {} is kept in person-service, its Keycloak account "
+                + "may exist and could not be looked up or removed", userUid, keycloakFailure);
+        return registrationInconsistent(cause);
+    }
+
     private ApiException inconsistent(UUID userUid, Throwable cause, Throwable deleteFailure) {
         log.error("Inconsistent registration: individual {} exists in person-service, its Keycloak account "
                 + "failed and deleting the user failed too", userUid, deleteFailure);
+        return registrationInconsistent(cause);
+    }
+
+    private static ApiException registrationInconsistent(Throwable cause) {
         return new ApiException(ErrorCode.REGISTRATION_INCONSISTENT, ErrorCode.REGISTRATION_INCONSISTENT.getDefaultMessage(), cause);
+    }
+
+    private static boolean isInconsistent(Throwable cause) {
+        return cause instanceof ApiException failure && failure.getErrorCode() == ErrorCode.REGISTRATION_INCONSISTENT;
     }
 
     private Mono<TokenResponseDto> login(RegistrationRequestDto request) {

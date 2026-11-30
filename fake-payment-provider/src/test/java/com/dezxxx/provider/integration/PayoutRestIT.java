@@ -69,6 +69,22 @@ class PayoutRestIT extends IntegrationTest {
     }
 
     @Test
+    @DisplayName("given a payout of 200000 stored while the limit was higher, when the same request comes again under the limit 100000, then 200 with the stored payout; another amount over the limit gives IDEMPOTENCY_CONFLICT")
+    void answersRepeatOverCurrentLimit() {
+        // given
+        UUID id = create(shop1, payoutRequest("payout-100", "90000.00")).expectStatus().isCreated()
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+        jdbc.update("UPDATE payouts SET amount = 200000.00 WHERE uid = ?", id);
+
+        // when, then
+        create(shop1, payoutRequest("payout-100", "200000.00")).expectStatus().isOk()
+                .expectBody().jsonPath("$.id").isEqualTo(id.toString());
+        create(shop1, payoutRequest("payout-100", "300000.00")).expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.error").isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(countPayouts()).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("given the payout limit of the bank transfer 100000, when paying out 100000.00 and 100000.01, then 201 and 400 LIMIT_EXCEEDED")
     void appliesBankTransferLimit() {
         // when, then
@@ -96,10 +112,11 @@ class PayoutRestIT extends IntegrationTest {
     @DisplayName("given a broken address, when creating a payout, then 400 VALIDATION_ERROR")
     void refusesInvalidAddress() {
         // when, then
-        create(shop1, payoutRequest("payout-100", "1.00").notificationUrl("ftp://merchant/payout"))
-                .expectStatus().isBadRequest()
-                .expectBody()
-                .jsonPath("$.error").isEqualTo("VALIDATION_ERROR");
+        List.of("ftp://merchant/payout", "http://[", "http:///payout").forEach(url ->
+                create(shop1, payoutRequest("payout-100", "1.00").notificationUrl(url))
+                        .expectStatus().isBadRequest()
+                        .expectBody()
+                        .jsonPath("$.error").isEqualTo("VALIDATION_ERROR"));
         assertThat(countPayouts()).isZero();
     }
 
