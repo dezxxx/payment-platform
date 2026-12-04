@@ -1,0 +1,7 @@
+# a series of 5xx in one test must not open the breaker for the next test; BankCircuitBreakerIT runs without this profile
+resilience4j:
+  circuitbreaker:
+    instances:
+      bank:
+        sliding-window-size: 1000
+        minimum-number-of-calls: 1000

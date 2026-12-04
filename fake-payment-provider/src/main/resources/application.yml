@@ -4,46 +4,93 @@ server:
 spring:
   application:
     name: fake-payment-provider
-  kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  web:
+    locale: en
+    locale-resolver: fixed
+  datasource:
+    url: jdbc:postgresql://${PROVIDER_DB_HOST:localhost}:${PROVIDER_DB_PORT:5438}/${PROVIDER_DB_NAME:provider}
+    username: ${PROVIDER_DB_USER:provider}
+    password: ${PROVIDER_DB_PASSWORD:provider}
+  task:
+    scheduling:
+      pool:
+        # simulator, webhook delivery and metrics: a slow merchant must not hold up the simulator
+        size: 3
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
     properties:
-      schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
-      avro.use.logical.type.converters: true
-    producer:
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
-      # a Kafka transaction per request: the listener container runs in it and commits the offset in it
-      transaction-id-prefix: fake-payment-provider-
-    consumer:
-      group-id: fake-payment-provider
-      auto-offset-reset: earliest
-      isolation-level: read_committed
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
-      properties:
-        spring.deserializer.value.delegate.class: io.confluent.kafka.serializers.KafkaAvroDeserializer
-        specific.avro.reader: true
-    template:
-      observation-enabled: true
-    listener:
-      observation-enabled: true
+      hibernate.jdbc.time_zone: UTC
+
+springdoc:
+  swagger-ui:
+    url: /openapi/fake-payment-provider.yaml
 
 provider:
-  approval-limit: 10000
+  # the gateway admin: the only one who registers merchants
+  admin:
+    username: ${PROVIDER_ADMIN_USER:admin}
+    password: ${PROVIDER_ADMIN_PASSWORD:}
+  # AES-GCM key of the merchants' webhook secrets in the database
+  encryption:
+    password: ${PROVIDER_ENCRYPTION_PASSWORD:}
+    salt: ${PROVIDER_ENCRYPTION_SALT:}
+  # key of the signature on incoming /webhook/* from the payment network (simulated)
+  network:
+    webhook-secret: ${PROVIDER_NETWORK_SECRET:}
+    # a webhook is a few fields; a larger body is refused before it is read into memory
+    max-body-size: 64KB
+  methods:
+    CARD:
+      limit: 10000
+      delay: 3s
+    BANK_TRANSFER:
+      limit: 100000
+      delay: 15s
+  simulator:
+    interval: 1s
+    batch-size: 100
+  webhook:
+    delivery-interval: 1s
+    batch-size: 50
+    lease: 30s
+    first-retry-delay: 1s
+    max-retry-delay: 5m
+    connect-timeout: 2s
+    read-timeout: 5s
+  metrics:
+    refresh-interval: 15s
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      # one instance per merchant, named after its merchantId
+      webhook-delivery:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 1
 
 management:
   endpoints:
     web:
       exposure:
         include: "health,info,prometheus,metrics"
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    annotations:
+      enabled: true
   tracing:
     sampling:
-      # every request is traced - fine locally, not for production
       probability: 1.0
   otlp:
     metrics:
       export:
-        # off: Prometheus scrapes the metrics; an OTLP push would only log failures
         enabled: false
   opentelemetry:
     tracing:

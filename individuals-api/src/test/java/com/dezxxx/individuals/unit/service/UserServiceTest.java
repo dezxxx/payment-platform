@@ -3,7 +3,6 @@ package com.dezxxx.individuals.unit.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -17,6 +16,7 @@ import com.dezxxx.individuals.api.model.RegistrationRequestIndividualDto;
 import com.dezxxx.individuals.api.model.TokenResponseDto;
 import com.dezxxx.individuals.error.ApiException;
 import com.dezxxx.individuals.error.ErrorCode;
+import com.dezxxx.individuals.error.KeycloakAccountOutcomeUnknownException;
 import com.dezxxx.individuals.gateway.keycloak.client.KeycloakClient;
 import com.dezxxx.individuals.gateway.person.PersonClient;
 import com.dezxxx.individuals.gateway.person.PersonProfile;
@@ -37,6 +37,7 @@ import org.mockito.Spy;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -81,7 +82,7 @@ class UserServiceTest {
         when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
         when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
                 .thenReturn(Mono.just(KEYCLOAK_USER_ID));
-        when(keycloakClient.resetUserPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
+        when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
         when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
         when(tokenService.issueTokens(EMAIL, PASSWORD)).thenReturn(Mono.just(new TokenResponseDto().userUid(USER_UID)));
 
@@ -94,10 +95,10 @@ class UserServiceTest {
         InOrder inOrder = Mockito.inOrder(personClient, keycloakClient, tokenService);
         inOrder.verify(personClient).createPerson(request());
         inOrder.verify(keycloakClient).createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString());
-        inOrder.verify(keycloakClient).resetUserPassword(KEYCLOAK_USER_ID, PASSWORD);
+        inOrder.verify(keycloakClient).setAccountPassword(KEYCLOAK_USER_ID, PASSWORD);
         inOrder.verify(keycloakClient).assignPlatformRole(KEYCLOAK_USER_ID);
         inOrder.verify(tokenService).issueTokens(EMAIL, PASSWORD);
-        verify(keycloakClient, never()).rollbackAccountWithError(anyString(), any());
+        verify(keycloakClient, never()).deleteAccount(anyString());
         verify(metrics).registrationStarted();
         verify(metrics).registrationSucceeded();
         verify(metrics, never()).registrationFailed();
@@ -127,10 +128,9 @@ class UserServiceTest {
         when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
         when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
                 .thenReturn(Mono.just(KEYCLOAK_USER_ID));
-        when(keycloakClient.resetUserPassword(KEYCLOAK_USER_ID, PASSWORD))
+        when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD))
                 .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
-        when(keycloakClient.rollbackAccountWithError(eq(KEYCLOAK_USER_ID), any()))
-                .thenAnswer(call -> Mono.error(call.getArgument(1, Throwable.class)));
+        when(keycloakClient.deleteAccount(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
         when(personClient.compensateRegistration(USER_UID)).thenReturn(Mono.empty());
 
         // when / then
@@ -140,11 +140,34 @@ class UserServiceTest {
                 .verify();
 
         // then
-        verify(keycloakClient).rollbackAccountWithError(eq(KEYCLOAK_USER_ID), any());
+        verify(keycloakClient).deleteAccount(KEYCLOAK_USER_ID);
         verify(personClient).compensateRegistration(USER_UID);
         verify(tokenService, never()).issueTokens(anyString(), anyString());
         verify(metrics).registrationFailed();
         verify(metrics, never()).registrationSucceeded();
+    }
+
+    @Test
+    @DisplayName("given the role cannot be granted and deleting the account fails too, when registering, "
+            + "then 503 REGISTRATION_INCONSISTENT and the domain user is kept")
+    void keepsTheDomainUserWhenTheHalfMadeAccountCannotBeDeleted() {
+        // given
+        when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
+        when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
+                .thenReturn(Mono.just(KEYCLOAK_USER_ID));
+        when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
+        when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+        when(keycloakClient.deleteAccount(KEYCLOAK_USER_ID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+
+        // when / then
+        expectRegistrationError(ErrorCode.REGISTRATION_INCONSISTENT);
+
+        // then
+        verify(personClient, never()).compensateRegistration(any());
+        verify(tokenService, never()).issueTokens(anyString(), anyString());
+        verify(metrics).registrationFailed();
     }
 
     @Test
@@ -168,7 +191,7 @@ class UserServiceTest {
 
         // then
         verify(personClient).compensateRegistration(USER_UID);
-        verify(keycloakClient, never()).rollbackAccountWithError(anyString(), any());
+        verify(keycloakClient, never()).deleteAccount(anyString());
         verify(tokenService, never()).issueTokens(anyString(), anyString());
         verify(metrics).registrationFailed();
         verify(metrics, never()).registrationSucceeded();
@@ -199,13 +222,159 @@ class UserServiceTest {
     }
 
     @Test
+    @DisplayName("given the create got no answer and the account exists, when registering, "
+            + "then the account and the domain user are deleted and the original error comes back")
+    void removesAnAccountCreatedWithoutAnAnswer() {
+        // given
+        createAccountGetsNoAnswer();
+        when(keycloakClient.findAccountIdByUserUid(USER_UID.toString())).thenReturn(Mono.just(KEYCLOAK_USER_ID));
+        when(keycloakClient.deleteAccount(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
+        when(personClient.compensateRegistration(USER_UID)).thenReturn(Mono.empty());
+
+        // when / then
+        expectRegistrationError(ErrorCode.DEPENDENCY_UNAVAILABLE);
+
+        // then
+        InOrder inOrder = Mockito.inOrder(keycloakClient, personClient);
+        inOrder.verify(keycloakClient).findAccountIdByUserUid(USER_UID.toString());
+        inOrder.verify(keycloakClient).deleteAccount(KEYCLOAK_USER_ID);
+        inOrder.verify(personClient).compensateRegistration(USER_UID);
+        verify(metrics).registrationFailed();
+    }
+
+    @Test
+    @DisplayName("given the create got no answer and no account exists, when registering, "
+            + "then only the domain user is deleted")
+    void deletesOnlyTheDomainUserWhenNoAccountWasCreated() {
+        // given
+        createAccountGetsNoAnswer();
+        when(keycloakClient.findAccountIdByUserUid(USER_UID.toString())).thenReturn(Mono.empty());
+        when(personClient.compensateRegistration(USER_UID)).thenReturn(Mono.empty());
+
+        // when / then
+        expectRegistrationError(ErrorCode.DEPENDENCY_UNAVAILABLE);
+
+        // then
+        verify(keycloakClient, never()).deleteAccount(anyString());
+        verify(personClient).compensateRegistration(USER_UID);
+    }
+
+    @Test
+    @DisplayName("given the create got no answer and the lookup fails, when registering, "
+            + "then 503 REGISTRATION_INCONSISTENT and the domain user is kept")
+    void keepsTheDomainUserWhenTheLookupFails() {
+        // given
+        createAccountGetsNoAnswer();
+        when(keycloakClient.findAccountIdByUserUid(USER_UID.toString()))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+
+        // when / then
+        expectRegistrationError(ErrorCode.REGISTRATION_INCONSISTENT);
+
+        // then
+        verify(personClient, never()).compensateRegistration(any());
+        verify(metrics).registrationFailed();
+    }
+
+    @Test
+    @DisplayName("given the create got no answer and deleting the found account fails, when registering, "
+            + "then 503 REGISTRATION_INCONSISTENT and the domain user is kept")
+    void keepsTheDomainUserWhenTheAccountCannotBeDeleted() {
+        // given
+        createAccountGetsNoAnswer();
+        when(keycloakClient.findAccountIdByUserUid(USER_UID.toString())).thenReturn(Mono.just(KEYCLOAK_USER_ID));
+        when(keycloakClient.deleteAccount(KEYCLOAK_USER_ID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+
+        // when / then
+        expectRegistrationError(ErrorCode.REGISTRATION_INCONSISTENT);
+
+        // then
+        verify(personClient, never()).compensateRegistration(any());
+    }
+
+    @Test
+    @DisplayName("given Keycloak refuses the create, when registering, then no account is looked up")
+    void doesNotLookUpAfterARefusal() {
+        // given
+        when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
+        when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.USER_ALREADY_EXISTS)));
+        when(personClient.compensateRegistration(USER_UID)).thenReturn(Mono.empty());
+
+        // when / then
+        expectRegistrationError(ErrorCode.USER_ALREADY_EXISTS);
+
+        // then
+        verify(keycloakClient, never()).findAccountIdByUserUid(anyString());
+        verify(personClient).compensateRegistration(USER_UID);
+    }
+
+    @Test
+    @DisplayName("given the client closes the connection while the Keycloak account is created, when registering, "
+            + "then the account found by user_uid and the domain user are deleted")
+    void rollsBackWhenTheClientLeavesDuringKeycloak() {
+        // given
+        when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
+        when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString())).thenReturn(Mono.never());
+        when(keycloakClient.findAccountIdByUserUid(USER_UID.toString())).thenReturn(Mono.just(KEYCLOAK_USER_ID));
+        when(keycloakClient.deleteAccount(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
+        when(personClient.compensateRegistration(USER_UID)).thenReturn(Mono.empty());
+
+        // when
+        Disposable registration = userService.register(request()).subscribe();
+        registration.dispose();
+
+        // then
+        InOrder inOrder = Mockito.inOrder(keycloakClient, personClient);
+        inOrder.verify(keycloakClient).findAccountIdByUserUid(USER_UID.toString());
+        inOrder.verify(keycloakClient).deleteAccount(KEYCLOAK_USER_ID);
+        inOrder.verify(personClient).compensateRegistration(USER_UID);
+    }
+
+    @Test
+    @DisplayName("given the client closes the connection during the final login, when registering, "
+            + "then the finished account is kept")
+    void keepsTheFinishedAccountWhenTheClientLeavesDuringLogin() {
+        // given
+        when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
+        when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
+                .thenReturn(Mono.just(KEYCLOAK_USER_ID));
+        when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
+        when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
+        when(tokenService.issueTokens(EMAIL, PASSWORD)).thenReturn(Mono.never());
+
+        // when
+        Disposable registration = userService.register(request()).subscribe();
+        registration.dispose();
+
+        // then
+        verify(keycloakClient, never()).findAccountIdByUserUid(anyString());
+        verify(keycloakClient, never()).deleteAccount(anyString());
+        verify(personClient, never()).compensateRegistration(any());
+    }
+
+    private void createAccountGetsNoAnswer() {
+        when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
+        when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
+                .thenReturn(Mono.error(new KeycloakAccountOutcomeUnknownException(
+                        ErrorCode.DEPENDENCY_UNAVAILABLE, new IllegalStateException("read timed out"))));
+    }
+
+    private void expectRegistrationError(ErrorCode expected) {
+        StepVerifier.create(userService.register(request()))
+                .expectErrorSatisfies(error -> assertThat(((ApiException) error).getErrorCode()).isEqualTo(expected))
+                .verify();
+    }
+
+    @Test
     @DisplayName("given only the final login fails, when registering, then the finished account is kept")
     void doesNotCompensateWhenTheFinalLoginFails() {
         // given
         when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
         when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
                 .thenReturn(Mono.just(KEYCLOAK_USER_ID));
-        when(keycloakClient.resetUserPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
+        when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
         when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
         when(tokenService.issueTokens(EMAIL, PASSWORD))
                 .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
@@ -217,7 +386,7 @@ class UserServiceTest {
                 .verify();
 
         // then
-        verify(keycloakClient, never()).rollbackAccountWithError(anyString(), any());
+        verify(keycloakClient, never()).deleteAccount(anyString());
         verify(personClient, never()).compensateRegistration(any());
     }
 

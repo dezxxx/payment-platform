@@ -1,0 +1,766 @@
+{
+  "info": {
+    "name": "webhook-service",
+    "description": "The platform's door for the bank's webhooks: a signed outcome becomes an event in Kafka, anything else is refused before Kafka.\n\nEvery request here is refused on purpose, so nothing lands in Kafka. The accepted path - the bank's SUCCESS or FAILED turning into DepositCompleted or WithdrawalFailed - runs in the individuals-api collection: its deposits and withdrawals go through the bank and come back through webhook-service. A signed webhook with invented ids would reach transaction-service as an unknown transaction and end in its dead letters.\n\nbaseUrl is http://localhost:8089 - webhook-service in docker compose (make up); providerUrl is the bank, http://localhost:8086.\nwebhookSecret is PROVIDER_WEBHOOK_SECRET from .env: the bank signs every webhook with it (HMAC-SHA256 of the raw body, hex, X-Signature), the collection signs the same way.\n\nOn an empty bank database the platform's merchant does not exist yet. With webhookSecret empty, \"0. Platform merchant\" registers it as the bank's admin and prints the three lines for .env; put them there, restart webhook-service (docker compose up -d webhook-service) and run the collection again. With webhookSecret set that request is skipped.\n\nnpx newman run postman/webhook-service.postman_collection.json",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// signs the raw body of every request that sends X-Signature: {{signature}}, as the bank does",
+          "if (pm.request.headers.get('X-Signature') === '{{signature}}') {",
+          "  const secret = pm.variables.get('webhookSecret');",
+          "  if (!secret) { throw new Error('webhookSecret is empty: set PROVIDER_WEBHOOK_SECRET from .env'); }",
+          "  const body = pm.variables.replaceIn(pm.request.body.raw);",
+          "  pm.request.body.raw = body;",
+          "  const cryptoJs = require('crypto-js');",
+          "  pm.variables.set('signature', cryptoJs.HmacSHA256(body, secret).toString(cryptoJs.enc.Hex));",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8089"
+    },
+    {
+      "key": "providerUrl",
+      "value": "http://localhost:8086"
+    },
+    {
+      "key": "adminUser",
+      "value": "admin"
+    },
+    {
+      "key": "adminPassword",
+      "value": "",
+      "description": "PROVIDER_ADMIN_PASSWORD from .env"
+    },
+    {
+      "key": "webhookSecret",
+      "value": "",
+      "description": "PROVIDER_WEBHOOK_SECRET from .env"
+    },
+    {
+      "key": "signature",
+      "value": ""
+    },
+    {
+      "key": "rejectedBefore",
+      "value": "0",
+      "description": "webhook_rejected_total{reason=\"signature\"} before the run"
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Infrastructure",
+      "item": [
+        {
+          "name": "Health - UP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Prometheus - the breaker to the bank is there",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('resilience4j_circuitbreaker_state of bank', () => pm.expect(pm.response.text()).to.match(/resilience4j_circuitbreaker_state\\{[^}]*name=\"bank\"/));",
+                  "const line = pm.response.text().split('\\n').find(l => l.startsWith('webhook_rejected_total') && l.includes('reason=\"signature\"'));",
+                  "pm.collectionVariables.set('rejectedBefore', line ? Number(line.split(' ').pop()) : 0);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/prometheus",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "prometheus"
+              ]
+            }
+          }
+        },
+        {
+          "name": "No Swagger - 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 (the path is closed to everyone: only the webhooks and the infrastructure are open)', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/v3/api-docs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v3",
+                "api-docs"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "0. Platform merchant (once, on an empty bank database)",
+      "item": [
+        {
+          "name": "Bank admin - register the platform merchant, 201",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get('webhookSecret')) { pm.execution.skipRequest(); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const m = pm.response.json();",
+                  "pm.test('the three values, shown once', () => pm.expect(m).to.include.all.keys('merchantId', 'secretKey', 'webhookSecret'));",
+                  "pm.collectionVariables.set('webhookSecret', m.webhookSecret);",
+                  "console.log('Put into .env and restart webhook-service:\\nPROVIDER_MERCHANT_ID=' + m.merchantId + '\\nPROVIDER_SECRET_KEY=' + m.secretKey + '\\nPROVIDER_WEBHOOK_SECRET=' + m.webhookSecret);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{adminUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{adminPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{providerUrl}}/api/v1/merchants",
+              "host": [
+                "{{providerUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "merchants"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"payment-platform\"\n}"
+            },
+            "description": "Skipped when webhookSecret is set. The values go into .env (PROVIDER_MERCHANT_ID, PROVIDER_SECRET_KEY, PROVIDER_WEBHOOK_SECRET), then webhook-service is restarted."
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Who may knock: signature, size, path",
+      "item": [
+        {
+          "name": "Signed with another secret - 401",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('signature', '00'.repeat(32));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 (we do not know who sent it: not signed with our secret)', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('UNAUTHORIZED', () => pm.expect(body.error).to.eql('UNAUTHORIZED'));",
+                  "pm.test('the message says: Wrong signature', () => pm.expect(body.message).to.include('Wrong signature'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            },
+            "description": "The collection signs the body, then this request replaces the signature with 64 zeros."
+          }
+        },
+        {
+          "name": "No signature - 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 (we do not know who sent it)', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('UNAUTHORIZED', () => pm.expect(body.error).to.eql('UNAUTHORIZED'));",
+                  "pm.test('the message says: Wrong signature', () => pm.expect(body.message).to.include('Wrong signature'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            }
+          }
+        },
+        {
+          "name": "Body changed after signing - 401",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.request.body.raw = pm.request.body.raw.replace('SUCCESS', 'FAILED');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 (the signature belongs to another body)', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('UNAUTHORIZED', () => pm.expect(body.error).to.eql('UNAUTHORIZED'));",
+                  "pm.test('the message says: Wrong signature', () => pm.expect(body.message).to.include('Wrong signature'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            },
+            "description": "The collection signs a SUCCESS, then this request turns it into FAILED: someone changed the webhook on the way."
+          }
+        },
+        {
+          "name": "Body over 64 KB - 400, not read to the end",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('padding', 'x'.repeat(70 * 1024));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('the message says: Body is larger than', () => pm.expect(body.message).to.include('Body is larger than'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"reason\":\"{{padding}}\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            }
+          }
+        },
+        {
+          "name": "A path outside /webhook - 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 (the path is closed to everyone: only the webhooks and the infrastructure are open)', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "transactions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Signed, but not our webhook - 400",
+      "item": [
+        {
+          "name": "No status - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('the message says: status', () => pm.expect(body.message).to.include('status'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            }
+          }
+        },
+        {
+          "name": "Unknown status DONE - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('the message says: not a valid webhook', () => pm.expect(body.message).to.include('not a valid webhook'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"DONE\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            }
+          }
+        },
+        {
+          "name": "externalId is not our transaction id - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('the message says: externalId: must be a transaction id', () => pm.expect(body.message).to.include('externalId: must be a transaction id'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"order-100\",\"status\":\"SUCCESS\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
+            }
+          }
+        },
+        {
+          "name": "Payout without metadata.userId - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('the message says: metadata.userId: must be a user id', () => pm.expect(body.message).to.include('metadata.userId: must be a user id'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/payout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "payout"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"FAILED\",\"reason\":\"Account closed\"}"
+            }
+          }
+        },
+        {
+          "name": "Not JSON - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('the message says: not a valid webhook', () => pm.expect(body.message).to.include('not a valid webhook'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/webhook/transaction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "webhook",
+                "transaction"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "status=SUCCESS"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Metrics",
+      "item": [
+        {
+          "name": "Refused webhooks are counted",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const line = pm.response.text().split('\\n').find(l => l.startsWith('webhook_rejected_total') && l.includes('reason=\"signature\"'));",
+                  "pm.test('webhook_rejected_total{reason=signature} grew by the three refused signatures', () => pm.expect(Number(line.split(' ').pop()) - Number(pm.collectionVariables.get('rejectedBefore'))).to.eql(3));",
+                  "pm.test('the oversized body is counted apart', () => pm.expect(pm.response.text()).to.match(/webhook_rejected_total\\{[^}]*reason=\"body_too_large\"/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/prometheus",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "prometheus"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

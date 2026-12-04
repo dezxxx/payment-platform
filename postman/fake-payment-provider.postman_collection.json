@@ -1,0 +1,1907 @@
+{
+  "info": {
+    "name": "fake-payment-provider",
+    "description": "Every endpoint of the payment provider and every error it answers with.\n\nThe admin registers two fresh merchants on each run; shop-1 makes the operations, shop-2 checks that a foreign operation is invisible.\nThe simulator finishes a card operation after 3 s and a bank transfer after 15 s; the requests under \"Payment network\" sign their bodies like the network does.\n\nbaseUrl is http://localhost:8086 - the provider in docker compose (make up).\nSet adminPassword to PROVIDER_ADMIN_PASSWORD and networkSecret to PROVIDER_NETWORK_SECRET from .env:\nnpx newman run postman/fake-payment-provider.postman_collection.json --env-var adminPassword=<...> --env-var networkSecret=<...>",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Merchants",
+      "item": [
+        {
+          "name": "Register shop-1 - admin, 201 with the credentials shown once",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.variables.get('adminPassword')) { throw new Error('adminPassword is empty: set PROVIDER_ADMIN_PASSWORD from .env'); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const c = pm.response.json();",
+                  "pm.test('login m_, key sk_, webhook secret whsec_', () => {",
+                  "    pm.expect(c.merchantId).to.match(/^m_[0-9a-f]{16}$/);",
+                  "    pm.expect(c.secretKey).to.match(/^sk_/);",
+                  "    pm.expect(c.webhookSecret).to.match(/^whsec_/);",
+                  "});",
+                  "pm.collectionVariables.set('shop1Id', c.merchantId);",
+                  "pm.collectionVariables.set('shop1Key', c.secretKey);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{adminUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{adminPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/merchants",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"shop-1\"\n}"
+            },
+            "description": "A fresh merchant on every run, so the externalIds below never collide with an earlier run."
+          }
+        },
+        {
+          "name": "Register shop-2 - the second merchant, to check isolation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const c = pm.response.json();",
+                  "pm.collectionVariables.set('shop2Id', c.merchantId);",
+                  "pm.collectionVariables.set('shop2Key', c.secretKey);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{adminUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{adminPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/merchants",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"shop-2\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Register - no login, 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('error UNAUTHORIZED', () => pm.expect(pm.response.json().error).to.eql('UNAUTHORIZED'));",
+                  "pm.test('WWW-Authenticate: Basic', () => pm.expect(pm.response.headers.get('WWW-Authenticate')).to.match(/^Basic/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/merchants",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"shop-x\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Register - wrong admin password, 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('error UNAUTHORIZED', () => pm.expect(pm.response.json().error).to.eql('UNAUTHORIZED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{adminUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "wrong-password",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/merchants",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"shop-x\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Register - a merchant, not the admin, 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));",
+                  "pm.test('error FORBIDDEN', () => pm.expect(pm.response.json().error).to.eql('FORBIDDEN'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/merchants",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"shop-x\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Register - empty name, 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('message starts with name:', () => pm.expect(pm.response.json().message).to.match(/^name:/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{adminUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{adminPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/merchants",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"\"\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Deposits",
+      "item": [
+        {
+          "name": "Create a card deposit - 201 PENDING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const t = pm.response.json();",
+                  "pm.test('PENDING, own merchant, exact amount', () => {",
+                  "    pm.expect(t.status).to.eql('PENDING');",
+                  "    pm.expect(t.merchantId).to.eql(pm.collectionVariables.get('shop1Id'));",
+                  "    pm.expect(t.amount).to.eql(500);",
+                  "    pm.expect(t.externalId).to.eql('order-100');",
+                  "});",
+                  "pm.collectionVariables.set('depositId', t.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 500,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Repeat the same deposit - 200 with the same operation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the same id', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('depositId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 500,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            },
+            "description": "The merchant repeats a request after a timeout: the bank recognises it by externalId and creates nothing."
+          }
+        },
+        {
+          "name": "Same externalId, another amount - 400 IDEMPOTENCY_CONFLICT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error IDEMPOTENCY_CONFLICT', () => pm.expect(pm.response.json().error).to.eql('IDEMPOTENCY_CONFLICT'));",
+                  "pm.test('message: externalId order-100 is already used with other data', () => pm.expect(pm.response.json().message).to.eql('externalId order-100 is already used with other data'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 499.99,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Card limit 10000.00 - accepted",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-101\",\n  \"amount\": 10000,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Card limit + 0.01 - 400 LIMIT_EXCEEDED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error LIMIT_EXCEEDED', () => pm.expect(pm.response.json().error).to.eql('LIMIT_EXCEEDED'));",
+                  "pm.test('message: Transfer limit for CARD is 10000.00', () => pm.expect(pm.response.json().message).to.eql('Transfer limit for CARD is 10000.00'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-102\",\n  \"amount\": 10000.01,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Bank transfer over its limit 100000 - 400 LIMIT_EXCEEDED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error LIMIT_EXCEEDED', () => pm.expect(pm.response.json().error).to.eql('LIMIT_EXCEEDED'));",
+                  "pm.test('message: Transfer limit for BANK_TRANSFER is 100000.00', () => pm.expect(pm.response.json().message).to.eql('Transfer limit for BANK_TRANSFER is 100000.00'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-103\",\n  \"amount\": 100000.01,\n  \"currency\": \"USD\",\n  \"method\": \"BANK_TRANSFER\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Negative amount - 400 VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('message starts with amount:', () => pm.expect(pm.response.json().message).to.match(/^amount:/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-104\",\n  \"amount\": -5,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Three decimals and a lowercase currency - 400 VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('both fields named', () => { const m = pm.response.json().message; pm.expect(m).to.include('amount:'); pm.expect(m).to.include('currency:'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-105\",\n  \"amount\": 1.001,\n  \"currency\": \"usd\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Notification address not http(s) - 400 VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('message starts with notificationUrl:', () => pm.expect(pm.response.json().message).to.match(/^notificationUrl:/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-106\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"ftp://merchant/webhook\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Unknown method CASH - 400, the body cannot be read",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('message: Request body is not valid JSON', () => pm.expect(pm.response.json().message).to.eql('Request body is not valid JSON'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-107\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CASH\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "No login - 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('error UNAUTHORIZED', () => pm.expect(pm.response.json().error).to.eql('UNAUTHORIZED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Wrong secret key - 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('error UNAUTHORIZED', () => pm.expect(pm.response.json().error).to.eql('UNAUTHORIZED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "sk_wrong",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "The admin on the merchant API - 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden', () => pm.response.to.have.status(403));",
+                  "pm.test('error FORBIDDEN', () => pm.expect(pm.response.json().error).to.eql('FORBIDDEN'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{adminUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{adminPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Get own deposit - 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the deposit', () => pm.expect(pm.response.json().externalId).to.eql('order-100'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions/{{depositId}}"
+          }
+        },
+        {
+          "name": "Get it as shop-2 - 404, a foreign operation does not exist for it",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found', () => pm.response.to.have.status(404));",
+                  "pm.test('error NOT_FOUND', () => pm.expect(pm.response.json().error).to.eql('NOT_FOUND'));",
+                  "pm.test('message: Transaction not found', () => pm.expect(pm.response.json().message).to.eql('Transaction not found'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop2Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop2Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions/{{depositId}}"
+          }
+        },
+        {
+          "name": "Get by an id that is not a UUID - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions/not-a-uuid"
+          }
+        },
+        {
+          "name": "List own deposits - newest first",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "pm.test('two own deposits, newest first', () => {",
+                  "    pm.expect(list.map(t => t.externalId)).to.eql(['order-101', 'order-100']);",
+                  "    list.forEach(t => pm.expect(t.merchantId).to.eql(pm.collectionVariables.get('shop1Id')));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions?page=0&size=20"
+          }
+        },
+        {
+          "name": "List for a period - start_date and end_date",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('from', new Date(Date.now() - 3600 * 1000).toISOString());",
+                  "pm.variables.set('to', new Date(Date.now() + 3600 * 1000).toISOString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('both deposits are in the last hour', () => pm.expect(pm.response.json()).to.have.length(2));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions?start_date={{from}}&end_date={{to}}"
+          }
+        },
+        {
+          "name": "List as shop-2 - empty",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('nothing of shop-1', () => pm.expect(pm.response.json()).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop2Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop2Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions"
+          }
+        },
+        {
+          "name": "List with size 101 - 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions?size=101"
+          }
+        },
+        {
+          "name": "DELETE a deposit - 405",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('405 Method Not Allowed', () => pm.response.to.have.status(405));",
+                  "pm.test('error METHOD_NOT_ALLOWED', () => pm.expect(pm.response.json().error).to.eql('METHOD_NOT_ALLOWED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions/{{depositId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Payouts",
+      "item": [
+        {
+          "name": "Create a payout - 201 PENDING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const p = pm.response.json();",
+                  "pm.test('PENDING', () => pm.expect(p.status).to.eql('PENDING'));",
+                  "pm.collectionVariables.set('payoutId', p.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payouts",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"payout-100\",\n  \"amount\": 1000,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Repeat the same payout - 200 with the same operation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the same id', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('payoutId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payouts",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"payout-100\",\n  \"amount\": 1000,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Payout over the bank transfer limit - 400 LIMIT_EXCEEDED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error LIMIT_EXCEEDED', () => pm.expect(pm.response.json().error).to.eql('LIMIT_EXCEEDED'));",
+                  "pm.test('message: Transfer limit for BANK_TRANSFER is 100000.00', () => pm.expect(pm.response.json().message).to.eql('Transfer limit for BANK_TRANSFER is 100000.00'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payouts",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"payout-101\",\n  \"amount\": 100000.01,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Negative amount - 400 VALIDATION_ERROR",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', () => pm.response.to.have.status(400));",
+                  "pm.test('error VALIDATION_ERROR', () => pm.expect(pm.response.json().error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('message starts with amount:', () => pm.expect(pm.response.json().message).to.match(/^amount:/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payouts",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"payout-102\",\n  \"amount\": -5,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Get own payout - 200, as shop-2 - 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.sendRequest({",
+                  "    url: pm.variables.replaceIn('{{baseUrl}}/api/v1/payouts/{{payoutId}}'),",
+                  "    header: { Authorization: 'Basic ' + btoa(pm.variables.get('shop2Id') + ':' + pm.variables.get('shop2Key')) }",
+                  "}, (err, res) => pm.test('shop-2 gets 404 Payout not found', () => {",
+                  "    pm.expect(res.code).to.eql(404);",
+                  "    pm.expect(res.json().message).to.eql('Payout not found');",
+                  "}));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payouts/{{payoutId}}"
+          }
+        },
+        {
+          "name": "List own payouts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('one payout', () => pm.expect(pm.response.json()).to.have.length(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payouts"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Payment network",
+      "item": [
+        {
+          "name": "Simulator - the card deposit becomes SUCCESS after 3 s",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "setTimeout(() => {}, 1000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const tries = (Number(pm.collectionVariables.get('tries')) || 0) + 1;",
+                  "if (pm.response.json().status === 'PENDING' && tries < 15) {",
+                  "    pm.collectionVariables.set('tries', tries);",
+                  "    postman.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.collectionVariables.set('tries', 0);",
+                  "    pm.test('SUCCESS', () => pm.expect(pm.response.json().status).to.eql('SUCCESS'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions/{{depositId}}",
+            "description": "Repeats once a second until the simulator finishes the deposit, at most 15 times."
+          }
+        },
+        {
+          "name": "A deposit for the network to decline",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('declinedId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/transactions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalId\": \"order-200\",\n  \"amount\": 50,\n  \"currency\": \"USD\",\n  \"method\": \"BANK_TRANSFER\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+            },
+            "description": "A bank transfer: the simulator would finish it only after 15 s, so the signed FAILED below comes first."
+          }
+        },
+        {
+          "name": "Network: signed FAILED - 200",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const secret = pm.variables.get('networkSecret');",
+                  "if (!secret) { throw new Error('networkSecret is empty: set PROVIDER_NETWORK_SECRET from .env'); }",
+                  "const cryptoJs = require('crypto-js');",
+                  "pm.variables.set('signature', cryptoJs.HmacSHA256(body, secret).toString(cryptoJs.enc.Hex));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": "{{baseUrl}}/webhook/transaction",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{declinedId}}\",\"status\":\"FAILED\",\"reason\":\"Card declined\"}"
+            },
+            "description": "Imitates the payment network: the body is signed with PROVIDER_NETWORK_SECRET (HMAC-SHA256, hex, X-Signature)."
+          }
+        },
+        {
+          "name": "The declined deposit is FAILED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('FAILED', () => pm.expect(pm.response.json().status).to.eql('FAILED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{shop1Id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{shop1Key}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/transactions/{{declinedId}}"
+          }
+        },
+        {
+          "name": "Network: a late SUCCESS - 200, the outcome stays FAILED",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const secret = pm.variables.get('networkSecret');",
+                  "if (!secret) { throw new Error('networkSecret is empty: set PROVIDER_NETWORK_SECRET from .env'); }",
+                  "const cryptoJs = require('crypto-js');",
+                  "pm.variables.set('signature', cryptoJs.HmacSHA256(body, secret).toString(cryptoJs.enc.Hex));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.sendRequest({",
+                  "    url: pm.variables.replaceIn('{{baseUrl}}/api/v1/transactions/{{declinedId}}'),",
+                  "    header: { Authorization: 'Basic ' + btoa(pm.variables.get('shop1Id') + ':' + pm.variables.get('shop1Key')) }",
+                  "}, (err, res) => pm.test('still FAILED: the outcome is set once', () => pm.expect(res.json().status).to.eql('FAILED')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": "{{baseUrl}}/webhook/transaction",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{declinedId}}\",\"status\":\"SUCCESS\"}"
+            }
+          }
+        },
+        {
+          "name": "Network: wrong signature - 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', () => pm.response.to.have.status(401));",
+                  "pm.test('error UNAUTHORIZED', () => pm.expect(pm.response.json().error).to.eql('UNAUTHORIZED'));",
+                  "pm.test('message: Wrong signature', () => pm.expect(pm.response.json().message).to.eql('Wrong signature'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "0000"
+              }
+            ],
+            "url": "{{baseUrl}}/webhook/transaction",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{depositId}}\",\"status\":\"FAILED\"}"
+            }
+          }
+        },
+        {
+          "name": "Network: unknown operation - 404",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('unknownId', pm.variables.replaceIn('{{$guid}}'));",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const secret = pm.variables.get('networkSecret');",
+                  "if (!secret) { throw new Error('networkSecret is empty: set PROVIDER_NETWORK_SECRET from .env'); }",
+                  "const cryptoJs = require('crypto-js');",
+                  "pm.variables.set('signature', cryptoJs.HmacSHA256(body, secret).toString(cryptoJs.enc.Hex));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found', () => pm.response.to.have.status(404));",
+                  "pm.test('error NOT_FOUND', () => pm.expect(pm.response.json().error).to.eql('NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": "{{baseUrl}}/webhook/transaction",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{unknownId}}\",\"status\":\"FAILED\"}"
+            },
+            "description": "A fresh random id on each run: a fixed one could belong to a real operation in the database."
+          }
+        },
+        {
+          "name": "Network: signed SUCCESS of the payout - 200",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const secret = pm.variables.get('networkSecret');",
+                  "if (!secret) { throw new Error('networkSecret is empty: set PROVIDER_NETWORK_SECRET from .env'); }",
+                  "const cryptoJs = require('crypto-js');",
+                  "pm.variables.set('signature', cryptoJs.HmacSHA256(body, secret).toString(cryptoJs.enc.Hex));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.sendRequest({",
+                  "    url: pm.variables.replaceIn('{{baseUrl}}/api/v1/payouts/{{payoutId}}'),",
+                  "    header: { Authorization: 'Basic ' + btoa(pm.variables.get('shop1Id') + ':' + pm.variables.get('shop1Key')) }",
+                  "}, (err, res) => pm.test('payout SUCCESS', () => pm.expect(res.json().status).to.eql('SUCCESS')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{signature}}"
+              }
+            ],
+            "url": "{{baseUrl}}/webhook/payout",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"id\":\"{{payoutId}}\",\"status\":\"SUCCESS\"}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Infrastructure",
+      "item": [
+        {
+          "name": "Health - open, no login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/health"
+          }
+        },
+        {
+          "name": "Metrics - finished operations and webhook delivery",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const text = pm.response.text();",
+                  "pm.test('finished operations counted', () => pm.expect(text).to.include('provider_operations_finished_total'));",
+                  "pm.test('age of the oldest undelivered webhook', () => pm.expect(text).to.include('provider_webhook_undelivered_oldest'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/prometheus"
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8086"
+    },
+    {
+      "key": "adminUser",
+      "value": "admin"
+    },
+    {
+      "key": "adminPassword",
+      "value": ""
+    },
+    {
+      "key": "networkSecret",
+      "value": ""
+    },
+    {
+      "key": "notificationBase",
+      "value": "http://webhook-service:8089"
+    },
+    {
+      "key": "shop1Id",
+      "value": ""
+    },
+    {
+      "key": "shop1Key",
+      "value": ""
+    },
+    {
+      "key": "shop2Id",
+      "value": ""
+    },
+    {
+      "key": "shop2Key",
+      "value": ""
+    },
+    {
+      "key": "depositId",
+      "value": ""
+    },
+    {
+      "key": "declinedId",
+      "value": ""
+    },
+    {
+      "key": "payoutId",
+      "value": ""
+    },
+    {
+      "key": "tries",
+      "value": "0"
+    }
+  ]
+}

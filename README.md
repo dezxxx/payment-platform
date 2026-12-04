@@ -4,8 +4,9 @@ A payment platform built from independent Spring Boot services. **individuals-ap
 is the only external entry point: registration, login, the current user, wallets,
 deposit, withdrawal and transfer. Behind it, Keycloak holds the accounts,
 person-service the individuals, transaction-service the wallets and transactions,
-a payment provider finishes deposits and withdrawals over Kafka, and
-currency-rate-service keeps hourly exchange rates for transfers between currencies.
+a payment gateway (fake-payment-provider) finishes deposits and withdrawals, reached
+through webhook-service and Kafka, and currency-rate-service keeps hourly exchange
+rates for transfers between currencies.
 
 ---
 
@@ -16,8 +17,9 @@ currency-rate-service keeps hourly exchange rates for transfers between currenci
 | Language, build | Java 25, Gradle 9.5.1 (Kotlin DSL), one build per service |
 | Framework | Spring Boot 4.1: WebFlux in individuals-api, Web MVC in the other services |
 | API | OpenAPI 3 contract first, OpenAPI Generator 7.25.0: server interfaces, DTOs, Spring HTTP Service clients |
-| Identity | Keycloak 26.7 (OIDC, Admin REST API), OAuth2 resource server with JWT |
+| Identity | Keycloak 26.7 (OIDC, Admin REST API), OAuth2 resource server with JWT; at the payment gateway Basic Auth, BCrypt, HMAC-SHA256 webhook signatures, AES-GCM for stored secrets |
 | Data | PostgreSQL 18, Spring Data JPA, Flyway, Hibernate Envers + Spring Data Envers, ShardingSphere-JDBC 5.5 (two shards) |
+| Resilience | Resilience4j circuit breakers |
 | Messaging | Apache Kafka 4.3 (KRaft), Avro 1.12, Confluent Schema Registry 8.3, transactional outbox |
 | Observability | Micrometer, Prometheus 3, Grafana 12, Loki 3 (JSON logs), Tempo 2 (OpenTelemetry traces), Grafana Alloy |
 | Artifacts | Sonatype Nexus 3: generated clients and event schemas |
@@ -40,7 +42,11 @@ currency-rate-service keeps hourly exchange rates for transfers between currenci
                                    personal data)        shards)              Exchange Rates)
                                                                │ Kafka
                                                                ▼
+                                                        webhook-service :8089
+                                                        (own PostgreSQL)
+                                                          REST ▼   ▲ signed webhook
                                                         fake-payment-provider :8086
+                                                        (the payment gateway, own PostgreSQL)
 ```
 
 | Service | Port | What it does | Storage |
@@ -48,7 +54,8 @@ currency-rate-service keeps hourly exchange rates for transfers between currenci
 | `individuals-api` | 8081 | Reactive orchestrator. Calls Keycloak, person-service, transaction-service and currency-rate-service, owns no domain data; a circuit breaker on each platform service | — |
 | `person-service` | 8082 | The individual aggregate: individual, user, address. Soft delete, audit history, compensation of a failed registration | PostgreSQL, Envers history schema `person_history` |
 | `transaction-service` | 8084 | Wallets and transactions: deposit, withdrawal, transfer, status, search. Sends payment requests to Kafka through an outbox, applies the provider's answers idempotently | PostgreSQL, two shards by `user_uid` |
-| `fake-payment-provider` | 8086 | Payment provider stub. Reads deposit and withdrawal requests from Kafka and answers with completed or failed events | — |
+| `fake-payment-provider` | 8086 | The payment gateway imitation, an external system with its own API: merchants with Basic Auth, deposits and payouts accepted as `PENDING`, refused over the limit of the payment method, finished with `SUCCESS` after the method's delay or with `FAILED` from the payment network; the outcome goes to the merchant as a signed webhook, repeated until delivered | PostgreSQL |
+| `webhook-service` | 8089 | The integration with the gateway: turns the deposit and withdrawal requests from Kafka into gateway calls, and the gateway's signed webhooks into completed or failed events; keeps a journal of every call to the gateway and every webhook | PostgreSQL |
 | `currency-rate-service` | 8088 | Exchange rates. Takes the rates from Open Exchange Rates once an hour (ShedLock: one instance at a time), computes every pair of the active currencies through USD, answers the rate of a pair valid now or at a given moment; called only by individuals-api | PostgreSQL |
 
 **Identifiers.** `user_uid` is issued by person-service and is the only user
@@ -90,8 +97,9 @@ individual are deleted and the caller gets the original error.
 `TRANSACTION_OFFER_SECRET`, valid 5 minutes. `confirm` takes only that token and
 carries out exactly its terms; a repeated `confirm` with the same token returns
 the same transaction. A transfer is finished at once. A deposit or withdrawal
-stays `PENDING` until the provider answers over Kafka; then it becomes
-`COMPLETED` or `FAILED`, and a failed withdrawal returns the reserved money.
+stays `PENDING` until the gateway's outcome comes back through webhook-service and
+Kafka; then it becomes `COMPLETED` or `FAILED`, and a failed withdrawal returns the
+reserved money.
 
 **Transfer between currencies.** The user's two wallets have different
 currencies: individuals-api takes the current rate from currency-rate-service,
@@ -111,6 +119,35 @@ The internal contracts are `person-service/openapi/person-service.yaml`,
 `currency-rate-service/openapi/currency-rate-service.yaml`, with Swagger UI on
 ports 8082, 8084 and 8088.
 
+### Payment gateway
+
+The contract is `fake-payment-provider/openapi/fake-payment-provider.yaml`, Swagger UI at
+http://localhost:8086/swagger-ui.html.
+
+| Method | Path | Auth | Answers |
+|---|---|---|---|
+| `POST` | `/api/v1/merchants` | admin | **201** with `merchantId`, `secretKey` and `webhookSecret`, shown once |
+| `POST` | `/api/v1/transactions`, `/api/v1/payouts` | merchant | **201** `PENDING`; **200** with the same operation for a repeated `externalId` |
+| `GET` | `/api/v1/transactions`, `/api/v1/payouts` | merchant | **200** with the merchant's own operations, newest first; optional `start_date`, `end_date`, `page`, `size` |
+| `GET` | `/api/v1/transactions/{id}`, `/api/v1/payouts/{id}` | merchant | **200**; another merchant's operation **404** |
+| `POST` | `/webhook/transaction`, `/webhook/payout` | `X-Signature` | the outcome from the payment network: **200** |
+
+Merchants log in with Basic Auth: `merchantId` and `secretKey`. The admin is configured by
+`PROVIDER_ADMIN_USER` / `PROVIDER_ADMIN_PASSWORD`.
+
+| Method | Limit | Outcome |
+|---|---|---|
+| `CARD` | 10000 | `SUCCESS` after 3 s |
+| `BANK_TRANSFER` (every payout) | 100000 | `SUCCESS` after 15 s |
+
+Over the limit: **400** `LIMIT_EXCEEDED`; a repeated `externalId` with other terms: **400**
+`IDEMPOTENCY_CONFLICT`; an invalid request, a zero or negative amount: **400** `VALIDATION_ERROR`;
+no or wrong credentials: **401**; a wrong role: **403**. Every outcome is sent to the operation's
+`notificationUrl`, signed with HMAC-SHA256 of the body by the merchant's `webhookSecret`
+(`X-Signature`, hex), and repeated with a growing pause (1 s, 2 s, 4 s … at most 5 minutes) until
+the merchant answers 2xx. Incoming `/webhook/*` bodies are signed the same way with
+`PROVIDER_NETWORK_SECRET`.
+
 ## Running it
 
 **Requirements:** Docker with Compose, Make (Linux and macOS have it; on Windows
@@ -129,6 +166,10 @@ cp .env.example .env
 | `TRANSACTION_OFFER_SECRET` | any long random string, e.g. `openssl rand -base64 32`; transaction-service does not start without it |
 | `OXR_APP_ID` | the App ID of a free Open Exchange Rates account (https://openexchangerates.org/signup/free); without it currency-rate-service gets no rates |
 | `NEXUS_USERNAME`, `NEXUS_PASSWORD` | Nexus credentials for `make publish` |
+| `PROVIDER_ADMIN_PASSWORD` | the password of the payment gateway's admin; the gateway does not start without it |
+| `PROVIDER_ENCRYPTION_PASSWORD`, `PROVIDER_ENCRYPTION_SALT` | the key of the merchants' webhook secrets in the gateway database; the salt is hex, at least 16 characters; never change them on a filled database |
+| `PROVIDER_NETWORK_SECRET` | the key of the signature on incoming `/webhook/*` of the gateway |
+| `PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET` | the platform's merchant at the gateway: the answer of `POST /api/v1/merchants` by the gateway admin on an empty gateway database |
 
 Image versions and host ports are set in `.env` too.
 
@@ -142,29 +183,32 @@ make help       # every command
 | Command | Does |
 |---|---|
 | `make up` / `make down` | start / stop the stack, volumes kept |
-| `make reset-db` | stop, wipe Keycloak, person-service, both transaction shards, currency-rate-service and Kafka, start |
+| `make reset-db` | stop, wipe Keycloak, person-service, both transaction shards, currency-rate-service, the payment gateway, webhook-service and Kafka, start |
+| `make provider-db`, `make provider-reset-db` | start only the gateway database (SQL from the IDE on `localhost:5438`) / wipe only it |
 | `make rebuild` | rebuild the images without cache, start |
 | `make logs`, `make ps` | follow the application logs, list the containers |
+| `make status` | each container: service, state (healthy or not), published ports |
 | `make test` | unit tests of every service, nothing needs to run |
 | `make it` | integration tests of every service; stops the stack first |
 | `make verify-down` | stop the stack, run every test, publish the clients and events to Nexus, rebuild the images, start |
-| `make person-test`, `make transaction-it`, … | the same per service: `person-`, `individuals-`, `transaction-`, `currency-`, `provider-` + `build`, `jar`, `test`, `it`, `clean` |
+| `make person-test`, `make transaction-it`, … | the same per service: `person-`, `individuals-`, `transaction-`, `currency-`, `provider-`, `webhook-` + `build`, `jar`, `test`, `it`, `clean` |
 
 Integration tests need Docker running and the stack down.
 
 **3. Build by hand.** Each service is a separate Gradle build with its own
 wrapper. person-service publishes `person-service-client`, transaction-service
 publishes `transaction-service-client` and `transaction-service-events`,
-currency-rate-service publishes `currency-rate-service-client`;
-individuals-api and fake-payment-provider resolve them by coordinates from
-Nexus or the local Maven repository:
+currency-rate-service publishes `currency-rate-service-client`, fake-payment-provider
+publishes `fake-payment-provider-client`; individuals-api and webhook-service resolve
+them by coordinates from Nexus or the local Maven repository:
 
 ```bash
 cd person-service      && ./gradlew publishClientPublicationToMavenLocal build && cd ..
 cd transaction-service && ./gradlew publishToMavenLocal build && cd ..
 cd currency-rate-service && ./gradlew publishClientPublicationToMavenLocal build && cd ..
+cd fake-payment-provider && ./gradlew publishClientPublicationToMavenLocal build && cd ..
 cd individuals-api     && ./gradlew build && cd ..
-cd fake-payment-provider && ./gradlew build && cd ..
+cd webhook-service     && ./gradlew build && cd ..
 ```
 
 `./gradlew test` runs the unit tests only.
@@ -183,6 +227,7 @@ docker compose up -d --build
 | person-service, Swagger UI | http://localhost:8082, http://localhost:8082/swagger-ui.html |
 | transaction-service, Swagger UI | http://localhost:8084, http://localhost:8084/swagger-ui.html |
 | currency-rate-service, Swagger UI | http://localhost:8088, http://localhost:8088/swagger-ui.html |
+| fake-payment-provider, Swagger UI | http://localhost:8086, http://localhost:8086/swagger-ui.html |
 | Keycloak | http://localhost:8080 |
 | Grafana: a dashboard per service | http://localhost:3000 |
 | Prometheus, alerts on `/alerts` | http://localhost:9090 |
@@ -194,15 +239,21 @@ The full port map is in §4 of `CONTEXT.md`.
 
 | Collection | Requests | Assertions | Covers |
 |---|---|---|---|
-| `postman/individuals-api.postman_collection.json` | 86 | 200 | a warm-up of every service first (the first call after a start is slow), two users through every endpoint, wallets and money, transfers between currencies at the live rate from USD and from UAH (two rates, the 1.00 USD minimum through UAH → USD), every failure, Swagger, metrics; run it on a fresh stack (`make reset-db`) |
+| `postman/individuals-api.postman_collection.json` | 90 | 208 | a warm-up of every service first (the first call after a start is slow), two users through every endpoint, wallets and money through the gateway (a deposit over the card limit refused by it), transfers between currencies at the live rate from USD and from UAH (two rates, the 1.00 USD minimum through UAH → USD), every failure, Swagger, metrics; run it on a fresh stack (`make reset-db`) |
 | `postman/person-service.postman_collection.json` | 31 | 124 | all six operations, every RFC 9457 failure, soft delete, compensation; a fresh email on each run |
 | `postman/transaction-service.postman_collection.json` | 87 | 212 | wallets, a deposit completed and one declined by the provider, withdrawal, transfer, status, every search filter, every error; fresh users on each run |
 | `postman/currency-rate-service.postman_collection.json` | 24 | 51 | live rates and how they relate (reverse pair, cross rate through USD), currencies, providers, every RFC 9457 failure, metrics, a direct call without the service token refused |
+| `postman/fake-payment-provider.postman_collection.json` | 43 | 96 | two fresh merchants on each run, deposits and payouts with every refusal (limit, negative amount, conflict, 401, 403), own and foreign operations, lists, the simulator's `SUCCESS`, the network's signed `FAILED`, metrics |
+| `postman/webhook-service.postman_collection.json` | 15 | 47 | the platform's merchant registered at the gateway once (skipped when `webhookSecret` is set), every refused webhook: another secret, no signature, a body changed after signing, over 64 KB, a closed path, a signed body that is not our webhook; the refusals counted in metrics |
 
 A status poll repeats its request until the payment provider answers, so a run may count more.
 
 Every collection takes the service token first (individuals-api for its warm-up): set its
-`clientSecret` variable to `KEYCLOAK_CLIENT_SECRET`.
+`clientSecret` variable to `KEYCLOAK_CLIENT_SECRET`. The gateway collection needs no token:
+set `adminPassword` to `PROVIDER_ADMIN_PASSWORD` and `networkSecret` to `PROVIDER_NETWORK_SECRET`.
+The webhook-service collection takes `adminPassword` and `webhookSecret` (`PROVIDER_WEBHOOK_SECRET`);
+with `webhookSecret` empty it registers the platform's merchant and prints the three `.env` lines:
+webhook-service does not start without them.
 
 ```bash
 npx newman run postman/transaction-service.postman_collection.json --env-var clientSecret=<KEYCLOAK_CLIENT_SECRET>
@@ -210,13 +261,14 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 
 | Service | Tests | Unit | Integration |
 |---|---|---|---|
-| individuals-api | 154 | 104 | 50, real Keycloak and PostgreSQL |
+| individuals-api | 176 | 119 | 57, real Keycloak and PostgreSQL |
 | person-service | 65 | 38 | 27, real PostgreSQL; 97% of lines |
 | transaction-service | 240 | 126 | 114, two real PostgreSQL shards and Kafka |
 | currency-rate-service | 57 | 27 | 30, real PostgreSQL, a stub of the rate provider |
-| fake-payment-provider | 8 | 6 | 2 |
+| fake-payment-provider | 127 | 49 | 78, real PostgreSQL; 95% of lines |
+| webhook-service | 87 | 51 | 36, real Kafka and PostgreSQL, the gateway faked over HTTP; 94% of lines |
 
-individuals-api, person-service and currency-rate-service fail the build below 80% line coverage.
+individuals-api, person-service, currency-rate-service, fake-payment-provider and webhook-service fail the build below 80% line coverage.
 
 ## Layout
 
@@ -226,7 +278,8 @@ payment-platform/
 ├── person-service/         the individual aggregate; publishes person-service-client
 ├── transaction-service/    wallets and transactions; publishes its client and events
 ├── currency-rate-service/  hourly exchange rates; publishes currency-rate-service-client
-├── fake-payment-provider/  the payment provider stub; answers over Kafka
+├── fake-payment-provider/  the payment gateway imitation; publishes fake-payment-provider-client
+├── webhook-service/        the integration with the gateway: Kafka ⇄ REST and webhooks
 ├── infra/                  Prometheus, Tempo, Loki, Alloy, Grafana provisioning
 ├── postman/                Postman collections
 ├── docker-compose.yml

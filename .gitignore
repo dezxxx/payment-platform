@@ -42,6 +42,7 @@ desktop.ini
 # --- Secrets and local overrides ---
 # .env holds image tags and local credentials; .env.example is committed instead.
 .env
+postman/*.postman_environment.json
 *.local
 application-local.yml
 application-local.yaml

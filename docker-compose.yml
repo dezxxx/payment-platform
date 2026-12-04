@@ -287,21 +287,22 @@ services:
   fake-payment-provider:
     build:
       context: ./fake-payment-provider
-      args:
-        NEXUS_PUBLIC_URL: http://host.docker.internal:${NEXUS_PORT}/repository/maven-public/
-      # host.docker.internal exists on Docker Desktop; this makes it exist on Linux too
-      extra_hosts:
-        - "host.docker.internal:host-gateway"
     depends_on:
-      schema-registry:
-        condition: service_healthy
-      transaction-service:
+      provider-postgres:
         condition: service_healthy
       alloy:
         condition: service_started
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
-      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      PROVIDER_DB_HOST: provider-postgres
+      PROVIDER_DB_PORT: 5432
+      PROVIDER_DB_NAME: ${PROVIDER_DB_NAME}
+      PROVIDER_DB_USER: ${PROVIDER_DB_USER}
+      PROVIDER_DB_PASSWORD: ${PROVIDER_DB_PASSWORD}
+      PROVIDER_ADMIN_USER: ${PROVIDER_ADMIN_USER}
+      PROVIDER_ADMIN_PASSWORD: ${PROVIDER_ADMIN_PASSWORD}
+      PROVIDER_ENCRYPTION_PASSWORD: ${PROVIDER_ENCRYPTION_PASSWORD}
+      PROVIDER_ENCRYPTION_SALT: ${PROVIDER_ENCRYPTION_SALT}
+      PROVIDER_NETWORK_SECRET: ${PROVIDER_NETWORK_SECRET}
       OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
     # the JRE image has no curl or wget, only bash
     healthcheck:
@@ -312,6 +313,81 @@ services:
       start_period: 300s
     ports:
       - "${FAKE_PAYMENT_PROVIDER_PORT}:8086"
+
+  provider-postgres:
+    image: ${POSTGRES_IMAGE}
+    environment:
+      POSTGRES_DB: ${PROVIDER_DB_NAME}
+      POSTGRES_USER: ${PROVIDER_DB_USER}
+      POSTGRES_PASSWORD: ${PROVIDER_DB_PASSWORD}
+    ports:
+      - "${PROVIDER_POSTGRES_PORT}:5432"
+    volumes:
+      - provider-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PROVIDER_DB_USER} -d ${PROVIDER_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  webhook-postgres:
+    image: ${POSTGRES_IMAGE}
+    environment:
+      POSTGRES_DB: ${WEBHOOK_DB_NAME}
+      POSTGRES_USER: ${WEBHOOK_DB_USER}
+      POSTGRES_PASSWORD: ${WEBHOOK_DB_PASSWORD}
+    ports:
+      - "${WEBHOOK_POSTGRES_PORT}:5432"
+    volumes:
+      - webhook-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${WEBHOOK_DB_USER} -d ${WEBHOOK_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  webhook-service:
+    build:
+      context: ./webhook-service
+      args:
+        NEXUS_PUBLIC_URL: http://host.docker.internal:${NEXUS_PORT}/repository/maven-public/
+      # host.docker.internal exists on Docker Desktop; this makes it exist on Linux too
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    depends_on:
+      webhook-postgres:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      transaction-service:
+        condition: service_healthy
+      fake-payment-provider:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      WEBHOOK_DB_HOST: webhook-postgres
+      WEBHOOK_DB_PORT: 5432
+      WEBHOOK_DB_NAME: ${WEBHOOK_DB_NAME}
+      WEBHOOK_DB_USER: ${WEBHOOK_DB_USER}
+      WEBHOOK_DB_PASSWORD: ${WEBHOOK_DB_PASSWORD}
+      PROVIDER_URL: http://fake-payment-provider:8086
+      PROVIDER_MERCHANT_ID: ${PROVIDER_MERCHANT_ID}
+      PROVIDER_SECRET_KEY: ${PROVIDER_SECRET_KEY}
+      PROVIDER_WEBHOOK_SECRET: ${PROVIDER_WEBHOOK_SECRET}
+      WEBHOOK_PUBLIC_URL: http://webhook-service:8089
+      OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
+    # the JRE image has no curl or wget, only bash
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8089 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 300s
+    ports:
+      - "${WEBHOOK_SERVICE_PORT}:8089"
 
   individuals-api:
     build:
@@ -436,6 +512,8 @@ volumes:
   transaction-postgres-0-data:
   transaction-postgres-1-data:
   currency-postgres-data:
+  provider-postgres-data:
+  webhook-postgres-data:
   kafka-data:
   prometheus-data:
   nexus-data:
