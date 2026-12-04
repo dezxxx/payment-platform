@@ -1,0 +1,45 @@
+@startuml component
+!include <C4/C4_Component>
+
+title payment-service — component diagram (C4, level 3)
+
+Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "Orchestrator")
+Container_Ext(provider, "fake-payment-provider", "Spring Boot MVC", "Payment gateway")
+Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated, payment.status.updated.payment-service.dlt")
+
+Container_Boundary(ps, "payment-service") {
+    Component(security, "SecurityConfig", "Spring Security resource server", "/api/**: service token with role SERVICE; a user token - 403 (known, but not allowed)")
+    Component(paymentController, "PaymentRestControllerV1", "REST", "GET /api/v1/payment-methods, POST /api/v1/payments, GET /api/v1/payments/{transactionId}")
+    Component(paymentService, "PaymentService", "Spring service", "Methods for a currency and a country (the rule with the country wins); key first: the payment by transactionId; method rules only for a new deposit; NEW before the call, the outcome after")
+    Component(consumer, "PaymentKafkaConsumer", "@KafkaListener", "PaymentStatusUpdated → PaymentService")
+    Component(errorHandler, "KafkaConfig error handler", "DefaultErrorHandler", "3 tries with a growing pause, then the dead letters; payment not found - the dead letters at once")
+    Container_Boundary(adapterBox, "Provider adapter") {
+        Component(port, "PaymentProviderPort", "interface, own types", "create a payment, create a payout → accepted / rejected / unknown")
+        Component(adapter, "FakePaymentProviderAdapter", "port implementation", "Own types ⇄ provider classes; answers and exceptions → outcome; retry and circuit breaker")
+        Component(client, "FakePaymentProviderClient", "HTTP Service Client, jar from Nexus", "Own group: 1 s connect, 2 s read, Basic Auth with the merchant id and secret")
+    }
+    Component(exceptionHandler, "GlobalExceptionHandler", "@RestControllerAdvice", "RFC 9457 problem with error and traceId")
+    Component(metrics, "PaymentMetrics", "Micrometer", "payment.created{result}, payment.inconsistent, payment.provider.retries, payment.new.stale")
+    Component(methodRepository, "PaymentMethodRepository", "Spring Data JPA", "payment_methods + payment_method_rules")
+    Component(paymentRepository, "PaymentRepository", "Spring Data JPA", "payments; uk_payments_transaction; row lock FOR NO KEY UPDATE")
+}
+
+ContainerDb(db, "payment-postgres", "PostgreSQL 18", "payment_methods, payment_method_rules, payments")
+
+Rel(individualsApi, security, "HTTP, service token")
+Rel(security, paymentController, "valid token, role SERVICE")
+Rel(paymentController, paymentService, "methods, create, find")
+Rel(paymentService, methodRepository, "methods and their rules")
+Rel(paymentService, paymentRepository, "NEW, then PENDING / FAILED; the outcome under the row lock")
+Rel(paymentService, port, "create")
+Rel(adapter, port, "implements")
+Rel(adapter, client, "call")
+Rel(client, provider, "POST /api/v1/transactions, /api/v1/payouts", "HTTP, Basic Auth")
+Rel(kafka, consumer, "payment.status.updated")
+Rel(consumer, paymentService, "apply the outcome")
+Rel(errorHandler, kafka, "payment.status.updated.payment-service.dlt")
+Rel(paymentService, metrics, "counters")
+Rel(adapter, metrics, "retries")
+Rel(methodRepository, db, "JDBC")
+Rel(paymentRepository, db, "JDBC")
+@enduml

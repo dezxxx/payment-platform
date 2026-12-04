@@ -13,6 +13,8 @@ TRANSACTION := $(CURDIR)/transaction-service
 PROVIDER    := $(CURDIR)/fake-payment-provider
 CURRENCY    := $(CURDIR)/currency-rate-service
 WEBHOOK     := $(CURDIR)/webhook-service
+EVENTS      := $(CURDIR)/event-contracts
+PAYMENT     := $(CURDIR)/payment-service
 
 DOCKER_COMPOSE := docker compose
 
@@ -33,14 +35,16 @@ export NEXUS_PASSWORD ?= $(NEXUS_ADMIN_PASSWORD)
         provider-build provider-jar provider-test provider-it provider-check provider-publish-local provider-publish provider-clean \
         provider-db provider-reset-db \
         currency-build currency-jar currency-test currency-it currency-check currency-publish-local currency-publish currency-clean \
-        webhook-build webhook-jar webhook-test webhook-it webhook-check webhook-clean
+        webhook-build webhook-jar webhook-test webhook-it webhook-check webhook-clean \
+        events-build events-publish-local events-publish events-clean \
+        payment-build payment-jar payment-test payment-it payment-check payment-publish-local payment-publish payment-clean
 
 all: up
 
 help:
 	@echo == platform ==
 	@echo   make              start the stack - the images build the services inside Docker
-	@echo   make verify       everything in order: person-service, transaction-service, currency-rate-service and fake-payment-provider tests, their clients and events to Nexus, individuals-api and webhook-service tests, images from scratch, stack up
+	@echo   make verify       everything in order: event-contracts, person-service, transaction-service, currency-rate-service, fake-payment-provider and payment-service tests, their clients and events to Nexus, individuals-api and webhook-service tests, images from scratch, stack up
 	@echo   make verify-down  stop the stack first, then verify
 	@echo   make up           start Nexus, wait for it, then build the images and start the stack
 	@echo   make down         stop the stack, keep the volumes
@@ -73,6 +77,11 @@ help:
 	@echo   make provider-db provider-reset-db
 	@echo == webhook-service ==
 	@echo   make webhook-build webhook-jar webhook-test webhook-it webhook-check webhook-clean
+	@echo == event-contracts ==
+	@echo   make events-build events-publish-local events-publish events-clean
+	@echo == payment-service ==
+	@echo   make payment-build payment-jar payment-test payment-it payment-check
+	@echo   make payment-publish-local payment-publish payment-clean
 	@echo == currency-rate-service ==
 	@echo   make currency-build currency-jar currency-test currency-it currency-check
 	@echo   make currency-publish-local currency-publish currency-clean
@@ -85,15 +94,19 @@ verify-down: down
 
 # integration tests need memory: stop the stack yourself before this if it is up
 verify:
+	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) clean build publishToMavenLocal
 	cd $(PERSON) && $(PERSON)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
 	cd $(TRANSACTION) && $(TRANSACTION)/$(WRAPPER) clean check publishToMavenLocal
 	cd $(CURRENCY) && $(CURRENCY)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
 	cd $(PROVIDER) && $(PROVIDER)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
 	$(DOCKER_COMPOSE) up -d --wait nexus
+	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) publishAllPublicationsToNexusRepository
 	cd $(PERSON) && $(PERSON)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(TRANSACTION) && $(TRANSACTION)/$(WRAPPER) publishAllPublicationsToNexusRepository
 	cd $(CURRENCY) && $(CURRENCY)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(PROVIDER) && $(PROVIDER)/$(WRAPPER) publishClientPublicationToNexusRepository
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(API) && $(API)/$(WRAPPER) clean build --refresh-dependencies
 	cd $(WEBHOOK) && $(WEBHOOK)/$(WRAPPER) clean build --refresh-dependencies
 	$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider webhook-service
@@ -132,22 +145,22 @@ status:
 
 # ---------------------------------------------------------------- all modules
 
-# the clients and the events go first: individuals-api and webhook-service resolve them as artifacts
-build: publish-local person-build transaction-build currency-build provider-build individuals-build webhook-build
+# the clients and the events go first: individuals-api, webhook-service and payment-service resolve them as artifacts
+build: publish-local person-build transaction-build currency-build provider-build payment-build individuals-build webhook-build
 
-jar: publish-local person-jar transaction-jar currency-jar provider-jar individuals-jar webhook-jar
+jar: publish-local person-jar transaction-jar currency-jar provider-jar payment-jar individuals-jar webhook-jar
 
-publish-local: person-publish-local transaction-publish-local currency-publish-local provider-publish-local
+publish-local: events-publish-local person-publish-local transaction-publish-local currency-publish-local provider-publish-local payment-publish-local
 
-publish: person-publish transaction-publish currency-publish provider-publish
+publish: events-publish person-publish transaction-publish currency-publish provider-publish payment-publish
 
-test: person-test transaction-test currency-test provider-test individuals-test webhook-test
+test: person-test transaction-test currency-test provider-test payment-test individuals-test webhook-test
 
-it: down person-it transaction-it currency-it provider-it individuals-it webhook-it
+it: down person-it transaction-it currency-it provider-it payment-it individuals-it webhook-it
 
-check: person-check transaction-check currency-check provider-check webhook-check
+check: person-check transaction-check currency-check provider-check payment-check webhook-check
 
-clean: person-clean transaction-clean currency-clean provider-clean individuals-clean webhook-clean
+clean: events-clean person-clean transaction-clean currency-clean provider-clean payment-clean individuals-clean webhook-clean
 
 # ---------------------------------------------------------------- person-service
 
@@ -303,3 +316,44 @@ webhook-check:
 
 webhook-clean:
 	cd $(WEBHOOK) && $(WEBHOOK)/$(WRAPPER) clean
+
+# ---------------------------------------------------------------- event-contracts
+
+events-build:
+	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) build
+
+events-publish-local:
+	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) publishToMavenLocal
+
+events-publish:
+	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) publishAllPublicationsToNexusRepository
+
+events-clean:
+	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) clean
+
+# ---------------------------------------------------------------- payment-service
+
+payment-build:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) build
+
+payment-jar:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) bootJar
+
+payment-test:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) test
+
+payment-it:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) integrationTest
+
+# contract, unit and integration tests, the 80% coverage gate
+payment-check:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) check
+
+payment-publish-local:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) publishClientPublicationToMavenLocal
+
+payment-publish:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) publishClientPublicationToNexusRepository
+
+payment-clean:
+	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) clean

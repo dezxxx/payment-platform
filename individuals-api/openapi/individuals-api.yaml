@@ -11,6 +11,7 @@ info:
       - person-service is the source of truth about the domain user
       - Keycloak is the source of truth about the account, tokens and roles
       - transaction-service is the source of truth about wallets and money
+      - payment-service is the source of truth about payment methods and payments at the provider
   version: 1.0.0
   contact:
     name: dezxxx
@@ -30,6 +31,8 @@ tags:
     description: Wallets of the current user, kept by transaction-service
   - name: transactions
     description: Deposit, withdrawal, transfer of the current user, done by transaction-service
+  - name: payment-methods
+    description: Deposit methods available to the current user, kept by payment-service
 
 paths:
 
@@ -336,11 +339,52 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /api/v1/payment-methods:
+    get:
+      tags: [payment-methods]
+      operationId: getPaymentMethods
+      summary: Deposit methods for a currency in the current user's country; each method once, with its amount limits
+      description: |
+        The country is taken from the user's address in person-service, the
+        client never sends it. An empty list means no method fits.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: currency
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Z]{3}$"
+          example: UAH
+      responses:
+        "200":
+          description: The methods; none fits - an empty list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PaymentMethodResponse"
+        "400":
+          $ref: "#/components/responses/TransactionBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
   /api/v1/transactions/deposit/init:
     post:
       tags: [transactions]
       operationId: initDeposit
       summary: Compute the terms of a deposit and issue a signed offerToken valid for 5 minutes; nothing is written
+      description: |
+        The chosen payment method is checked against the methods payment-service
+        gives for the wallet's currency and the user's country; the amount with
+        the fee must fit its limits. The method is sealed into the offerToken,
+        so the confirm cannot change it.
       security:
         - bearerAuth: []
       requestBody:
@@ -358,6 +402,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/TransactionNotFound"
+        "409":
+          $ref: "#/components/responses/PaymentMethodNotApplicable"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -367,7 +413,12 @@ paths:
     post:
       tags: [transactions]
       operationId: confirmDeposit
-      summary: Create the deposit transaction (PENDING); the provider's answer finishes it
+      summary: Create the deposit transaction (PENDING) and its payment at the provider; the provider's answer finishes it
+      description: |
+        A saga: transaction-service creates the transaction, then payment-service
+        creates the payment. When the payment is not created - refused, unknown
+        or payment-service unavailable - the transaction is cancelled and
+        returned as FAILED.
       security:
         - bearerAuth: []
       requestBody:
@@ -421,7 +472,12 @@ paths:
     post:
       tags: [transactions]
       operationId: confirmWithdrawal
-      summary: Debit amount + fee and create the withdrawal transaction (PENDING)
+      summary: Debit amount + fee, create the withdrawal transaction (PENDING) and its payout at the provider
+      description: |
+        A saga: transaction-service debits the wallet and creates the transaction,
+        then payment-service creates the payout. When the payout is not created,
+        the transaction is cancelled, amount + fee go back to the wallet, and it
+        is returned as FAILED.
       security:
         - bearerAuth: []
       requestBody:
@@ -852,7 +908,7 @@ components:
 
     DepositInitRequest:
       type: object
-      required: [walletUid, amount]
+      required: [walletUid, amount, paymentMethodId]
       properties:
         walletUid:
           type: string
@@ -862,6 +918,33 @@ components:
           minimum: 0
           exclusiveMinimum: true
           example: 100.00
+        paymentMethodId:
+          type: string
+          format: uuid
+          description: One of GET /api/v1/payment-methods
+
+    PaymentMethodResponse:
+      type: object
+      required: [uid, code, name, currencyCode, minAmount, maxAmount]
+      properties:
+        uid:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: CARD
+        name:
+          type: string
+          example: Bank card
+        currencyCode:
+          type: string
+          example: UAH
+        minAmount:
+          type: number
+          example: 10.00
+        maxAmount:
+          type: number
+          example: 100000.00
 
     WithdrawalInitRequest:
       type: object
@@ -1311,11 +1394,30 @@ components:
                 message: Transaction not found
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
                 details: []
+    PaymentMethodNotApplicable:
+      description: The payment method is off or does not fit the wallet's currency, the user's country or the amount
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            notApplicable:
+              value:
+                timestamp: "2026-12-04T12:34:56Z"
+                path: /api/v1/transactions/deposit/init
+                status: 409
+                error: PAYMENT_METHOD_NOT_APPLICABLE
+                message: The payment method does not fit the currency, the country or the amount
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                details: []
     ConfirmUnavailable:
       description: |
-        transaction-service did not answer. The operation may already be
-        committed: repeat the confirm with the same offerToken, or check the
-        transaction's status; it is never charged twice.
+        DEPENDENCY_UNAVAILABLE - transaction-service did not answer. The operation
+        may already be committed: repeat the confirm with the same offerToken, or
+        check the transaction's status; it is never charged twice.
+
+        PAYMENT_NOT_COMPENSATED - the payment was not created and the transaction
+        could not be cancelled; it stays PENDING until support settles it.
       content:
         application/json:
           schema:
@@ -1328,5 +1430,14 @@ components:
                 status: 503
                 error: DEPENDENCY_UNAVAILABLE
                 message: Dependency is not reachable
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                details: []
+            paymentNotCompensated:
+              value:
+                timestamp: "2026-12-04T12:34:56Z"
+                path: /api/v1/transactions/deposit/confirm
+                status: 503
+                error: PAYMENT_NOT_COMPENSATED
+                message: The payment was not created and the transaction could not be cancelled
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
                 details: []

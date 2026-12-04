@@ -294,3 +294,9 @@ In `individuals-api`, `gateway` holds one client per external system
 (`KeycloakClient`, `PersonClient`, `TransactionClient`, `CurrencyRateServiceClient`) and is the only package
 that talks to the outside; `service` (`UserService`, `TokenService`) holds the
 business flow, including the transfer between currencies (wallet currencies → rates → transfer init).
+
+## AI usage
+
+Built with Claude Code in agent mode; every change needs the developer's confirmation.
+What had to be fixed in the assistant's work, module by module, and the problems met
+with their solutions: [docs/ai/usage.md](docs/ai/usage.md).

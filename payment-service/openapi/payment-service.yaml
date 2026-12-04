@@ -1,0 +1,340 @@
+openapi: 3.0.3
+
+info:
+  title: payment-service
+  description: >-
+    Payment methods of a deposit and payments at the provider. A "payment" is the record of both a deposit
+    and a withdrawal; that the provider has two resources for them is known only to the provider adapter.
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://localhost:8090
+    description: Local
+  - url: http://payment-service:8090
+    description: Docker network
+
+tags:
+  - name: payments
+    description: Payment methods of a deposit and payments of transactions at the provider
+
+security:
+  - serviceToken: []
+
+paths:
+
+  /api/v1/payment-methods:
+    get:
+      tags: [payments]
+      operationId: getPaymentMethods
+      summary: Active deposit methods for a currency and a country; each method once, ordered by code
+      description: >-
+        A method fits when it is active and has a rule with this currency and either this country or an empty
+        country. When both rules fit, the rule with the country gives the amount limits.
+      parameters:
+        - name: currency
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Z]{3}$"
+          example: UAH
+        - name: country
+          in: query
+          required: true
+          description: Alpha-3 code, as in the address in person-service
+          schema:
+            type: string
+            pattern: "^[A-Z]{3}$"
+          example: UKR
+      responses:
+        "200":
+          description: The methods; none fits - an empty list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PaymentMethod"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/payments:
+    post:
+      tags: [payments]
+      operationId: createPayment
+      summary: Create the payment of a transaction at the provider
+      description: >-
+        The payment is looked up by transactionId first. The same data again returns the stored payment with
+        200; a stored NEW payment calls the provider again with the same externalId. Other data for the same
+        transactionId - 409 TRANSACTION_UID_REUSED. The method rules are checked only for a new DEPOSIT.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentRequest"
+      responses:
+        "201":
+          description: The provider accepted the payment, or its outcome came first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "200":
+          description: A repeat with the same data; the stored payment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/ProviderRejected"
+        "503":
+          $ref: "#/components/responses/ProviderUnavailable"
+
+  /api/v1/payments/{transactionId}:
+    get:
+      tags: [payments]
+      operationId: getPaymentByTransactionId
+      summary: The payment of a transaction
+      parameters:
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The payment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+components:
+
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The service account token of individuals-api from Keycloak, realm role SERVICE
+
+  schemas:
+
+    PaymentMethod:
+      type: object
+      required: [uid, code, name, currencyCode, minAmount, maxAmount]
+      properties:
+        uid:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: CARD
+        name:
+          type: string
+          example: Bank card
+        currencyCode:
+          type: string
+          example: UAH
+        minAmount:
+          type: number
+          example: 10.00
+        maxAmount:
+          type: number
+          example: 100000.00
+
+    CreatePaymentRequest:
+      type: object
+      description: DEPOSIT needs paymentMethodId and country; WITHDRAWAL has neither
+      required: [transactionId, userUid, type, amount, currencyCode]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        userUid:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/PaymentType"
+        amount:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          x-field-extra-annotation: "@jakarta.validation.constraints.Digits(integer = 17, fraction = 2)"
+          description: The amount the provider charges or pays out; a deposit includes the platform fee
+          example: 1010.00
+        currencyCode:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          example: UAH
+        paymentMethodId:
+          type: string
+          format: uuid
+        country:
+          type: string
+          pattern: "^[A-Z]{3}$"
+          example: UKR
+
+    Payment:
+      type: object
+      required: [uid, transactionId, type, status, amount, currencyCode, createdAt, updatedAt]
+      properties:
+        uid:
+          type: string
+          format: uuid
+        transactionId:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/PaymentType"
+        status:
+          $ref: "#/components/schemas/PaymentStatus"
+        amount:
+          type: number
+          example: 1010.00
+        currencyCode:
+          type: string
+          example: UAH
+        paymentMethodId:
+          type: string
+          format: uuid
+        failureReason:
+          type: string
+          example: PROVIDER_REJECTED
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    PaymentType:
+      type: string
+      enum: [DEPOSIT, WITHDRAWAL]
+
+    PaymentStatus:
+      type: string
+      enum: [NEW, PENDING, SUCCESS, FAILED]
+
+    ErrorResponse:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status, detail, instance, timestamp, error, traceId, details]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://example.org/problems/payment-method-not-applicable
+        title:
+          type: string
+          example: Conflict
+        status:
+          type: integer
+          format: int32
+          example: 409
+        detail:
+          type: string
+          example: The payment method is off or does not fit the currency, the country or the amount
+        instance:
+          type: string
+          example: /api/v1/payments
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-04T10:15:30Z"
+        error:
+          type: string
+          example: PAYMENT_METHOD_NOT_APPLICABLE
+        traceId:
+          type: string
+          example: 4bf92f3577b34da6a3ce929d0e0e4736
+        details:
+          type: array
+          items:
+            type: string
+          example: []
+
+  responses:
+    BadRequest:
+      description: VALIDATION_ERROR - the request breaks the contract
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: AUTHENTICATION_REQUIRED - no valid service token
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: ACCESS_DENIED - the token has no realm role SERVICE, a user token for instance
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: PAYMENT_NOT_FOUND - the transaction has no payment
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: >-
+        PAYMENT_METHOD_NOT_APPLICABLE - no such method, it is off or does not fit the currency, the country or
+        the amount; TRANSACTION_UID_REUSED - the transaction already has a payment with other data
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ProviderRejected:
+      description: PROVIDER_REJECTED - the provider answered 4xx; the payment is not created
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ProviderUnavailable:
+      description: >-
+        PROVIDER_UNAVAILABLE - the provider was not reached or its outcome is unknown and the attempts are over;
+        the payment is FAILED here, an outcome event may still come
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InternalServerError:
+      description: INTERNAL_ERROR - unexpected error
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
