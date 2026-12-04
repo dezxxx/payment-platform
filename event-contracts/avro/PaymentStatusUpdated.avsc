@@ -1,0 +1,14 @@
+{
+  "type": "record",
+  "name": "PaymentStatusUpdated",
+  "namespace": "com.dezxxx.event",
+  "doc": "The provider's outcome of a payment; topic payment.status.updated, key transactionId",
+  "fields": [
+    {"name": "eventId", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "transactionId", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "providerPaymentId", "type": ["null", {"type": "string", "logicalType": "uuid"}], "default": null},
+    {"name": "status", "type": {"type": "enum", "name": "PaymentOutcome", "symbols": ["SUCCESS", "FAILED"]}},
+    {"name": "reason", "type": ["null", "string"], "default": null},
+    {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+  ]
+}

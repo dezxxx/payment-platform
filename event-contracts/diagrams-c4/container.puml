@@ -1,0 +1,24 @@
+@startuml container
+!include <C4/C4_Container>
+
+title event-contracts — container diagram (C4, level 2)
+
+Container(lib, "event-contracts", "jar in Nexus, Avro", "PaymentStatusUpdated, topic names")
+
+Container_Ext(collector, "webhook-collector-service", "Spring Boot MVC", "Publishes outcomes")
+Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Finishes transactions")
+Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Finishes payments")
+
+ContainerQueue_Ext(topic, "payment.status.updated", "Kafka topic", "Key transactionId")
+ContainerQueue_Ext(dltTransaction, "payment.status.updated.dlt", "Kafka topic", "transaction-service dead letters")
+ContainerQueue_Ext(dltPayment, "payment.status.updated.payment-service.dlt", "Kafka topic", "payment-service dead letters")
+
+Rel(collector, lib, "depends on")
+Rel(transactionService, lib, "depends on")
+Rel(paymentService, lib, "depends on")
+Rel(collector, topic, "publishes")
+Rel(topic, transactionService, "reads, own group")
+Rel(topic, paymentService, "reads, own group")
+Rel(transactionService, dltTransaction, "dead letters")
+Rel(paymentService, dltPayment, "dead letters")
+@enduml

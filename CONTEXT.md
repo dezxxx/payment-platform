@@ -233,6 +233,34 @@ which module runs which Gradle, Boot or generator.
    money, and the open actuator. Still open: the ports themselves stay published,
    Postman and the checks use them.
 
+8. **Each service owns its data.** Every service keeps only its own data and
+   secrets, and services are linked only where a flow needs it. A breach of one
+   service exposes only that service's data:
+   - person-service - personal data (name, passport, address);
+   - transaction-service - wallets and balances;
+   - payment-service - the merchant key and the payment records.
+
+   Fewer links between services means less data and fewer secrets reachable
+   from one breach.
+
+   **The external provider boundary.** Only payment-service talks to the bank
+   (fake-payment-provider); inside it, only the adapter knows the bank's API and
+   its generated classes. transaction-service never calls the bank.
+
+   Why:
+   1. Data and secrets: a breach of transaction-service does not give the right
+      to create payments; a breach of payment-service does not give the balances.
+   2. Provider change: a new bank is a new adapter in payment-service; the
+      balance code is not changed or redeployed.
+   3. Foreign failures: a slow or unavailable bank holds only payment-service
+      resources; balance reads and own transfers keep working.
+
+   Price: one more network call and one more failure branch (payment-service
+   unavailable → the transaction is cancelled).
+
+   Rejected: the bank as a package inside transaction-service (a modular
+   monolith) - it keeps reasons 1 and 3 open.
+
 ### Observability
 
 **Metrics.** Actuator plus Prometheus. Only `health` is exposed over HTTP by
