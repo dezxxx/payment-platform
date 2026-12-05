@@ -59,7 +59,9 @@ logs/
 screenShoots/
 
 # Personal study material, kept on disk but out of the repository.
-docs/quests/
+docs-local/
 
-# Russian documents stay on disk; the repository is English only.
+# Russian documents stay on disk; the repository is English only,
+# except the problems map written for the reviewer.
 *.ru.md
+!docs/quests/30-problems-map.ru.md

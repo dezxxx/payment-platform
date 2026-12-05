@@ -1,0 +1,50 @@
+@startuml sequence-cancel
+title Cancel of a deposit or a withdrawal whose payment was not created
+skinparam maxMessageSize 260
+skinparam responseMessageBelowArrow true
+
+actor "individuals-api" as Client
+box "transaction-service" #F5F9FF
+    participant "TransactionService" as TS
+    participant "WalletService" as WS
+    database "DB (shard by user_uid)\nwallets, transactions" as DB
+end box
+
+note over Client
+  individuals-api calls the cancel once, without retries,
+  when payment-service did not create the payment (docs/diagrams/sequence-deposit.puml)
+end note
+
+note across: Every request into transaction-service first passes the service-token check (sequence-service-token):\nBearer token of individuals-api with the realm role SERVICE, otherwise 401 (we do not know who you are) / 403 (known, but not allowed), nothing read or written
+Client -> TS: POST /api/v1/transactions/{transactionId}/cancel, X-User-Uid
+alt transactionId is not a UUID
+    TS --> Client: 400 (bad request) VALIDATION_ERROR
+end
+
+group one DB transaction
+    TS -> DB: UPDATE transactions SET status = 'FAILED', failure_reason = 'CANCELLED'\nWHERE uid = :transactionId AND user_uid = :userUid\nAND type IN (DEPOSIT, WITHDRAWAL) AND status = 'PENDING'
+    alt 1 row, WITHDRAWAL
+        TS -> WS: credit amount + fee back (the wallet row under FOR NO KEY UPDATE)
+        TS -> DB: COMMIT
+        TS --> Client: 200 (success) transactionId, FAILED
+    else 1 row, DEPOSIT
+        TS -> DB: COMMIT, no money moved
+        TS --> Client: 200 (success) transactionId, FAILED
+    else 0 rows
+        TS -> DB: SELECT by transactionId, userUid
+        alt not found (or not this user's)
+            TS --> Client: 404 (not found) TRANSACTION_NOT_FOUND
+        else finished already (the outcome event came first) or a transfer
+            TS --> Client: 409 (conflict) TRANSACTION_NOT_CANCELLABLE
+            note right of Client: individuals-api reads the status\nand returns the transaction as it is
+        end
+    end
+end
+alt the database is unavailable, a lock timeout
+    TS -> DB: ROLLBACK
+    TS --> Client: 500 (error on our side), nothing changed;\nindividuals-api answers 503 PAYMENT_NOT_COMPENSATED
+end
+TS -> TS: afterCommit, 1 row only:\ntransaction_finished_total{type, FAILED} + 1
+
+note over TS, DB: the cancel and the outcome event both move the row only out of PENDING:\nwhichever comes second changes 0 rows. A SUCCESS after the cancel is an inconsistency:\nERROR + counter, the balance does not change (sequence-deposit, sequence-withdrawal)
+@enduml

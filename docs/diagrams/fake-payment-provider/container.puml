@@ -7,10 +7,11 @@ Person(client, "Client", "Tops up a wallet and withdraws from it")
 Person_Ext(admin, "Bank admin", "Registers merchants")
 
 Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "The only entry point; init / confirm of deposits and withdrawals")
-Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Wallets and money; deposit-requested / withdrawal-requested through the outbox, the outcome changes the balance")
-Container_Ext(kafka, "Kafka", "event broker, Avro", "deposit-* and withdrawal-* (requested, completed, failed)")
-System_Boundary(platform, "webhook-service (merchant)") {
-    Container_Ext(bankAdapter, "Bank adapter", "", "Kafka ⇄ bank HTTP")
+Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Wallets and money; the outcome event changes the balance")
+Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated")
+System_Boundary(platform, "the platform (merchant)") {
+    Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates payments and payouts at the provider")
+    Container_Ext(collector, "webhook-collector-service", "Spring Boot MVC", "Receives the notifications, publishes the outcome")
 }
 
 System_Boundary(bank, "fake-payment-provider") {
@@ -22,12 +23,13 @@ System_Ext(network, "External payment network (simulated)", "Manual outcome of a
 Container_Ext(observability, "Prometheus, Loki, Tempo, Grafana", "observability", "Metrics, logs, traces")
 
 Rel(client, individualsApi, "deposit and withdrawal: init / confirm", "HTTPS, JWT")
-Rel(individualsApi, transactionService, "init / confirm", "REST, service token, circuit breaker")
-Rel(transactionService, kafka, "DepositRequested, WithdrawalRequested; reads outcomes", "outbox, Avro")
-Rel(kafka, bankAdapter, "*-requested")
-Rel(bankAdapter, kafka, "DepositCompleted / Failed, WithdrawalCompleted / Failed", "Avro, waits for the broker ack")
-Rel(bankAdapter, app, "POST /api/v1/transactions, /payouts", "HTTPS, Basic Auth, client from Nexus")
-Rel(app, bankAdapter, "outcome webhook to notificationUrl", "HTTPS, X-Signature (HMAC)")
+Rel(individualsApi, transactionService, "init / confirm / cancel", "REST, service token, circuit breaker")
+Rel(individualsApi, paymentService, "POST /api/v1/payments with paymentKey", "REST, service token")
+Rel(kafka, transactionService, "PaymentStatusUpdated", "Avro, own group")
+Rel(kafka, paymentService, "PaymentStatusUpdated", "Avro, own group")
+Rel(collector, kafka, "PaymentStatusUpdated (key paymentKey)", "Avro, waits for the broker ack")
+Rel(paymentService, app, "POST /api/v1/transactions, /payouts; externalId = paymentKey", "HTTPS, Basic Auth, client from Nexus")
+Rel(app, collector, "outcome webhook to notificationUrl", "HTTPS, X-Signature (HMAC)")
 Rel(admin, app, "POST /api/v1/merchants", "HTTPS, Basic Auth ADMIN")
 Rel(network, app, "POST /webhook/transaction, /payout", "HTTPS, X-Signature")
 Rel(app, db, "reads and writes", "JDBC, Flyway")

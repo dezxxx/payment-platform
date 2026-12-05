@@ -807,7 +807,7 @@ required schema list.
 
 The client works with wallets and money only through individuals-api. It is
 the single place where the token is checked, so it is also the single place
-`user_uid` may come from. Diagrams: `diagrams-c4/container.puml`,
+`user_uid` may come from. Diagrams: `docs/diagrams/individuals-api/container.puml`,
 `component.puml`, `sequence-wallets-transactions.puml`.
 
 ### Decisions
@@ -885,8 +885,8 @@ never charges twice, even after the offer expired.
 A user moves money between two of their own wallets of different currencies.
 individuals-api is the only caller of currency-rate-service: it takes the rate
 and hands it to transaction-service, which computes and freezes the terms.
-Diagrams: `currency-rate-service/diagrams-c4/sequence-transfer-between-currencies.puml`,
-`transaction-service/diagrams-c4/sequence-transfer.puml`.
+Diagrams: `docs/diagrams/currency-rate-service/sequence-transfer-between-currencies.puml`,
+`docs/diagrams/transaction-service/sequence-transfer.puml`.
 
 ### Transfer init, step by step
 

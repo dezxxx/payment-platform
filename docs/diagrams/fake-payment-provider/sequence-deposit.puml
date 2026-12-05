@@ -3,7 +3,7 @@ title Deposit at the bank
 skinparam maxMessageSize 260
 skinparam responseMessageBelowArrow true
 
-participant "webhook-service\n(bank adapter)" as WH
+participant "payment-service (provider adapter)" as WH
 box "fake-payment-provider" #F5F9FF
     participant "SecurityConfig" as Sec
     participant "TransactionService" as TS
@@ -14,7 +14,7 @@ box "fake-payment-provider" #F5F9FF
 end box
 
 == POST: accept the operation ==
-WH -> Sec: POST /api/v1/transactions\n(externalId = transactionId, amount = total, currency,\nmethod CARD, notificationUrl, metadata.userId)
+WH -> Sec: POST /api/v1/transactions\n(externalId = paymentKey, amount = total, currency,\nmethod CARD, notificationUrl)
 Sec -> DB: SELECT merchant; BCrypt check
 alt no / wrong credentials
     Sec --> WH: 401 UNAUTHORIZED

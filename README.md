@@ -281,14 +281,15 @@ payment-platform/
 ├── fake-payment-provider/  the payment gateway imitation; publishes fake-payment-provider-client
 ├── webhook-service/        the integration with the gateway: Kafka ⇄ REST and webhooks
 ├── infra/                  Prometheus, Tempo, Loki, Alloy, Grafana provisioning
+├── docs/                   C4 diagrams (diagrams/), AI usage (ai/), the problems map (quests/)
 ├── postman/                Postman collections
 ├── docker-compose.yml
 └── Makefile
 ```
 
-Each service has `openapi/` (its contract), `diagrams-c4/` (C4 container,
-component and sequence diagrams in PlantUML)
-and `CONTEXT.md` (its design).
+Each service has `openapi/` (its contract) and `CONTEXT.md` (its design).
+The C4 container, component and sequence diagrams (PlantUML) are in
+`docs/diagrams/<service>/`; the flows that cross several services are in `docs/diagrams/`.
 
 In `individuals-api`, `gateway` holds one client per external system
 (`KeycloakClient`, `PersonClient`, `TransactionClient`, `CurrencyRateServiceClient`) and is the only package

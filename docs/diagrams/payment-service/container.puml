@@ -8,22 +8,24 @@ Container_Ext(keycloak, "Keycloak", "identity provider", "Issues the service tok
 
 System_Boundary(ps, "payment-service") {
     Container(app, "payment-service", "Spring Boot MVC, Java 25, port 8090", "Payment methods; creates payments and payouts at the provider; records their outcome")
-    ContainerDb(db, "payment-postgres", "PostgreSQL 18", "payment_methods, payment_method_rules: where a method is available\npayments: our transaction ↔ the provider's payment, and its status")
+    ContainerDb(db, "payment-postgres", "PostgreSQL 18", "payment_methods, payment_method_rules: where a method is available\npayments: paymentKey ↔ the provider's payment, and its status")
 }
 
 Container_Ext(provider, "fake-payment-provider", "Spring Boot MVC", "Payment gateway")
 Container_Ext(collector, "webhook-collector-service", "Spring Boot MVC", "Receives the provider's notifications, publishes the outcome")
 Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated, payment.status.updated.payment-service.dlt")
+Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Reads the same topic with its own group; payment-service never calls it")
 Container_Ext(nexus, "Nexus", "artifact repository", "fake-payment-provider-client, event-contracts; publishes payment-service-client")
 Container_Ext(observability, "Prometheus, Loki, Tempo, Grafana", "observability", "Metrics, logs, traces, alerts")
 
-Rel(individualsApi, app, "GET /api/v1/payment-methods, POST /api/v1/payments, GET /api/v1/payments/{transactionId}", "HTTP, service token with role SERVICE")
+Rel(individualsApi, app, "GET /api/v1/payment-methods, POST /api/v1/payments, GET /api/v1/payments/{paymentKey}", "HTTP, service token with role SERVICE")
 Rel(app, keycloak, "public keys of the token signature", "JWKS")
 Rel(app, db, "reads the methods; a payment row before the provider call, its result after", "JPA, Flyway")
-Rel(app, provider, "POST /api/v1/transactions (deposit), /api/v1/payouts (withdrawal); externalId = transactionId", "HTTP, Basic Auth")
+Rel(app, provider, "POST /api/v1/transactions (deposit), /api/v1/payouts (withdrawal); externalId = paymentKey", "HTTP, Basic Auth")
 Rel(provider, collector, "notification on notificationUrl", "HTTP, X-Signature")
 Rel(collector, kafka, "PaymentStatusUpdated")
 Rel(kafka, app, "payment.status.updated", "own consumer group")
+Rel(kafka, transactionService, "payment.status.updated", "own consumer group")
 Rel(app, kafka, "events it cannot apply", "payment.status.updated.payment-service.dlt")
 Rel(app, nexus, "client jars at build time", "Gradle")
 Rel(app, observability, "metrics, logs, traces")

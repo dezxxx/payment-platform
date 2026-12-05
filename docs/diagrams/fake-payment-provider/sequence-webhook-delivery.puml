@@ -8,7 +8,7 @@ box "fake-payment-provider" #F5F9FF
     participant "WebhookSigner\n+ WebhookSecretEncryptor" as Sig
     database "DB" as DB
 end box
-participant "webhook-service\n(bank adapter)" as WH
+participant "webhook-collector-service" as WH
 
 loop @Scheduled
     group short DB transaction: take rows for sending

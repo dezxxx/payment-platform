@@ -8,7 +8,7 @@ Modules 3 and 4. Shared rules, ports and how the platform is started: [`CONTEXT.
 
 Wallets and their transactions: deposit, transfer, withdrawal. Branch
 `module-3-transaction-service`, PR #2. The teacher approved the design
-(C4 diagrams in `transaction-service/diagrams-c4/`) on 2026-10-22; the code
+(C4 diagrams in `docs/diagrams/transaction-service/`) on 2026-10-22; the code
 follows the sequence diagrams step by step, and a question that comes up
 while coding is decided before it is coded. The next push carries working code.
 
@@ -191,8 +191,8 @@ Avro classes of the events come from `.avsc` files in a later step.
 ## 2. Module 4 — transfer between currencies
 
 Branch `module-4-currency-rate-service`. The rates live in currency-rate-service; transaction-service only
-computes with the rates it is given. Diagrams: `diagrams-c4/sequence-transfer.puml` and
-`currency-rate-service/diagrams-c4/sequence-transfer-between-currencies.puml`.
+computes with the rates it is given. Diagrams: `docs/diagrams/transaction-service/sequence-transfer.puml` and
+`docs/diagrams/currency-rate-service/sequence-transfer-between-currencies.puml`.
 
 ### Decisions
 

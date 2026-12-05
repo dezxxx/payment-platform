@@ -28,13 +28,13 @@ end
 Svc --> IA: 200 (success): uid, code, name, currencyCode, minAmount, maxAmount;\nno method fits - an empty list
 
 == Payment lookup: read only ==
-IA -> Sec: GET /api/v1/payments/{transactionId}
+IA -> Sec: GET /api/v1/payments/{paymentKey}
 Sec -> Ctrl: role SERVICE
-alt transactionId is not a UUID
+alt paymentKey is not a UUID
     Ctrl --> IA: 400 (bad request) VALIDATION_ERROR
 end
 Ctrl -> Svc: find
-Svc -> DB: SELECT payments WHERE transaction_uid = :transactionId
+Svc -> DB: SELECT payments WHERE payment_key = :paymentKey
 alt no payment
     Svc --> IA: 404 (not found) PAYMENT_NOT_FOUND
 end

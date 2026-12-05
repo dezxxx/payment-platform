@@ -1,7 +1,7 @@
 # CONTEXT - fake-payment-provider
 
 Shared rules, ports and how the platform is started: [`CONTEXT.md`](../CONTEXT.md).
-The C4 diagrams of this service: [`diagrams-c4/`](diagrams-c4/) - container, component, tables and one sequence per flow.
+The C4 diagrams of this service: [`docs/diagrams/fake-payment-provider/`](../docs/diagrams/fake-payment-provider/) - container, component, tables and one sequence per flow.
 
 ---
 

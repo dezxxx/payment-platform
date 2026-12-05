@@ -1,5 +1,5 @@
 @startuml circuit-breaker
-title Circuit breaker on requests to the provider (Resilience4j)
+title Circuit breaker on requests to the provider (Resilience4j), in payment-service
 hide empty description
 
 [*] --> Closed
@@ -15,11 +15,11 @@ HalfOpen --> Open : the trial call failed
 
 legend bottom
   4xx is not a failure: it is the provider's answer.
-  | Situation | Result |
-  | open until the retries end, no earlier call may have reached the provider | *Failed PROVIDER_UNAVAILABLE + alert |
-  | open until the retries end, an earlier call got 5xx / timeout or never finished | dead letters + alert, never *Failed |
-  | timeout / 5xx while closed | retry with the same externalId, then the dead letters |
-  The decision is taken from the provider_calls row, never from memory.
+  | Situation | Payment | Answer to individuals-api |
+  | open: the provider is not called | FAILED, PROVIDER_UNAVAILABLE | 503 (temporarily unavailable) PROVIDER_UNAVAILABLE |
+  | timeout / 5xx while closed | retry with the same paymentKey, then FAILED, PROVIDER_UNAVAILABLE | 503 (temporarily unavailable); an outcome event may still come |
+  An earlier call with this paymentKey may have reached the provider: a later SUCCESS for a FAILED payment
+  is PAYMENT_INCONSISTENT (ERROR + payment.inconsistent → alert).
   Metrics resilience4j_circuitbreaker_* → Grafana; an alert when open for 1 min.
 end legend
 @enduml

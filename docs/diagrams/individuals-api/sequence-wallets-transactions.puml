@@ -83,6 +83,9 @@ note over Client, Tx
   individuals-api has no database: wallets and transactions are written
   by transaction-service only (its own sequence diagrams).
 
+  Deposit and withdrawal confirm are a saga with payment-service and the
+  cancel: docs/diagrams/sequence-deposit.puml, sequence-withdrawal.puml.
+
   Transfer between currencies: currency-rate-service
   sequence-transfer-between-currencies.
 end note

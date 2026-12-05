@@ -4,9 +4,9 @@
 title fake-payment-provider — component diagram (C4, level 3)
 
 Person_Ext(admin, "Bank admin", "Registers merchants")
-Container_Ext(kafka, "Kafka", "event broker, Avro", "deposit-* and withdrawal-* (requested, completed, failed)")
-Container_Boundary(platform, "webhook-service (merchant)") {
-    Component_Ext(bankAdapter, "Bank adapter", "", "Kafka ⇄ bank HTTP")
+Container_Boundary(platform, "the platform (merchant)") {
+    Component_Ext(bankAdapter, "payment-service provider adapter", "", "Creates payments and payouts")
+    Component_Ext(collector, "webhook-collector-service", "", "Receives the notifications")
 }
 System_Ext(network, "External payment network (simulated)", "Manual outcome of an operation: Postman, tests")
 ContainerDb_Ext(db, "PostgreSQL provider-postgres", "own database", "merchants, transactions, payouts, webhooks")
@@ -36,8 +36,6 @@ Container_Boundary(provider, "fake-payment-provider") {
 }
 
 Rel(admin, security, "POST /api/v1/merchants", "HTTPS, Basic Auth")
-Rel(kafka, bankAdapter, "DepositRequested, WithdrawalRequested")
-Rel(bankAdapter, kafka, "DepositCompleted / Failed, WithdrawalCompleted / Failed")
 Rel(bankAdapter, security, "POST / GET /api/v1/transactions, /payouts", "HTTPS, Basic Auth merchantId:secretKey")
 Rel(network, security, "POST /webhook/transaction, /payout", "HTTPS, X-Signature")
 Rel(security, authService, "credentials check")
@@ -56,7 +54,7 @@ Rel(simulator, strategies, "method delay")
 Rel(simulator, webhookSvc, "finishTransaction / finishPayout")
 Rel(merchantService, crypto, "encrypts the webhook secret")
 Rel(delivery, crypto, "signs the body")
-Rel(delivery, bankAdapter, "POST webhook to notificationUrl", "HTTPS, X-Signature")
+Rel(delivery, collector, "POST webhook to notificationUrl", "HTTPS, X-Signature")
 Rel(authService, repos, "reads merchants")
 Rel(merchantService, repos, "writes merchants")
 Rel(transactionService, repos, "transactions")

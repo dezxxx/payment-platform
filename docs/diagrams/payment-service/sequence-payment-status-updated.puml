@@ -12,11 +12,11 @@ box "payment-service" #F5F9FF
 end box
 queue "Kafka\npayment.status.updated.\npayment-service.dlt" as Dlt
 
-Kafka -> Cons: PaymentStatusUpdated (key transactionId)\neventId, transactionId, providerPaymentId, status, reason, occurredAt\n(offset not committed yet)
+Kafka -> Cons: PaymentStatusUpdated (key paymentKey)\neventId, paymentKey, providerPaymentId, status, reason, occurredAt\n(offset not committed yet)
 Cons -> Svc: apply the outcome
 
 == One DB transaction ==
-Svc -> DB: SELECT payments WHERE transaction_uid = :transactionId FOR NO KEY UPDATE
+Svc -> DB: SELECT payments WHERE payment_key = :paymentKey FOR NO KEY UPDATE
 alt no payment
     Svc --> Err: PaymentNotFound
     Err -> Dlt: the event, no retries
@@ -27,8 +27,8 @@ else NEW / PENDING, event FAILED
 else SUCCESS + SUCCESS, FAILED + FAILED: a repeat
     Svc -> Svc: nothing changes, INFO
 else FAILED + SUCCESS, SUCCESS + FAILED: opposite outcomes
-    Svc -> Svc: nothing changes; ERROR PAYMENT_INCONSISTENT with transactionId;\npayment.inconsistent + 1 → alert
-    note right of Svc: FAILED + SUCCESS: the transaction was cancelled,\nbut the provider took the money; support settles it
+    Svc -> Svc: nothing changes; ERROR PAYMENT_INCONSISTENT with paymentKey and eventId;\npayment.inconsistent + 1 → alert
+    note right of Svc: FAILED + SUCCESS: the outcome was unknown, the payment\nwas marked FAILED,\nbut the provider took the money; support settles it
 end
 Svc -> DB: COMMIT, the row lock is released
 alt the database is unavailable
