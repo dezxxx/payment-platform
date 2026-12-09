@@ -807,7 +807,7 @@ required schema list.
 
 The client works with wallets and money only through individuals-api. It is
 the single place where the token is checked, so it is also the single place
-`user_uid` may come from. Diagrams: `diagrams-c4/container.puml`,
+`user_uid` may come from. Diagrams: `docs/diagrams/individuals-api/container.puml`,
 `component.puml`, `sequence-wallets-transactions.puml`.
 
 ### Decisions
@@ -885,8 +885,8 @@ never charges twice, even after the offer expired.
 A user moves money between two of their own wallets of different currencies.
 individuals-api is the only caller of currency-rate-service: it takes the rate
 and hands it to transaction-service, which computes and freezes the terms.
-Diagrams: `currency-rate-service/diagrams-c4/sequence-transfer-between-currencies.puml`,
-`transaction-service/diagrams-c4/sequence-transfer.puml`.
+Diagrams: `docs/diagrams/currency-rate-service/sequence-transfer-between-currencies.puml`,
+`docs/diagrams/transaction-service/sequence-transfer.puml`.
 
 ### Transfer init, step by step
 
@@ -997,3 +997,63 @@ the Grafana panel "Circuit breakers" on the individuals-api dashboard; the alert
 - [x] Client, orchestration, error codes, breakers, meters, panel, alert, tests, contract, Postman
 - [x] `currency-rate-service-client` and `transaction-service-client` in Nexus, images rebuilt,
       every Postman collection green on the stack
+
+---
+
+## 8. Module 6 — payments through payment-service
+
+individuals-api is the orchestrator of the payment saga: transaction-service keeps the money, payment-service talks to
+the provider, and only individuals-api calls both (`PaymentClient` in `gateway/payment`, the `payment-service` breaker,
+`PAYMENT_SERVICE_URL`). Diagrams: `docs/diagrams/sequence-deposit.puml`, `docs/diagrams/sequence-withdrawal.puml`.
+
+### Step by step
+
+1. **Payment methods** - `GET /api/v1/payment-methods?currency=` (`PaymentMethodController` →
+   `PaymentMethodService`): the country from person-service (`PersonClient.findCountry`, the address), the list from
+   payment-service for the currency and that country. The client never sends a country.
+2. **Deposit init** - the country from person-service; transaction-service seals `paymentMethodId` and the country into
+   the `offerToken`; then `requireApplicableMethod` asks payment-service for the methods and checks that the chosen one
+   takes the total with the fee (`isMethodAvailableFor`) → else **409** `PAYMENT_METHOD_NOT_APPLICABLE`. Nothing is
+   stored at init, so a refusal here needs no compensation.
+3. **Confirm** (deposit or withdrawal) - transaction-service writes `PENDING` with a new `paymentKey` and commits.
+4. **`createPaymentOrCancel`** - a transaction that is not `PENDING` (a repeated confirm of a finished one) is returned
+   as it is, payment-service is not called. Otherwise `CreatePaymentRequest` (`paymentKey`, `userUid`, the type, the
+   amount to pay: a deposit `amount + fee`, a withdrawal `amount`, the currency, for a deposit the method and the
+   country). A payment created and not FAILED → **200** `PENDING`.
+5. **The payment not created** - any error of payment-service (409, 502, 503, a timeout, the breaker open) or a FAILED
+   payment → `cancel`: `POST /transactions/{id}/cancel` once, no retries. Cancelled → **200** with the transaction
+   `FAILED` (reason `CANCELLED`), the counter `individuals_payment_compensation_total{result="done"}`.
+   - The cancel answers **409** `TRANSACTION_NOT_CANCELLABLE` → the outcome event came first: the status is read and
+     returned.
+   - The cancel fails → **503** `PAYMENT_NOT_COMPENSATED`, ERROR with the transaction id, the counter
+     `{result="failed"}`, the alert `PaymentCompensationFailed` (critical); the transaction stays `PENDING` and
+     `TransactionPendingTooLong` fires too.
+6. **The client left mid-way** - a cancelled subscription runs no error handler: `doOnCancel` → `cancelAfterDisconnect`
+   starts the cancel on its own subscription; its failure is logged and counted the same way.
+7. **The outcome** comes later by Kafka to transaction-service and payment-service; the client polls the status.
+
+Why a saga in the orchestrator and not a call from transaction-service to payment-service: inner services never call
+each other (only the orchestrator holds a token), and payment-service must not know transactions. Rejected: retrying
+the cancel in a loop - the request would hang; a repeated confirm by the client repeats the whole step with the same
+key, and the alerts cover a lost cancel.
+
+### What the client is told
+
+| Case | Answer |
+|---|---|
+| the method does not fit the total, the currency or the country | **409** `PAYMENT_METHOD_NOT_APPLICABLE` at init |
+| the payment created | **200** `PENDING` |
+| the payment not created, the cancel done | **200** `FAILED` |
+| the payment not created, the cancel failed | **503** `PAYMENT_NOT_COMPENSATED` |
+| payment-service down at init or for the methods | **503** `DEPENDENCY_UNAVAILABLE` |
+
+### Tests
+
+- `PaymentMethodIT` - the country from person-service, an empty list, 401 and 400 without a call to payment-service.
+- `PaymentSagaIT` - init with the method fitting and not fitting the total with the fee; confirm with the payment
+  created; payment-service 503 and a timeout → one cancel, `FAILED`; the outcome first (409 on cancel) → the status
+  read; the cancel failing → 503 and the counter; a repeated confirm of a finished transaction → no call; a withdrawal
+  sent as WITHDRAWAL with the amount.
+- `StubPaymentService` - payment-service faked over real HTTP.
+- Postman: `postman/individuals-api.postman_collection.json` - the methods, deposits by card, a deposit refused by the
+  method's limit at init.

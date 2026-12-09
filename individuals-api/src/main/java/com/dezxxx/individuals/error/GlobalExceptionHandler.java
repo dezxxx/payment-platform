@@ -2,6 +2,7 @@ package com.dezxxx.individuals.error;
 
 import com.dezxxx.individuals.api.model.ErrorResponseDto;
 import com.dezxxx.individuals.logging.RequestLog;
+import jakarta.validation.ConstraintViolationException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,6 +36,18 @@ public class GlobalExceptionHandler {
                                                           ServerWebExchange exchange) {
         List<String> details = ex.getFieldErrors().stream()
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                .sorted()
+                .toList();
+        return respond(ErrorCode.VALIDATION_ERROR, ErrorCode.VALIDATION_ERROR.getDefaultMessage(),
+                details, exchange, ex);
+    }
+
+    // a query parameter that breaks the contract: the generated interface is @Validated
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ErrorResponseDto> handleConstraintViolation(ConstraintViolationException ex,
+                                                                   ServerWebExchange exchange) {
+        List<String> details = ex.getConstraintViolations().stream()
+                .map(violation -> lastNode(violation.getPropertyPath().toString()) + ": " + violation.getMessage())
                 .sorted()
                 .toList();
         return respond(ErrorCode.VALIDATION_ERROR, ErrorCode.VALIDATION_ERROR.getDefaultMessage(),
@@ -101,6 +114,10 @@ public class GlobalExceptionHandler {
             log.warn("{} {} -> {} {}: {}", exchange.getRequest().getMethod(), path, status.value(), code, message);
         }
         return ResponseEntity.status(status).headers(headers).body(body);
+    }
+
+    private static String lastNode(String propertyPath) {
+        return propertyPath.substring(propertyPath.lastIndexOf('.') + 1);
     }
 
     private static ErrorCode fromStatus(HttpStatusCode status) {

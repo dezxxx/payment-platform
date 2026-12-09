@@ -52,6 +52,16 @@ public enum ErrorCode {
     REGISTRATION_INCONSISTENT(HttpStatus.SERVICE_UNAVAILABLE,
             "Registration did not complete, please contact support"),
 
+    PAYMENT_METHOD_NOT_APPLICABLE(HttpStatus.CONFLICT,
+            "The payment method does not fit the currency, the country or the amount"),
+
+    // transaction-service's answer to a cancel of a finished transaction; the saga reads the status instead,
+    // the client never gets it
+    TRANSACTION_NOT_CANCELLABLE(HttpStatus.CONFLICT, "The transaction is already finished"),
+
+    PAYMENT_NOT_COMPENSATED(HttpStatus.SERVICE_UNAVAILABLE,
+            "The payment was not created and the transaction could not be cancelled"),
+
     DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Dependency is not reachable");
 
     private final HttpStatus status;

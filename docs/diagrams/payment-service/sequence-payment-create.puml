@@ -1,0 +1,81 @@
+@startuml sequence-payment-create
+title Payment creation
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+participant "individuals-api" as IA
+box "payment-service" #F5F9FF
+    participant "SecurityConfig" as Sec
+    participant "PaymentRestControllerV1" as Ctrl
+    participant "PaymentService" as Svc
+    participant "FakePaymentProviderAdapter" as Ad
+    database "payment-postgres\npayments,\npayment_methods,\npayment_method_rules" as DB
+end box
+participant "fake-payment-provider" as Provider
+
+IA -> Sec: POST /api/v1/payments\npaymentKey, userUid, type, amount, currencyCode\n(DEPOSIT: + paymentMethodId, country)
+alt no token / invalid token
+    Sec --> IA: 401 (we do not know who you are) AUTHENTICATION_REQUIRED
+else a user token, not a service one
+    Sec --> IA: 403 (known, but not allowed) ACCESS_DENIED
+end
+Sec -> Ctrl: role SERVICE
+alt the body breaks the contract (DEPOSIT without method or country, WITHDRAWAL with them, amount <= 0)
+    Ctrl --> IA: 400 (bad request) VALIDATION_ERROR, nothing written
+end
+Ctrl -> Svc: create
+
+== Key first ==
+Svc -> DB: SELECT payments WHERE payment_key = :paymentKey
+alt found, other type / amount / currency / method
+    Svc --> IA: 409 (conflict) PAYMENT_KEY_REUSED, ERROR in the log
+else found, the same data, PENDING / SUCCESS / FAILED
+    Svc --> IA: 200 (repeat) the stored payment, the provider is not called
+else found, the same data, NEW: the previous call broke between the row and the answer
+    Svc -> Svc: go on to the provider call
+end
+
+== A new DEPOSIT: the method rules ==
+Svc -> DB: active method; rule with this currency and this country, else with an empty country
+alt no method, switched off, no rule, amount (with the fee) outside min..max
+    Svc --> IA: 409 (conflict) PAYMENT_METHOD_NOT_APPLICABLE, nothing written, the provider is not called
+end
+
+== DB transaction 1 ==
+Svc -> DB: INSERT payments (NEW, payment_key from the request, paymentId = new UUID), COMMIT before the call
+alt a concurrent request with the same paymentKey: uk_payments_payment_key
+    Svc -> DB: read the row again → as in "Key first"
+else the database is unavailable
+    Svc --> IA: 500 (error on our side), nothing written, the provider is not called
+end
+
+== The call: no DB transaction ==
+Svc -> Ad: create payment (DEPOSIT) / create payout (WITHDRAWAL)
+Ad -> Provider: POST /api/v1/transactions (method = payment_methods.provider_method)\nor POST /api/v1/payouts\nexternalId = paymentKey, notificationUrl from the settings:\nthe collector's /webhook/transaction or /webhook/payout\nBasic Auth, through the circuit breaker
+note right of Ad: retry (Spring Framework): 2 attempts, 300 ms pause,\nonly without a result: no connection, 5xx, timeout;\nthe same externalId every time\nworst case 2 × 3 s + 0.3 s = 6.3 s < 8 s of individuals-api
+Provider --> Ad: answer
+Ad --> Svc: accepted / rejected / unknown
+
+== DB transaction 2: UPDATE ... WHERE status = 'NEW' ==
+alt accepted: 201 (created) / 200 (the same externalId again)
+    Svc -> DB: PENDING, provider_payment_id
+    Svc --> IA: 201 (created); 200 on a repeat
+else rejected: 4xx, 401 included
+    Svc -> DB: FAILED, PROVIDER_REJECTED
+    Svc --> IA: 502 (the provider refused) PROVIDER_REJECTED; on 401 an ERROR: a setup error
+else unknown: attempts exhausted, or 400 IDEMPOTENCY_CONFLICT (the operation exists at the provider)
+    Svc -> DB: FAILED, PROVIDER_UNAVAILABLE
+    Svc --> IA: 503 (temporarily unavailable) PROVIDER_UNAVAILABLE; on IDEMPOTENCY_CONFLICT an ERROR
+else the circuit breaker is open / connection refused: the provider was not reached
+    Svc -> DB: FAILED, PROVIDER_UNAVAILABLE
+    Svc --> IA: 503 (temporarily unavailable) PROVIDER_UNAVAILABLE
+end
+alt 0 rows: the outcome event came first
+    Svc -> DB: read the row
+    Svc --> IA: the payment as it is (SUCCESS / FAILED), the event is not overwritten
+end
+Svc -> Svc: payment.created{type, result} + 1
+
+note over Svc, DB: the service dies between transaction 1 and 2: the row stays NEW →\npayment.new.stale > 0 → alert; a repeat with the same paymentKey calls the provider again;\nan outcome event later moves it on: found by paymentKey here and in transaction-service
+note over IA, Provider: never in the log: the merchant secret, the Authorization header
+@enduml

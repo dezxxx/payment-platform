@@ -1,0 +1,108 @@
+@startuml sequence-deposit
+title Deposit in transaction-service
+skinparam maxMessageSize 260
+skinparam responseMessageBelowArrow true
+
+actor "individuals-api" as Client
+box "transaction-service" #F5F9FF
+    participant "TransactionService" as TS
+    participant "OfferTokenValidator" as Val
+    participant "WalletService" as WS
+    database "DB (shard by user_uid)\nwallets, transactions" as DB
+    participant "TransactionKafkaConsumer" as Cons
+end box
+queue "Kafka\npayment.status.updated" as Kafka
+queue "Kafka\npayment.status.updated.transaction-service.dlt" as Dlt
+
+note over Client
+  individuals-api checks the client's token, adds X-User-Uid and drives the saga:
+  the whole flow is in docs/diagrams/sequence-deposit.puml
+end note
+
+note across: Every request into transaction-service first passes the service-token check (sequence-service-token):\nBearer token of individuals-api with the realm role SERVICE, otherwise 401 (we do not know who you are) / 403 (known, but not allowed), nothing read or written
+== init: the offer, nothing is written ==
+Client -> TS: POST deposit/init (walletUid, amount, paymentMethodId, country)
+alt invalid body (@Valid)
+    TS --> Client: 400 (bad request) VALIDATION_ERROR
+else valid
+    TS -> WS: getActiveWallet
+    WS -> DB: SELECT wallet of the user, not archived
+    alt not found / not ACTIVE
+        TS --> Client: 404 (not found) WALLET_NOT_FOUND / 400 (bad request) WALLET_NOT_ACTIVE
+    else found
+        TS -> TS: fee, new requestId, expiresAt = now + ttl
+        TS -> TS: OfferTokenSigner.issue(terms, paymentMethodId, country,\ntraceparent of this init) → offerToken
+        note right of TS: the method and the country are sealed as they come:\nindividuals-api checks the method in payment-service
+        TS --> Client: 200 (success) amount, fee, total, currencyCode of the wallet, expiresAt, offerToken
+    end
+end
+
+== confirm: one DB transaction ==
+Client -> TS: POST deposit/confirm (offerToken)
+alt no offerToken (@Valid)
+    TS --> Client: 400 (bad request) VALIDATION_ERROR
+else
+    TS -> Val: validate(offerToken, userUid, DEPOSIT)
+    Val -> Val: OfferTokenSigner.readVerified: format, HMAC signature;\nowner = X-User-Uid; type = DEPOSIT
+    alt any check fails
+        TS --> Client: 400 (bad request) OFFER_TOKEN_INVALID, nothing written
+    else terms from the token
+        TS -> TS: span offer.link, child of confirm:\nSpan Link → the init span (traceparent from the token)
+        group one DB transaction
+            TS -> DB: INSERT transactions PENDING (terms incl. fee, payment_method_id,\npayment_key = new random UUID)\nON CONFLICT (user_uid, request_id) DO NOTHING
+            alt requestId taken: a repeat (the answer was lost)
+                TS -> DB: SELECT by requestId
+                TS --> Client: 200 (success) the same transactionId, its status and the same paymentKey\n(expiry not checked)
+            else expiresAt passed
+                TS -> DB: ROLLBACK
+                TS --> Client: 400 (bad request) OFFER_EXPIRED → init again
+            else
+                TS -> WS: getActiveWallet
+                alt not found / not ACTIVE
+                    TS -> DB: ROLLBACK
+                    TS --> Client: 404 (not found) / 400 (bad request)
+                else
+                    TS -> DB: COMMIT
+                    TS --> Client: 200 (success) transactionId, PENDING, paymentKey,\namount = amount + fee (what the provider charges),\ncurrencyCode, paymentMethodId, country
+                end
+            end
+        end
+    end
+end
+note right of DB: any DB error → ROLLBACK, 500 (error on our side)
+note over TS, DB: payment_key is committed before individuals-api calls payment-service:\nthe outcome event always finds the transaction
+
+== async: the payment outcome, one DB transaction ==
+Kafka -> Cons: PaymentStatusUpdated (key paymentKey)\npaymentKey, status SUCCESS / FAILED, reason; own consumer group
+Cons -> TS: finish by paymentKey
+TS -> DB: SELECT by payment_key\n(both shards: the event has no userUid)
+alt no transaction with this paymentKey
+    TS -> TS: TRANSACTION_NOT_FOUND → exception
+else found
+TS -> DB: UPDATE transactions SET status\nWHERE uid AND user_uid (its shard) AND status = 'PENDING'
+alt 1 row, SUCCESS
+    TS -> WS: credit amount (the fee stays with the platform)
+else 1 row, FAILED
+    TS -> TS: no money moved
+else 0 rows
+    TS -> DB: SELECT its status again
+    alt the same outcome already (COMPLETED + SUCCESS, FAILED + FAILED)
+        TS -> TS: a repeat → INFO, nothing changes
+    else the opposite outcome (FAILED + SUCCESS: cancelled, but the provider took the money)
+        TS -> TS: nothing changes; ERROR with paymentKey and transactionId,\ninconsistency counter + 1 → alert; support settles it
+    end
+end
+end
+alt ok
+    TS -> DB: COMMIT
+    TS -> TS: afterCommit, 1 row only:\ntransaction_finished_total{type, status} + 1
+    Cons -> Kafka: commit offset
+else not found (TransactionServiceException)
+    TS -> DB: ROLLBACK
+    Cons -> Dlt: the event at once, no retries
+else DB error (a shard is down)
+    TS -> DB: ROLLBACK
+    Cons -> Dlt: retries 20 × 30 s (about 20 min), then the event
+end
+note over Kafka, Dlt: payment-service reads the same topic with its own group
+@enduml

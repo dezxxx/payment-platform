@@ -1,7 +1,7 @@
 # CONTEXT - fake-payment-provider
 
 Shared rules, ports and how the platform is started: [`CONTEXT.md`](../CONTEXT.md).
-The C4 diagrams of this service: [`diagrams-c4/`](diagrams-c4/) - container, component, tables and one sequence per flow.
+The C4 diagrams of this service: [`docs/diagrams/fake-payment-provider/`](../docs/diagrams/fake-payment-provider/) - container, component, tables and one sequence per flow.
 
 ---
 
@@ -25,14 +25,15 @@ confirms. Every branch of the integration (success, refusal, unknown outcome, re
 balances, and a refusal "not enough money on the card" is not imitated: refusals come from the limit and from a `FAILED`
 of the network.
 
-Who talks to it: **webhook-service** is the only platform service that knows the gateway, in both directions (an
-Anti-Corruption Layer: the gateway's format is translated in one place). The platform is **one merchant**.
+Who talks to it: **payment-service** is the only platform service that calls the gateway (creates the payments and
+payouts); **webhook-service** only receives its signed webhooks and turns them into `PaymentStatusUpdated` in Kafka.
+Each translates the gateway's format in one place (an Anti-Corruption Layer per direction). The platform is
+**one merchant**.
 
 Rejected:
 - accepting the gateway's webhook in transaction-service - a domain service holding money would be open to the outside;
-- transaction-service calling the gateway itself - the knowledge of the gateway would be spread over two services, and
-  the outbox path of deposits would break;
-- individuals-api calling the gateway on confirm - a deposit is asynchronous through the outbox, and individuals-api has no Kafka.
+- transaction-service or individuals-api calling the gateway - the gateway's secrets and the change of provider would
+  spread over services that hold money or orchestrate (root CONTEXT, module 6 boundary).
 
 ## 2. Build, package, ports
 
@@ -41,7 +42,7 @@ Rejected:
 | Module | its own Gradle build, package `com.dezxxx.provider`, Spring MVC, port **8086** |
 | Database | its own PostgreSQL `provider-postgres`, host port **5438**, database / user `provider`; Flyway `V001__create_tables.sql`, `ddl-auto: validate` |
 | Contract | `openapi/fake-payment-provider.yaml`; the server interfaces are generated (`interfaceOnly`, `delegatePattern`, `useBeanValidation`, suffix `Dto`); controllers `rest/*RestControllerV1` implement them |
-| Client | the same contract generates `fake-payment-provider-client` (non-reactive `@HttpExchange` interfaces + DTOs), published to Nexus (`make provider-publish`); webhook-service uses it, the contract lives in one place |
+| Client | the same contract generates `fake-payment-provider-client` (non-reactive `@HttpExchange` interfaces + DTOs), published to Nexus (`make provider-publish`); payment-service and webhook-service use it, the contract lives in one place |
 | Image | the `Dockerfile` builds the jar inside the image; the gateway reads nothing from Nexus |
 | Libraries | Spring Security, Data JPA, Flyway, RestClient (webhook delivery), Resilience4j circuit breaker, Micrometer + Prometheus, OpenTelemetry tracing, springdoc, Lombok |
 
@@ -117,11 +118,17 @@ cases apart, and the gateway's own spec knows only 400, 401 and 404.
   (the password or salt changed) → `SecretDecryptionException`; that webhook's attempt is marked failed.
 - **Why a separate webhook secret**: signing with `secretKey` would require storing it in clear. Each direction is set
   by the gateway: how to call it (its API: Basic Auth) and how it signs what it sends (HMAC). Another gateway would
-  bring its own pair (API key, RSA signature, mTLS); webhook-service absorbs the difference.
+  bring its own pair (API key, RSA signature, mTLS); payment-service absorbs the calling side, webhook-service the signatures.
 - **The platform's merchant** on a local stand: an empty gateway database → one `POST /api/v1/merchants` by the admin →
   the three values into `.env` (`PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET`) → restart
-  webhook-service. Again only after the gateway database is wiped. Production: the secrets go to Vault or a Kubernetes
-  Secret.
+  payment-service and webhook-service. Again after every wipe of the gateway database. A stand may keep its own seed
+  outside the repository: `src/main/resources/db/seed-local/V100__seed_platform_merchant.sql` (in `.gitignore`) with
+  the `INSERT ... ON CONFLICT (login) DO NOTHING` of that merchant row - the hash of the secret key and the webhook
+  secret encrypted with that stand's `PROVIDER_ENCRYPTION_PASSWORD` and `PROVIDER_ENCRYPTION_SALT`; docker compose adds
+  `classpath:db/seed-local` to `SPRING_FLYWAY_LOCATIONS`, so after a wipe Flyway creates the merchant again, and a
+  clone without the folder skips the location. Rejected: the seed in `db/migration` - the merchant's secrets would be
+  in the repository; creating the merchant from `.env` at start - code for a stub the gateway does not need.
+  Production: the secrets go to Vault or a Kubernetes Secret.
 
 Rejected:
 - seeding the merchant in a migration - the secret or its hash in git, every change a new migration;
@@ -345,13 +352,13 @@ error, the simulator, the signed network outcome. Requests by hand from the IDE:
 - `make provider-db` - only the gateway database, for SQL from the IDE (`localhost:5438`, schema `public`) or running
   the gateway from the IDE;
 - `make provider-reset-db` - wipe the gateway database (merchants, operations, webhooks) and start it empty; Flyway
-  creates the tables on the next start. The platform's merchant must be registered again (section 4).
+  creates the tables on the next start. The platform's merchant must be registered again, unless the stand keeps the
+  local seed (section 4).
 
 ## 14. State
 
 Done: the whole gateway - contract, `V001`, security, operations, simulator, incoming and outgoing webhooks, metrics,
 unit and integration tests, Postman collection.
 
-Next: webhook-service (the platform's side of the integration), then the integration tests of individuals-api for the
-deposit and withdrawal flows through both services, the Grafana panel and alerts (oldest undelivered webhook,
-`PROVIDER_UNAVAILABLE`).
+The platform's side is built: payment-service calls the gateway, webhook-service receives its webhooks; the Grafana
+panel and the alert on the oldest undelivered webhook are in place.

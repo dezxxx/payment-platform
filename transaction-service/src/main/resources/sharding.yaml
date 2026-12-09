@@ -19,8 +19,6 @@ rules:
         actualDataNodes: ds_${0..1}.wallets
       transactions:
         actualDataNodes: ds_${0..1}.transactions
-      outbox_events:
-        actualDataNodes: ds_${0..1}.outbox_events
     defaultDatabaseStrategy:
       standard:
         shardingColumn: user_uid

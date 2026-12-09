@@ -2,64 +2,67 @@ package com.dezxxx.webhook.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.dezxxx.transaction.event.DepositCompleted;
-import com.dezxxx.transaction.event.EventTopics;
-import com.dezxxx.transaction.event.WithdrawalFailed;
+import com.dezxxx.event.EventTopics;
 import com.dezxxx.webhook.integration.support.IntegrationTest;
 import java.time.Duration;
 import java.util.UUID;
+import org.apache.avro.generic.GenericRecord;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
-@DisplayName("bank → Kafka: a signed webhook becomes an outcome in Kafka, 200 only after Kafka confirmed it")
+@DisplayName("provider → Kafka: a signed notification becomes PaymentStatusUpdated, 200 only after Kafka confirmed it")
 class WebhookReceiveIT extends IntegrationTest {
 
     private static final Duration QUIET = Duration.ofSeconds(3);
 
     @Test
-    @DisplayName("given a signed SUCCESS of a transaction, when the bank sends it, then 200 and DepositCompleted with our ids")
-    void successBecomesDepositCompleted() {
+    @DisplayName("given a signed SUCCESS of a deposit, when the provider sends it, then 200 and PaymentStatusUpdated SUCCESS keyed by the paymentKey")
+    void successBecomesPaymentStatusUpdated() {
         // given
-        UUID transactionId = UUID.randomUUID();
-        UUID userId = UUID.randomUUID();
-        String body = statusUpdate("SUCCESS", transactionId, userId);
+        UUID paymentKey = UUID.randomUUID();
+        UUID providerOperationId = UUID.randomUUID();
+        String body = statusUpdate(providerOperationId, "SUCCESS", paymentKey, null);
+        double publishedBefore = counted("webhook.outcomes.published", "operation", "deposit", "status", "SUCCESS");
 
         // when
         RestTestClient.ResponseSpec response = sendWebhook("/webhook/transaction", body, bankSignature(body));
 
         // then
         response.expectStatus().isOk();
-        DepositCompleted completed = (DepositCompleted) firstMessage(EventTopics.DEPOSIT_COMPLETED,
-                transactionId.toString()).value();
-        assertThat(completed.getUserId()).isEqualTo(userId);
+        GenericRecord event = firstMessage(EventTopics.PAYMENT_STATUS_UPDATED, paymentKey.toString()).value();
+        assertThat(event.get("paymentKey").toString()).isEqualTo(paymentKey.toString());
+        assertThat(event.get("providerPaymentId").toString()).isEqualTo(providerOperationId.toString());
+        assertThat(event.get("status").toString()).isEqualTo("SUCCESS");
+        assertThat(event.get("reason")).isNull();
+        assertThat(event.get("eventId")).isNotNull();
+        assertThat(counted("webhook.outcomes.published", "operation", "deposit", "status", "SUCCESS"))
+                .isEqualTo(publishedBefore + 1);
     }
 
-
     @Test
-    @DisplayName("given a signed FAILED of a payout with a reason, when the bank sends it, then 200 and WithdrawalFailed with that reason")
-    void failedPayoutBecomesWithdrawalFailed() {
+    @DisplayName("given a signed FAILED of a payout with a reason, when the provider sends it, then 200 and PaymentStatusUpdated FAILED with that reason")
+    void failedPayoutKeepsItsReason() {
         // given
-        UUID transactionId = UUID.randomUUID();
-        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"FAILED\",\"reason\":\"ACCOUNT_CLOSED\","
-                + "\"externalId\":\"" + transactionId + "\",\"metadata\":{\"userId\":\"" + UUID.randomUUID() + "\"}}";
+        UUID paymentKey = UUID.randomUUID();
+        String body = statusUpdate(UUID.randomUUID(), "FAILED", paymentKey, "ACCOUNT_CLOSED");
 
         // when
         RestTestClient.ResponseSpec response = sendWebhook("/webhook/payout", body, bankSignature(body));
 
         // then
         response.expectStatus().isOk();
-        WithdrawalFailed failed = (WithdrawalFailed) firstMessage(EventTopics.WITHDRAWAL_FAILED,
-                transactionId.toString()).value();
-        assertThat(failed.getFailureReason()).isEqualTo("ACCOUNT_CLOSED");
+        GenericRecord event = firstMessage(EventTopics.PAYMENT_STATUS_UPDATED, paymentKey.toString()).value();
+        assertThat(event.get("status").toString()).isEqualTo("FAILED");
+        assertThat(event.get("reason").toString()).isEqualTo("ACCOUNT_CLOSED");
     }
 
     @Test
-    @DisplayName("given a webhook signed with another secret, when it is sent, then 401 UNAUTHORIZED, nothing in Kafka and the rejection counted")
+    @DisplayName("given a notification signed with another secret, when it is sent, then 401 UNAUTHORIZED, nothing in Kafka and the rejection counted")
     void wrongSignatureIsRefused() {
         // given
-        UUID transactionId = UUID.randomUUID();
-        String body = statusUpdate("SUCCESS", transactionId, UUID.randomUUID());
+        UUID paymentKey = UUID.randomUUID();
+        String body = statusUpdate(UUID.randomUUID(), "SUCCESS", paymentKey, null);
         double rejectedBefore = counted("webhook.rejected", "reason", "signature");
 
         // when
@@ -68,16 +71,15 @@ class WebhookReceiveIT extends IntegrationTest {
         // then
         response.expectStatus().isUnauthorized()
                 .expectBody().jsonPath("$.error").isEqualTo("UNAUTHORIZED");
-        assertThat(noMessage(EventTopics.DEPOSIT_COMPLETED, transactionId.toString(), QUIET)).isTrue();
+        assertThat(noMessage(EventTopics.PAYMENT_STATUS_UPDATED, paymentKey.toString(), QUIET)).isTrue();
         assertThat(counted("webhook.rejected", "reason", "signature")).isEqualTo(rejectedBefore + 1);
     }
 
     @Test
-    @DisplayName("given a signed webhook without metadata, when it is sent, then 400 VALIDATION_ERROR naming metadata.userId")
-    void webhookWithoutUserIsRefused() {
+    @DisplayName("given a signed notification whose externalId is not a payment key, when it is sent, then 400 VALIDATION_ERROR naming externalId")
+    void externalIdNotAPaymentKeyIsRefused() {
         // given
-        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"SUCCESS\",\"externalId\":\""
-                + UUID.randomUUID() + "\"}";
+        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"SUCCESS\",\"externalId\":\"order-42\"}";
 
         // when
         RestTestClient.ResponseSpec response = sendWebhook("/webhook/transaction", body, bankSignature(body));
@@ -86,15 +88,14 @@ class WebhookReceiveIT extends IntegrationTest {
         response.expectStatus().isBadRequest()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("VALIDATION_ERROR")
-                .jsonPath("$.message").value(message -> assertThat((String) message).startsWith("metadata.userId"));
+                .jsonPath("$.message").value(message -> assertThat((String) message).startsWith("externalId"));
     }
 
     @Test
-    @DisplayName("given a signed webhook without status, when it is sent, then 400 VALIDATION_ERROR naming status: a missing status is never taken as FAILED")
-    void webhookWithoutStatusIsRefused() {
+    @DisplayName("given a signed notification without status, when it is sent, then 400 VALIDATION_ERROR naming status: a missing status is never taken as FAILED")
+    void notificationWithoutStatusIsRefused() {
         // given
-        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"externalId\":\"" + UUID.randomUUID()
-                + "\",\"metadata\":{\"userId\":\"" + UUID.randomUUID() + "\"}}";
+        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"externalId\":\"" + UUID.randomUUID() + "\"}";
 
         // when
         RestTestClient.ResponseSpec response = sendWebhook("/webhook/transaction", body, bankSignature(body));
@@ -107,10 +108,10 @@ class WebhookReceiveIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a signed webhook with an unknown status, when it is sent, then 400 VALIDATION_ERROR")
+    @DisplayName("given a signed notification with an unknown status, when it is sent, then 400 VALIDATION_ERROR")
     void unknownStatusIsRefused() {
         // given
-        String body = statusUpdate("DONE", UUID.randomUUID(), UUID.randomUUID());
+        String body = statusUpdate(UUID.randomUUID(), "DONE", UUID.randomUUID(), null);
 
         // when
         RestTestClient.ResponseSpec response = sendWebhook("/webhook/transaction", body, bankSignature(body));
@@ -121,10 +122,11 @@ class WebhookReceiveIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given Kafka does not answer, when a signed webhook comes, then 503 SERVICE_UNAVAILABLE: the bank keeps it and sends again")
+    @DisplayName("given Kafka does not answer, when a signed notification comes, then 503 SERVICE_UNAVAILABLE and counted: the provider keeps it and sends again")
     void kafkaDownAnswers503() {
         // given
-        String body = statusUpdate("SUCCESS", UUID.randomUUID(), UUID.randomUUID());
+        String body = statusUpdate(UUID.randomUUID(), "SUCCESS", UUID.randomUUID(), null);
+        double notPublishedBefore = counted("webhook.outcomes.not.published", "operation", "deposit");
         KAFKA.getDockerClient().pauseContainerCmd(KAFKA.getContainerId()).exec();
 
         // when
@@ -138,6 +140,8 @@ class WebhookReceiveIT extends IntegrationTest {
         // then
         response.expectStatus().isEqualTo(503)
                 .expectBody().jsonPath("$.error").isEqualTo("SERVICE_UNAVAILABLE");
+        assertThat(counted("webhook.outcomes.not.published", "operation", "deposit"))
+                .isEqualTo(notPublishedBefore + 1);
     }
 
     @Test

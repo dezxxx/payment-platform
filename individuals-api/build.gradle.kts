@@ -51,16 +51,19 @@ openApiGenerate {
     modelNameSuffix.set("Dto")
     invokerPackage.set("com.dezxxx.individuals.api")
 
-    // transaction-service's models: no copies, the endpoints take and return the client's classes.
-    // TransferInitUserRequest is our own: the client sends no rates, the service adds them from currency-rate-service
+    // the services' models: no copies, the endpoints take and return the clients' classes where the shapes match.
+    // Our own: TransferInitUserRequest (the client sends no rates, the service adds them from currency-rate-service),
+    // DepositInitRequest (no country: it comes from person-service), TransactionInitResponse and
+    // TransactionConfirmResponse (the user never sees the wallet currency field or the paymentKey)
     val transactionModel = "com.dezxxx.transaction.client.model"
+    val paymentModel = "com.dezxxx.payment.client.model"
     schemaMappings.set(
         listOf(
-            "CreateWalletRequest", "WalletResponse",
-            "DepositInitRequest", "WithdrawalInitRequest", "TransactionInitResponse",
+            "CreateWalletRequest", "WalletResponse", "WithdrawalInitRequest",
             "DepositConfirmRequest", "WithdrawalConfirmRequest", "TransferConfirmRequest",
-            "TransactionConfirmResponse", "TransactionStatusResponse", "TransactionType", "TransactionStatus"
-        ).associateWith { "$transactionModel.${it}Dto" }
+            "TransactionStatusResponse", "TransactionType", "TransactionStatus"
+        ).associateWith { "$transactionModel.${it}Dto" } +
+            mapOf("PaymentMethodResponse" to "$paymentModel.PaymentMethodDto")
     )
 
     generateApiTests.set(false)
@@ -144,6 +147,12 @@ dependencies {
         "${providers.gradleProperty("currencyClientGroup").get()}:" +
             "${providers.gradleProperty("currencyClientArtifact").get()}:" +
             providers.gradleProperty("currencyClientVersion").get()
+    )
+
+    implementation(
+        "${providers.gradleProperty("paymentClientGroup").get()}:" +
+            "${providers.gradleProperty("paymentClientArtifact").get()}:" +
+            providers.gradleProperty("paymentClientVersion").get()
     )
 
     implementation(libs.resilience4j.spring.boot4)

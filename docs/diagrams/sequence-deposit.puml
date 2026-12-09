@@ -1,0 +1,93 @@
+@startuml sequence-deposit
+title Deposit across the platform: individuals-api saga, payment at the provider, outcome through Kafka
+skinparam maxMessageSize 260
+skinparam responseMessageBelowArrow true
+
+actor "Client" as Client
+participant "individuals-api" as IA
+participant "person-service" as PS
+participant "transaction-service" as TS
+database "transaction DB\ntransactions" as TDB
+participant "payment-service" as Pay
+database "payment-postgres\npayments" as PDB
+participant "fake-payment-provider" as Bank
+participant "webhook-collector-service" as Col
+queue "Kafka\npayment.status.updated" as Kafka
+
+note across: individuals-api checks the user token (401 (we do not know who you are) AUTHENTICATION_REQUIRED) and calls every service with its service token;\nthe services never call each other. Details per service: docs/diagrams/<service>/
+
+== init: nothing is written anywhere ==
+Client -> IA: POST /api/v1/transactions/deposit/init\nwalletUid, amount, paymentMethodId
+IA -> PS: the user's address
+alt person-service unavailable (5xx, timeout, open breaker)
+    IA --> Client: 503 (temporarily unavailable) DEPENDENCY_UNAVAILABLE
+end
+IA -> TS: deposit/init (walletUid, amount, paymentMethodId, country), X-User-Uid
+alt 400 / 404 (wallet, amount)
+    TS --> IA: the error
+    IA --> Client: 400 (bad request) / 404 (not found), the same code
+else unavailable
+    IA --> Client: 503 (temporarily unavailable) DEPENDENCY_UNAVAILABLE
+end
+TS --> IA: amount, fee, total, currencyCode of the wallet, offerToken\n(method and country sealed in it)
+IA -> Pay: GET /api/v1/payment-methods?currency&country
+alt unavailable
+    IA --> Client: 503 (temporarily unavailable) DEPENDENCY_UNAVAILABLE
+end
+alt the method is not in the list or total is outside its limits
+    IA --> Client: 409 (conflict) PAYMENT_METHOD_NOT_APPLICABLE; the offerToken is dropped
+else fits
+    IA --> Client: 200 (success) amount, fee, total, expiresAt, offerToken
+end
+
+== confirm, step 1: the transaction with its paymentKey ==
+Client -> IA: POST /api/v1/transactions/deposit/confirm (offerToken)
+IA -> TS: deposit/confirm (offerToken), X-User-Uid
+TS -> TDB: one DB transaction: INSERT transactions PENDING,\npayment_key = new UUID; a repeated token finds the same row
+alt 400 OFFER_TOKEN_INVALID / OFFER_EXPIRED, 404
+    IA --> Client: 400 (bad request) / 404 (not found), the same code; nothing else is called
+else 5xx, timeout, open breaker: the transaction may be committed
+    IA --> Client: 503 (temporarily unavailable) DEPENDENCY_UNAVAILABLE;\nthe client repeats confirm with the same offerToken
+end
+TS --> IA: transactionId, status, paymentKey, amount (amount + fee),\ncurrencyCode, paymentMethodId, country
+
+== step 2: a finished transaction is returned as it is ==
+alt status is not PENDING (a repeat after the outcome or the cancel)
+    IA --> Client: 200 (success) the transaction; payment-service is not called
+end
+
+== step 3: the payment ==
+IA -> Pay: POST /api/v1/payments (mapper from the confirm answer)\npaymentKey, userUid, DEPOSIT, amount, currencyCode, paymentMethodId, country\n1 s to connect, 8 s for the answer
+Pay -> PDB: the payment by payment_key first; a new one: method rules, INSERT NEW, COMMIT
+Pay -> Bank: POST /api/v1/transactions, externalId = paymentKey,\nnotificationUrl = the collector (retry, circuit breaker)
+Pay -> PDB: PENDING / FAILED (UPDATE … WHERE status = 'NEW')
+
+alt 201 (created) / 200 (repeat), payment PENDING or SUCCESS
+    Pay --> IA: the payment
+    IA --> Client: 200 (success) transaction PENDING; the outcome comes later
+else 200 payment FAILED, 409 (conflict), 502 (provider refused), 503 (provider unavailable),\n5xx, no answer in 8 s, open breaker
+    Pay --> IA: refusal or nothing
+    IA -> TS: POST /api/v1/transactions/{transactionId}/cancel - once, no retries
+    alt 200: FAILED, reason CANCELLED
+        IA -> IA: WARN with transactionId; individuals.payment.compensation{done} + 1
+        IA --> Client: 200 (success) transaction FAILED; the reason only in the logs
+    else 409 TRANSACTION_NOT_CANCELLABLE: the outcome came first
+        IA -> TS: GET the transaction status
+        IA --> Client: 200 (success) the transaction as it is
+    else the cancel failed (5xx, timeout)
+        IA -> IA: ERROR PAYMENT_NOT_COMPENSATED with transactionId;\nindividuals.payment.compensation{failed} + 1
+        IA --> Client: 503 (temporarily unavailable) PAYMENT_NOT_COMPENSATED;\nthe transaction stays PENDING → TransactionPendingTooLong alert
+    end
+end
+note over Client, IA: the client disconnects during the confirm (doOnCancel): individuals-api cancels the transaction\nas above; the user starts again
+
+== the outcome: asynchronous ==
+Bank -> Col: notification to notificationUrl, X-Signature\n{id, externalId = paymentKey, status}
+Col -> Kafka: PaymentStatusUpdated (key paymentKey), after the provider_webhooks row
+Col --> Bank: 200 (success); no ack from Kafka → 503, the provider repeats
+Kafka -> Pay: own consumer group
+Pay -> PDB: by payment_key under the row lock: NEW / PENDING → SUCCESS / FAILED;\nthe same → INFO; opposite → ERROR PAYMENT_INCONSISTENT + payment.inconsistent
+Kafka -> TS: own consumer group
+TS -> TDB: by payment_key (both shards), then UPDATE … WHERE status = 'PENDING' in its shard:\nSUCCESS → COMPLETED + credit amount; FAILED → FAILED, no money moved;\n0 rows: a repeat → INFO; after a cancel SUCCESS → ERROR + counter, the balance unchanged;\nunknown paymentKey → payment.status.updated.transaction-service.dlt
+note over TS, Kafka: payment_key is in the transaction before payment-service is called,\nso the event always finds its transaction; support republishes from a DLT, never edits tables
+@enduml

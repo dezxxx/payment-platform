@@ -18,7 +18,7 @@ valid at a moment. It knows nothing about money, wallets or users.
 | Stack | Java 25, Spring Boot 4.1, Spring MVC (blocking), Spring Data JPA, Flyway, ShedLock, Resilience4j retry, Gradle per module |
 | Package | `com.dezxxx.currency`: `client`, `config`, `entity`, `exception`, `mapper`, `metrics`, `repository`, `rest`, `scheduler`, `service` |
 | Port | 8088; database 5437 on the host |
-| Diagrams | `diagrams-c4/`: `container`, `component`, `er-tables`, `sequence-rates-update`, `sequence-rate-get`, `sequence-transfer-between-currencies`, `circuit-breaker` (the breaker lives in individuals-api) |
+| Diagrams | `docs/diagrams/currency-rate-service/`: `container`, `component`, `er-tables`, `sequence-rates-update`, `sequence-rate-get`, `sequence-transfer-between-currencies`, `circuit-breaker` (the breaker lives in individuals-api) |
 
 Who computes what in a transfer UAH → EUR: currency-rate-service gives the rate only; individuals-api orders the calls
 (wallet currencies → rates → `transfer/init`) and computes nothing; transaction-service computes the money (minimum
@@ -272,7 +272,7 @@ started by calling the scheduler bean, not by waiting an hour.
 - [x] Security with 401 / 403 in the common body; own `ErrorCode` and `GlobalExceptionHandler`
 - [x] Metrics, three alerts, the dashboard
 - [x] Unit and integration tests, all green
-- [x] C4 diagrams in `diagrams-c4/`
+- [x] C4 diagrams in `docs/diagrams/currency-rate-service/`
 
 ### Next
 

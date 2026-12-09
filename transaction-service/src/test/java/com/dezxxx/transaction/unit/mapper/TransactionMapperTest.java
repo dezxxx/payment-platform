@@ -1,31 +1,24 @@
 package com.dezxxx.transaction.unit.mapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.api.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.api.model.TransactionStatusDto;
 import com.dezxxx.transaction.api.model.TransactionStatusResponseDto;
 import com.dezxxx.transaction.api.model.TransactionTypeDto;
-import com.dezxxx.transaction.entity.transaction.OutboxEventEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
-import com.dezxxx.transaction.entity.wallet.WalletEntity;
-import com.dezxxx.transaction.entity.wallet.WalletTypeEntity;
-import com.dezxxx.transaction.event.DepositRequested;
 import com.dezxxx.transaction.mapper.TransactionMapper;
+import com.dezxxx.transaction.token.OfferTerms;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
-import org.apache.avro.specific.SpecificRecord;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 @DisplayName("TransactionMapper")
 class TransactionMapperTest {
@@ -36,22 +29,21 @@ class TransactionMapperTest {
 
     private static final UUID TRANSACTION_UID = UUID.fromString("9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d");
 
-    private final JsonMapper jsonMapper = JsonMapper.builder().build();
-
-    private final TransactionMapper transactionMapper = new TransactionMapper(jsonMapper);
+    private final TransactionMapper transactionMapper = new TransactionMapper();
 
     @Test
-    @DisplayName("given an amount, a fee, an expiry and a token, when mapping the offer, then total is their sum,"
-            + " expiresAt in UTC and the token as is")
+    @DisplayName("given an amount, a fee, a currency, an expiry and a token, when mapping the offer, then total is"
+            + " their sum, the currency, expiresAt in UTC and the token as is")
     void mapsInitOffer() {
         // when
         TransactionInitResponseDto offer = transactionMapper.toInitResponse(new BigDecimal("100.00"),
-                new BigDecimal("1.00"), Instant.parse("2026-10-29T12:05:00Z"), "payload.signature");
+                new BigDecimal("1.00"), "UAH", Instant.parse("2026-10-29T12:05:00Z"), "payload.signature");
 
         // then
         assertThat(offer.getAmount()).isEqualByComparingTo("100.00");
         assertThat(offer.getFee()).isEqualByComparingTo("1.00");
         assertThat(offer.getTotal()).isEqualByComparingTo("101.00");
+        assertThat(offer.getCurrencyCode()).isEqualTo("UAH");
         assertThat(offer.getExpiresAt()).isEqualTo(OffsetDateTime.of(2026, 10, 29, 12, 5, 0, 0, ZoneOffset.UTC));
         assertThat(offer.getOfferToken()).isEqualTo("payload.signature");
         assertThat(offer.getRate()).isNull();
@@ -65,7 +57,7 @@ class TransactionMapperTest {
         // when
         TransactionInitResponseDto offer = transactionMapper.toTransferInitResponse(new BigDecimal("150.00"),
                 new BigDecimal("0.75"), new BigDecimal("0.01994710"), new BigDecimal("2.99"),
-                Instant.parse("2026-10-29T12:05:00Z"), "payload.signature");
+                "UAH", Instant.parse("2026-10-29T12:05:00Z"), "payload.signature");
 
         // then
         assertThat(offer.getAmount()).isEqualByComparingTo("150.00");
@@ -89,101 +81,27 @@ class TransactionMapperTest {
     }
 
     @Test
-    @DisplayName("given a deposit, when building the DepositRequested payload, then JSON with ids, the exact amount, the total and currency")
-    void buildsDepositRequestedPayload() {
+    @DisplayName("given a deposit confirmed with a key, when mapping the confirm answer, then the key, the amount for the"
+            + " provider and the currency, the method and the country from the offer")
+    void mapsPaymentConfirmAnswer() {
         // given
-        WalletEntity wallet = new WalletEntity();
-        wallet.setUid(WALLET_UID);
-        WalletTypeEntity type = new WalletTypeEntity();
-        type.setCurrencyCode("USD");
-        wallet.setWalletType(type);
+        UUID paymentKey = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
+        UUID card = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        OfferTerms terms = new OfferTerms(UUID.randomUUID(), USER_UID, TransactionPaymentType.DEPOSIT, WALLET_UID,
+                null, new BigDecimal("100.00"), new BigDecimal("2.50"), null, null, "UAH", card, "UKR",
+                Instant.parse("2026-10-29T12:05:00Z"), null);
 
         // when
-        String payload = transactionMapper.toRequestedPayload(TRANSACTION_UID, USER_UID, wallet,
-                new BigDecimal("100.00"), new BigDecimal("102.00"));
+        TransactionConfirmResponseDto answer = transactionMapper.toPaymentConfirmResponse(TRANSACTION_UID,
+                TransactionStatus.PENDING, paymentKey, new BigDecimal("102.50"), terms);
 
         // then
-        JsonNode json = jsonMapper.readTree(payload);
-        assertThat(json.get("transactionId").asString()).isEqualTo(TRANSACTION_UID.toString());
-        assertThat(json.get("userId").asString()).isEqualTo(USER_UID.toString());
-        assertThat(json.get("walletUid").asString()).isEqualTo(WALLET_UID.toString());
-        assertThat(json.get("amount").decimalValue()).isEqualByComparingTo("100.00");
-        assertThat(json.get("total").decimalValue()).isEqualByComparingTo("102.00");
-        assertThat(json.get("currency").asString()).isEqualTo("USD");
-    }
-
-    @Test
-    @DisplayName("given a DepositRequested row with whole amounts, when mapping to Avro, then its fields and two decimals")
-    void mapsRowToDepositRequested() {
-        // given
-        OutboxEventEntity row = transactionMapper.toOutboxEvent(TRANSACTION_UID, USER_UID,
-                "DepositRequested", "{\"transactionId\":\"" + TRANSACTION_UID + "\",\"userId\":\"" + USER_UID
-                        + "\",\"walletUid\":\"" + WALLET_UID + "\",\"amount\":100,\"total\":102,\"currency\":\"USD\"}",
-                null);
-
-        // when
-        SpecificRecord record = transactionMapper.toRequestedEvent(row);
-
-        // then
-        assertThat(record).isInstanceOfSatisfying(DepositRequested.class, event -> {
-            assertThat(event.getTransactionId()).isEqualTo(TRANSACTION_UID);
-            assertThat(event.getUserId()).isEqualTo(USER_UID);
-            assertThat(event.getWalletUid()).isEqualTo(WALLET_UID);
-            assertThat(event.getAmount()).isEqualTo(new BigDecimal("100.00"));
-            assertThat(event.getTotal()).isEqualTo(new BigDecimal("102.00"));
-            assertThat(event.getCurrency()).isEqualTo("USD");
-        });
-    }
-
-    @Test
-    @DisplayName("given a payload written on confirm, when mapping it back, then the same amount and total to the cent")
-    void readsBackWhatConfirmWrote() {
-        // given
-        WalletEntity wallet = new WalletEntity();
-        wallet.setUid(WALLET_UID);
-        WalletTypeEntity type = new WalletTypeEntity();
-        type.setCurrencyCode("EUR");
-        wallet.setWalletType(type);
-        String payload = transactionMapper.toRequestedPayload(TRANSACTION_UID, USER_UID, wallet,
-                new BigDecimal("0.10"), new BigDecimal("0.11"));
-
-        // when
-        SpecificRecord record = transactionMapper.toRequestedEvent(
-                transactionMapper.toOutboxEvent(TRANSACTION_UID, USER_UID, "DepositRequested", payload, null));
-
-        // then
-        assertThat(((DepositRequested) record).getAmount()).isEqualTo(new BigDecimal("0.10"));
-        assertThat(((DepositRequested) record).getTotal()).isEqualTo(new BigDecimal("0.11"));
-        assertThat(((DepositRequested) record).getCurrency()).isEqualTo("EUR");
-    }
-
-    @Test
-    @DisplayName("given an unknown event type, when mapping to Avro, then an exception: no event to send")
-    void refusesUnknownEventType() {
-        // given
-        OutboxEventEntity row = transactionMapper.toOutboxEvent(TRANSACTION_UID, USER_UID,
-                "Unknown", "{\"amount\":1}", null);
-
-        // when / then
-        assertThatThrownBy(() -> transactionMapper.toRequestedEvent(row))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Unknown");
-    }
-
-    @Test
-    @DisplayName("given the event data, when mapping to an entity, then it is unsent")
-    void mapsEvent() {
-        // when
-        OutboxEventEntity event = transactionMapper.toOutboxEvent(TRANSACTION_UID, USER_UID,
-                "DepositRequested", "{}", "00-trace-span-01");
-
-        // then
-        assertThat(event.getTransactionUid()).isEqualTo(TRANSACTION_UID);
-        assertThat(event.getUserUid()).isEqualTo(USER_UID);
-        assertThat(event.getEventType()).isEqualTo("DepositRequested");
-        assertThat(event.getPayload()).isEqualTo("{}");
-        assertThat(event.getTraceparent()).isEqualTo("00-trace-span-01");
-        assertThat(event.getSentAt()).isNull();
+        assertThat(answer.getTransactionId()).isEqualTo(TRANSACTION_UID);
+        assertThat(answer.getPaymentKey()).isEqualTo(paymentKey);
+        assertThat(answer.getAmount()).isEqualByComparingTo("102.50");
+        assertThat(answer.getCurrencyCode()).isEqualTo("UAH");
+        assertThat(answer.getPaymentMethodId()).isEqualTo(card);
+        assertThat(answer.getCountry()).isEqualTo("UKR");
     }
 
     @Test

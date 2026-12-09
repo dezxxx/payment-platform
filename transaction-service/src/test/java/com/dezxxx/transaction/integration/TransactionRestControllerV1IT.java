@@ -22,8 +22,8 @@ class TransactionRestControllerV1IT extends IntegrationTest {
     private static final BigDecimal AMOUNT = new BigDecimal("100.00");
 
     @Test
-    @DisplayName("given the user's wallet, when init, then 200 with amount, fee 0, total, an offerToken valid for"
-            + " 5 minutes, nothing written")
+    @DisplayName("given the user's wallet, when init, then 200 with amount, fee 0, total, the wallet currency, an"
+            + " offerToken valid for 5 minutes, nothing written")
     void initsDeposit() {
         // given
         UUID user = UUID.randomUUID();
@@ -32,7 +32,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
 
         // when
         TransactionInitResponseDto offer = post(user, "/api/v1/transactions/deposit/init",
-                new DepositInitRequestDto().walletUid(wallet).amount(AMOUNT))
+                new DepositInitRequestDto().walletUid(wallet).amount(AMOUNT).paymentMethodId(CARD).country("UKR"))
                 .expectStatus().isOk()
                 .expectBody(TransactionInitResponseDto.class)
                 .returnResult()
@@ -42,6 +42,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         assertThat(offer.getAmount()).isEqualByComparingTo("100.00");
         assertThat(offer.getFee()).isEqualByComparingTo("0");
         assertThat(offer.getTotal()).isEqualByComparingTo("100.00");
+        assertThat(offer.getCurrencyCode()).isEqualTo("USD");
         assertThat(offer.getOfferToken()).contains(".");
         assertThat(offer.getExpiresAt().toInstant())
                 .isBetween(before.plus(Duration.ofMinutes(5)), Instant.now().plus(Duration.ofMinutes(5)));
@@ -56,7 +57,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
 
         // when / then
         post(UUID.randomUUID(), "/api/v1/transactions/deposit/init",
-                new DepositInitRequestDto().walletUid(wallet).amount(AMOUNT))
+                new DepositInitRequestDto().walletUid(wallet).amount(AMOUNT).paymentMethodId(CARD).country("UKR"))
                 .expectStatus().isNotFound()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("WALLET_NOT_FOUND");
@@ -67,7 +68,8 @@ class TransactionRestControllerV1IT extends IntegrationTest {
     void initRefusesThreeDecimals() {
         // when / then
         post(UUID.randomUUID(), "/api/v1/transactions/deposit/init",
-                new DepositInitRequestDto().walletUid(UUID.randomUUID()).amount(new BigDecimal("1.234")))
+                new DepositInitRequestDto().walletUid(UUID.randomUUID()).amount(new BigDecimal("1.234"))
+                        .paymentMethodId(CARD).country("UKR"))
                 .expectStatus().isBadRequest()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("VALIDATION_ERROR")
@@ -90,7 +92,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the offer, when confirm, then 200 PENDING, the transaction and its DepositRequested in one shard")
+    @DisplayName("given the offer, when confirm, then 200 PENDING with a payment key, the transaction with the method and the key in one shard")
     void confirmsDeposit() {
         // given
         UUID user = UUID.randomUUID();
@@ -102,7 +104,8 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         // then
         assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING);
         Map<String, Object> transaction = jdbc.queryForMap(
-                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id FROM transactions"
+                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id, payment_method_id, payment_key"
+                        + " FROM transactions"
                         + " WHERE uid = ? AND user_uid = ?", confirmed.getTransactionId(), user);
         assertThat(transaction).containsEntry("type", "DEPOSIT").containsEntry("status", "PENDING")
                 .containsEntry("wallet_uid", wallet);
@@ -110,24 +113,17 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         assertThat((BigDecimal) transaction.get("amount")).isEqualByComparingTo("100.00");
         assertThat((BigDecimal) transaction.get("fee")).isEqualByComparingTo("0");
 
-        Map<String, Object> event = jdbc.queryForMap(
-                "SELECT event_type, payload->>'transactionId' AS transaction_id, payload->>'userId' AS user_id,"
-                        + " payload->>'currency' AS currency, payload->>'amount' AS amount, traceparent"
-                        + " FROM outbox_events WHERE transaction_uid = ? AND user_uid = ?",
-                confirmed.getTransactionId(), user);
-        assertThat(event).containsEntry("event_type", "DepositRequested")
-                .containsEntry("transaction_id", confirmed.getTransactionId().toString())
-                .containsEntry("user_id", user.toString())
-                .containsEntry("currency", "USD")
-                .containsEntry("amount", "100.00");
-        assertThat((String) event.get("traceparent")).matches("00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}");
+        assertThat(transaction).containsEntry("payment_method_id", CARD)
+                .containsEntry("payment_key", confirmed.getPaymentKey());
+        assertThat(confirmed.getAmount()).isEqualByComparingTo("100.00");
+        assertThat(confirmed.getCurrencyCode()).isEqualTo("USD");
 
         assertThat(rows(shard(SHARD_0), user) + rows(shard(SHARD_1), user)).isEqualTo(1);
     }
 
     @Test
     @DisplayName("given a confirmed deposit, when confirm repeats with the same offerToken, then 200 with the same"
-            + " transaction, nothing new")
+            + " transaction and payment key, nothing new")
     void repeatedConfirmReturnsSameTransaction() {
         // given
         UUID user = UUID.randomUUID();
@@ -140,7 +136,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         // then
         assertThat(second).isEqualTo(first);
         assertThat(transactions(user)).isEqualTo(1);
-        assertThat(events(user)).isEqualTo(1);
+        assertThat(second.getPaymentKey()).isEqualTo(first.getPaymentKey());
     }
 
     @Test
@@ -192,6 +188,92 @@ class TransactionRestControllerV1IT extends IntegrationTest {
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("OFFER_TOKEN_INVALID");
         assertThat(transactions(user)).isZero();
+    }
+
+    @Test
+    @DisplayName("given a PENDING deposit, when cancelled, then 200 FAILED, reason CANCELLED, the payment key kept")
+    void cancelsDeposit() {
+        // given
+        UUID user = UUID.randomUUID();
+        TransactionConfirmResponseDto confirmed = confirmed(user, createWallet(user), AMOUNT);
+
+        // when
+        TransactionConfirmResponseDto cancelled = ok(cancel(user, confirmed.getTransactionId()));
+
+        // then
+        assertThat(cancelled.getStatus()).isEqualTo(TransactionStatusDto.FAILED);
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, failure_reason, payment_key FROM transactions"
+                + " WHERE uid = ? AND user_uid = ?", confirmed.getTransactionId(), user);
+        assertThat(row).containsEntry("status", "FAILED").containsEntry("failure_reason", "CANCELLED")
+                .containsEntry("payment_key", confirmed.getPaymentKey());
+    }
+
+    @Test
+    @DisplayName("given a PENDING withdrawal of 100 with a 1.00 fee, when cancelled, then 200 FAILED and 101.00 back")
+    void cancelRefundsWithdrawal() {
+        // given
+        UUID user = UUID.randomUUID();
+        UUID wallet = createWallet(user);
+        fund(wallet, user, new BigDecimal("150.00"));
+        UUID transactionId = confirmedWithdrawal(user, wallet, AMOUNT).getTransactionId();
+
+        // when
+        cancel(user, transactionId).expectStatus().isOk();
+
+        // then
+        assertThat(balance(wallet, user)).isEqualByComparingTo("150.00");
+        assertThat(storedStatus(transactionId, user)).isEqualTo("FAILED");
+    }
+
+    @Test
+    @DisplayName("given a cancelled withdrawal, when cancelled again, then 409 TRANSACTION_NOT_CANCELLABLE and no second"
+            + " refund")
+    void secondCancelIsRefused() {
+        // given
+        UUID user = UUID.randomUUID();
+        UUID wallet = createWallet(user);
+        fund(wallet, user, new BigDecimal("150.00"));
+        UUID transactionId = confirmedWithdrawal(user, wallet, AMOUNT).getTransactionId();
+        cancel(user, transactionId).expectStatus().isOk();
+
+        // when / then
+        cancel(user, transactionId)
+                .expectStatus().isEqualTo(409)
+                .expectBody()
+                .jsonPath("$.error").isEqualTo("TRANSACTION_NOT_CANCELLABLE");
+        assertThat(balance(wallet, user)).isEqualByComparingTo("150.00");
+    }
+
+    @Test
+    @DisplayName("given a completed transfer, when cancelled, then 409 TRANSACTION_NOT_CANCELLABLE and the balances stay")
+    void transferIsNotCancellable() {
+        // given
+        UUID user = UUID.randomUUID();
+        UUID source = createWallet(user);
+        UUID target = createWallet(user);
+        fund(source, user, new BigDecimal("150.00"));
+        UUID transactionId = confirmedTransfer(user, source, target, AMOUNT).getTransactionId();
+        BigDecimal sourceAfter = balance(source, user);
+
+        // when / then
+        cancel(user, transactionId).expectStatus().isEqualTo(409);
+        assertThat(balance(source, user)).isEqualByComparingTo(sourceAfter);
+        assertThat(balance(target, user)).isEqualByComparingTo("100.00");
+    }
+
+    @Test
+    @DisplayName("given another user's PENDING deposit, when cancelled, then 404 TRANSACTION_NOT_FOUND and it stays PENDING")
+    void foreignCancelNotFound() {
+        // given
+        UUID owner = UUID.randomUUID();
+        UUID transactionId = confirmed(owner, createWallet(owner), AMOUNT).getTransactionId();
+
+        // when / then
+        cancel(UUID.randomUUID(), transactionId)
+                .expectStatus().isNotFound()
+                .expectBody()
+                .jsonPath("$.error").isEqualTo("TRANSACTION_NOT_FOUND");
+        assertThat(storedStatus(transactionId, owner)).isEqualTo("PENDING");
     }
 
     private static int rows(JdbcTemplate shard, UUID user) {

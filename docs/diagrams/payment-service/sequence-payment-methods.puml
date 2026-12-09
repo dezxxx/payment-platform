@@ -1,0 +1,42 @@
+@startuml sequence-payment-methods
+title Payment methods and payment lookup
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+participant "individuals-api" as IA
+box "payment-service" #F5F9FF
+    participant "SecurityConfig" as Sec
+    participant "PaymentRestControllerV1" as Ctrl
+    participant "PaymentService" as Svc
+    database "payment-postgres" as DB
+end box
+
+note over IA, Sec: every request: no token / invalid token → 401 (we do not know who you are) AUTHENTICATION_REQUIRED;\na user token → 403 (known, but not allowed) ACCESS_DENIED
+
+== Payment methods: read only ==
+IA -> Sec: GET /api/v1/payment-methods?currency=UAH&country=UKR
+Sec -> Ctrl: role SERVICE
+alt currency or country missing, not three capital letters
+    Ctrl --> IA: 400 (bad request) VALIDATION_ERROR
+end
+Ctrl -> Svc: find
+Svc -> DB: active methods with a rule for this currency\nand this country or an empty country
+Svc -> Svc: per method the rule with the country beats the rule without it;\neach method once, ordered by code
+alt the database is unavailable
+    Svc --> IA: 500 (error on our side)
+end
+Svc --> IA: 200 (success): uid, code, name, currencyCode, minAmount, maxAmount;\nno method fits - an empty list
+
+== Payment lookup: read only ==
+IA -> Sec: GET /api/v1/payments/{paymentKey}
+Sec -> Ctrl: role SERVICE
+alt paymentKey is not a UUID
+    Ctrl --> IA: 400 (bad request) VALIDATION_ERROR
+end
+Ctrl -> Svc: find
+Svc -> DB: SELECT payments WHERE payment_key = :paymentKey
+alt no payment
+    Svc --> IA: 404 (not found) PAYMENT_NOT_FOUND
+end
+Svc --> IA: 200 (success): the payment and its status
+@enduml

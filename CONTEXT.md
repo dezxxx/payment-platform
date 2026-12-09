@@ -46,10 +46,10 @@ The root is deliberately named after the platform, not after one service:
 ### The whole platform, for later modules
 
 The system the platform grows into. Built: Individuals API (individuals-api),
-Keycloak, Users Service (person-service), Wallets and Payments Service (both in
-transaction-service), Currency Service (currency-rate-service), Fake Payment
-Provider (fake-payment-provider), Webhook Service (webhook-service). Not built yet:
-Notification Service.
+Keycloak, Users Service (person-service), Wallets and Transactions (both in
+transaction-service), Payment Service (payment-service), Currency Service
+(currency-rate-service), Fake Payment Provider (fake-payment-provider), Webhook
+Service (webhook-service). Not built yet: Notification Service.
 
 | Service | Type | Owns | Talks to |
 |---|---|---|---|
@@ -57,11 +57,12 @@ Notification Service.
 | **Keycloak** | external IAM | credentials, roles, JWT issuing and validation | - |
 | **Users Service** | domain | the business profile: name, country, address | called only through Individuals API |
 | **Wallets Service** | domain | wallets and balances, internal transfers | Kafka consumer |
-| **Payments Service** | domain | deposit, transfer and withdrawal transactions | Kafka (the gateway only through Webhook Service); gets the rates from Individuals API |
+| **Transactions** (transaction-service) | domain | deposit, transfer and withdrawal transactions, the payment key | called only by Individuals API; reads the outcome from Kafka; gets the rates from Individuals API |
+| **Payment Service** | domain | payment methods and payments at the provider | called only by Individuals API; calls the provider over REST; reads the outcome from Kafka |
 | **Currency Service** | utility | exchange rates from an external provider | called only by Individuals API |
-| **Webhook Service** | integration | the integration with the payment gateway, both ways: a Kafka request → a REST call to the gateway, the gateway's signed webhook → a Kafka event | Kafka, Fake Payment Provider, its own PostgreSQL (a journal of every call and webhook); processes no money itself |
+| **Webhook Service** | integration | the provider's signed notification → the event `PaymentStatusUpdated` in Kafka | Kafka, its own PostgreSQL (a journal of every notification); calls nobody, processes no money |
 | **Notification Service** | infrastructure | user notifications, plus a REST API to read them | Kafka consumer |
-| **Fake Payment Provider** | external stub | imitates a real payment gateway: merchants, operations, outcome after a delay, signed webhooks; its own PostgreSQL | sends webhooks to the merchant's address (webhook-service) |
+| **Fake Payment Provider** | external stub | imitates a real payment gateway: merchants, operations, outcome after a delay, signed webhooks; its own PostgreSQL | called by Payment Service; sends webhooks to the merchant's address (webhook-service) |
 
 How money moves today (details: `transaction-service/CONTEXT.md`):
 
@@ -69,19 +70,25 @@ How money moves today (details: `transaction-service/CONTEXT.md`):
   `offerToken`; a transaction is persisted only in `/confirm`.
 - **Transfer** (one currency or two): `/confirm` debits the source and credits
   the target in one database transaction and answers `COMPLETED`. No Kafka.
-- **Deposit**: `/confirm` writes a `PENDING` transaction and a `DepositRequested`
-  event to the outbox; the balance grows only on the provider's
-  `DepositCompleted` from Kafka, `DepositFailed` leaves it unchanged.
+- **Deposit**: the user picks a payment method (payment-service, by currency and
+  country); `/confirm` writes a `PENDING` transaction with a new `paymentKey`;
+  individuals-api then creates the payment in payment-service with that key. The
+  balance grows only on `PaymentStatusUpdated SUCCESS` from Kafka; `FAILED` leaves
+  it unchanged.
 - **Withdrawal**: `/confirm` debits `amount + fee` as a reserve and writes a
-  `PENDING` transaction and `WithdrawalRequested` in one database transaction;
-  `WithdrawalCompleted` keeps the reserve, `WithdrawalFailed` returns it.
+  `PENDING` transaction with a `paymentKey` in one database transaction; then the
+  payout is created the same way. `SUCCESS` keeps the reserve, `FAILED` returns it.
+- **The payment not created** (a refused method, a provider refusal, no answer):
+  individuals-api cancels the transaction (`/cancel`: `FAILED`, reason
+  `CANCELLED`, the reserve returned) - the compensation of the saga. A failed
+  cancel answers `503 PAYMENT_NOT_COMPENSATED` and is counted and alerted.
 
-The provider's answers reach Kafka through webhook-service: it takes `DepositRequested` /
-`WithdrawalRequested`, calls the gateway over REST, and turns the gateway's signed webhook into
-`*Completed` / `*Failed`; a refusal of the gateway at once becomes `*Failed` too. Every call and
-every webhook is a row in its own database, and the decision after the retries is read from that
-row. How a gateway failure is told from an unknown outcome, and why an unknown one never ends as
-`FAILED`, is in `webhook-service/CONTEXT.md` §2.
+One link for the whole chain: `externalId = paymentKey`. payment-service sends the
+key to the provider as `externalId`; the provider's signed notification reaches
+webhook-service, which publishes `PaymentStatusUpdated` keyed by `paymentKey` to
+`payment.status.updated`; payment-service and transaction-service each read it in
+their own consumer group and finish their row only from a non-final status. Details:
+`payment-service/CONTEXT.md`, `webhook-service/CONTEXT.md`.
 
 Two integration styles coexist on purpose: synchronous REST where an answer is
 needed now, Kafka where the work can finish later. Compensation exists because
@@ -233,6 +240,59 @@ which module runs which Gradle, Boot or generator.
    money, and the open actuator. Still open: the ports themselves stay published,
    Postman and the checks use them.
 
+8. **Each service owns its data.** Every service keeps only its own data and
+   secrets, and services are linked only where a flow needs it. A breach of one
+   service exposes only that service's data:
+   - person-service - personal data (name, passport, address);
+   - transaction-service - wallets and balances;
+   - payment-service - the merchant key and the payment records.
+
+   Fewer links between services means less data and fewer secrets reachable
+   from one breach.
+
+   **The external provider boundary.** Only payment-service talks to the bank
+   (fake-payment-provider); inside it, only the adapter knows the bank's API and
+   its generated classes. transaction-service never calls the bank.
+
+   Why:
+   1. Data and secrets: a breach of transaction-service does not give the right
+      to create payments; a breach of payment-service does not give the balances.
+   2. Provider change: a new bank is a new adapter in payment-service; the
+      balance code is not changed or redeployed.
+   3. Foreign failures: a slow or unavailable bank holds only payment-service
+      resources; balance reads and own transfers keep working.
+
+   Price: one more network call and one more failure branch (payment-service
+   unavailable → the transaction is cancelled).
+
+   Rejected: the bank as a package inside transaction-service (a modular
+   monolith) - it keeps reasons 1 and 3 open.
+
+   **The payment key.** payment-service knows nothing about transactions: no
+   transaction id is stored or looked up there. A payment is found by
+   `paymentKey`, a random UUID that transaction-service creates at the deposit
+   or withdrawal confirm and stores in `transactions.payment_key`, in the same
+   DB transaction as the transaction itself. It leaves transaction-service only
+   as a field of the confirm answer; individuals-api maps it into the
+   payment-service request. The offerToken stays inside transaction-service: it
+   guards the expiry and the fee and carries nothing to other services.
+   - A repeated confirm finds the same row and returns the same `paymentKey`,
+     so a repeated `POST /api/v1/payments` finds the same payment
+     (`uk_payments_payment_key`): no second charge.
+   - The provider gets `paymentKey` as `externalId`; the outcome event
+     `payment.status.updated` carries it and is keyed by it. payment-service and
+     transaction-service, each with its own consumer group, find their row by it.
+   - The key is committed before payment-service is called, so the event always
+     finds the transaction and no "attach the payment id" call exists.
+   - `paymentId` (column `payments.payment_id`) is the payment's own id, created by
+     payment-service and returned in its answer; nobody looks a payment up by it.
+
+   Rejected: the transaction id as the key (payment-service would know the
+   transactions); the payment id created by payment-service plus a later attach
+   call (a repeat creates a second charge, a crash before the attach leaves the
+   event without its transaction); the key inside the offerToken (the token
+   would carry data to other services).
+
 ### Observability
 
 **Metrics.** Actuator plus Prometheus. Only `health` is exposed over HTTP by
@@ -352,17 +412,21 @@ payment-platform/              a Git root, NOT a Gradle project
 ├── .env                       image tags, ports, credentials (not in git)
 ├── infra/                     prometheus, tempo, loki, alloy, grafana provisioning
 ├── postman/                   one collection per service: every endpoint and its failures
-├── individuals-api/           the orchestrator; its C4 diagrams in diagrams-c4/
+├── docs/
+│   ├── diagrams/              C4 diagrams: one folder per service (container, component, its sequences);
+│   │                          sequences that cross several services lie in diagrams/ itself
+│   ├── ai/usage.md            how the AI assistant was used
+│   └── quests/30-problems-map.ru.md   the problems map for the reviewer (the one Russian file)
+├── individuals-api/           the orchestrator
 ├── person-service/            the individual aggregate; also publishes person-service-client -> Nexus
-│                              its C4 diagrams in diagrams-c4/
-├── transaction-service/       wallets and transactions (module 3); also publishes transaction-service-client
-│                              and transaction-service-events -> Nexus; its C4 diagrams in diagrams-c4/
-├── currency-rate-service/     exchange rates (module 4); also publishes currency-rate-service-client -> Nexus;
-│                              its C4 diagrams in diagrams-c4/
+├── transaction-service/       wallets and transactions (module 3); also publishes transaction-service-client -> Nexus
+├── currency-rate-service/     exchange rates (module 4); also publishes currency-rate-service-client -> Nexus
 ├── fake-payment-provider/     the payment gateway imitation (module 5), its own PostgreSQL; also publishes
-│                              fake-payment-provider-client -> Nexus; its C4 diagrams in diagrams-c4/
-└── webhook-service/           the integration with the gateway (module 5): Kafka ⇄ REST and webhooks, its own PostgreSQL journal;
-                               its C4 diagrams in diagrams-c4/
+│                              fake-payment-provider-client -> Nexus
+├── payment-service/           payment methods and payments at the gateway (module 6), its own PostgreSQL; also publishes
+│                              payment-service-client -> Nexus
+├── event-contracts/           the shared Avro events (PaymentStatusUpdated) -> Nexus
+└── webhook-service/           the gateway's webhooks -> Kafka events (module 6), its own PostgreSQL journal
 ```
 
 Each module is an independent Gradle build: its own `settings.gradle.kts`,
@@ -465,8 +529,10 @@ run in the image - `make test` and `make it` do that.
 
 ## 8. Configuration map
 
-Each service keeps its C4 diagrams in its own `diagrams-c4/`: container, component
-and sequence, PlantUML only, in English; no rendered pictures are kept. The
+The C4 diagrams live in `docs/diagrams/`: one folder per service named like the
+service (container, component and its own sequences), and the sequences that cross
+several services in `docs/diagrams/` itself. PlantUML only, in English; no rendered
+pictures are kept. The
 Mermaid below is the copy that renders on GitHub without a plugin.
 
 The files here work at two different times and mostly do not know about each
@@ -608,7 +674,7 @@ error anywhere.
 | currency-rate-service scrape | `prometheus.yml` target `currency-rate-service:8088` | compose service name plus `server.port` | name and port |
 | Kafka inside compose | compose `KAFKA_BOOTSTRAP_SERVERS: kafka:19092` of transaction-service and webhook-service | `KAFKA_ADVERTISED_LISTENERS` `PLAINTEXT://kafka:19092` | host and port |
 | Schema Registry | compose `SCHEMA_REGISTRY_URL: http://schema-registry:8081` of transaction-service and webhook-service | `SCHEMA_REGISTRY_LISTENERS` | the port |
-| gateway merchant | `.env` `PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET` (webhook-service) | the row in `merchants` of `provider-postgres`, issued by `POST /api/v1/merchants` | all three; after `make provider-reset-db` register again |
+| gateway merchant | `.env` `PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET` (webhook-service) | the row in `merchants` of `provider-postgres`, issued by `POST /api/v1/merchants` | all three; after a wipe of the gateway database register again, unless the stand keeps the local seed `db/seed-local` of fake-payment-provider |
 | gateway scrape | `prometheus.yml` targets `fake-payment-provider:8086`, `webhook-service:8089` | compose service names plus `server.port` | name and port |
 
 How this bites: change `server.port` to 8080 and forget `prometheus.yml`. The

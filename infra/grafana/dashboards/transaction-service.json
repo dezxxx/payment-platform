@@ -1,7 +1,7 @@
 {
   "uid": "transaction-service",
   "title": "transaction-service",
-  "description": "Wallets and transactions: HTTP traffic, service operations, the outbox_events backlog, PENDING transactions, Kafka lag and dead letters, the provider's answers and the logs.",
+  "description": "Wallets and transactions: HTTP traffic, service operations, PENDING transactions, the payment outcomes from Kafka with their lag, dead letters and contradictions, the provider's operations and the logs.",
   "tags": [
     "payment-platform"
   ],
@@ -152,70 +152,6 @@
       ]
     },
     {
-      "id": 5,
-      "type": "timeseries",
-      "title": "Events waiting in outbox_events",
-      "description": "Rows Kafka has not acknowledged yet, both shards together. TransactionKafkaProducer sends every second, so it stays near 0 while Kafka is up.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 16
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "fillOpacity": 10
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "outbox_events_unsent{job=\"transaction-service\"}",
-          "legendFormat": "unsent"
-        }
-      ]
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Oldest unsent event, age",
-      "description": "How long the oldest unsent event has been waiting. Alert OutboxEventsNotSent above 60 s for a minute.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 16
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "fillOpacity": 10
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "outbox_events_unsent_oldest_seconds{job=\"transaction-service\"}",
-          "legendFormat": "oldest unsent"
-        }
-      ]
-    },
-    {
       "id": 7,
       "type": "timeseries",
       "title": "PENDING transactions",
@@ -228,7 +164,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 24
+        "y": 16
       },
       "fieldConfig": {
         "defaults": {
@@ -260,7 +196,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 24
+        "y": 16
       },
       "fieldConfig": {
         "defaults": {
@@ -282,8 +218,8 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Consumer lag, by service",
-      "description": "Messages a consumer has not read yet, the worst partition: transaction-service reads the answers, the provider reads the requests.",
+      "title": "Consumer lag on payment.status.updated",
+      "description": "Outcome events not yet read by transaction-service.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -292,7 +228,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 32
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
@@ -306,16 +242,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (job) (kafka_consumer_fetch_manager_records_lag_max{job=~\"transaction-service|fake-payment-provider\"})",
-          "legendFormat": "{{job}}"
+          "expr": "max by (topic) (kafka_consumer_fetch_manager_records_lag_max{job=\"transaction-service\"})",
+          "legendFormat": "{{topic}}"
         }
       ]
     },
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Dead letters and failed sends, per 5 minutes",
-      "description": "A dead letter is an answer the consumer gave up on after the retries, it is in <topic>-dlt. A failed send is one Kafka did not acknowledge, the event is sent again.",
+      "title": "Dead letters per 5 minutes",
+      "description": "A dead letter is an outcome event the consumer gave up on after the retries; it is in payment.status.updated.transaction-service.dlt.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -324,7 +260,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 32
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
@@ -340,19 +276,14 @@
           "refId": "A",
           "expr": "sum by (topic) (increase(transaction_events_dead_letter_total{job=\"transaction-service\"}[5m]))",
           "legendFormat": "DLT {{topic}}"
-        },
-        {
-          "refId": "B",
-          "expr": "sum(increase(outbox_events_send_failures_total{job=\"transaction-service\"}[5m]))",
-          "legendFormat": "failed sends"
         }
       ]
     },
     {
       "id": 11,
       "type": "timeseries",
-      "title": "Provider answers per minute",
-      "description": "What Fake Payment Provider answered: completed is approved by the bank, failed is declined.",
+      "title": "Provider operations finished per minute, by type and status",
+      "description": "What the provider decided; each one comes back to transaction-service as payment.status.updated.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -361,7 +292,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -375,8 +306,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (operation, outcome) (increase(provider_payments_total{job=\"fake-payment-provider\"}[1m]))",
-          "legendFormat": "{{operation}} {{outcome}}"
+          "expr": "sum by (type, status) (increase(provider_operations_finished_total{job=\"fake-payment-provider\"}[1m]))",
+          "legendFormat": "{{type}} {{status}}"
         }
       ]
     },
@@ -393,7 +324,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 40
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -433,9 +364,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 48
+        "y": 40
       },
       "fieldConfig": {
         "defaults": {
@@ -455,6 +386,38 @@
       ]
     },
     {
+      "id": 29,
+      "type": "timeseries",
+      "title": "Contradictions per 5 minutes, by type",
+      "description": "A payment ended opposite to its finished transaction: a WITHDRAWAL paid out after its cancel, a DEPOSIT charged after its cancel. Support settles each.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (type) (increase(transaction_inconsistent_total{job=\"transaction-service\"}[5m]))",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
       "id": 13,
       "type": "stat",
       "title": "Deposits confirmed",
@@ -467,7 +430,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 56
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -524,7 +487,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 56
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -581,7 +544,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 56
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -638,7 +601,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 56
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -691,7 +654,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 52
       },
       "panels": []
     },
@@ -708,7 +671,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 53
       },
       "fieldConfig": {
         "defaults": {
@@ -745,7 +708,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 61
+        "y": 53
       },
       "fieldConfig": {
         "defaults": {
@@ -773,7 +736,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Rows per table, by shard",
-      "description": "Live rows of wallets, transactions and outbox_events in each shard: how evenly the users are split.",
+      "description": "Live rows of wallets and transactions in each shard: how evenly the users are split.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -782,7 +745,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -796,7 +759,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (shard, relname) (pg_stat_user_tables_n_live_tup{job=\"transaction-shards\", relname=~\"wallets|transactions|outbox_events\"})",
+          "expr": "sum by (shard, relname) (pg_stat_user_tables_n_live_tup{job=\"transaction-shards\", relname=~\"wallets|transactions\"})",
           "legendFormat": "{{shard}} {{relname}}"
         }
       ]
@@ -814,7 +777,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -846,7 +809,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 77
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -878,7 +841,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 77
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -915,7 +878,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 85
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -947,7 +910,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 85
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -979,7 +942,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 93
+        "y": 85
       },
       "options": {
         "showTime": true,
@@ -1006,7 +969,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 102
+        "y": 94
       },
       "options": {
         "showTime": true,

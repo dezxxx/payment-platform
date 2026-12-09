@@ -20,7 +20,6 @@ tasks.withType<JavaCompile>().configureEach {
 
 // the serializer and Schema Registry come from one Confluent release
 val confluentVersion = "8.3.2"
-val resilience4jVersion = "2.4.0"
 
 fun artifact(prefix: String) = providers.gradleProperty("${prefix}Group").get() + ":" +
         providers.gradleProperty("${prefix}Artifact").get() + ":" +
@@ -33,31 +32,26 @@ dependencies {
     testCompileOnly("org.projectlombok:lombok")
     testAnnotationProcessor("org.projectlombok:lombok")
 
-    // web: the webhook receiver and the bank client
+    // web: the webhook receiver
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-validation")
-    implementation("org.springframework.boot:spring-boot-starter-restclient")
 
     // security: the webhook signature is checked in a filter, before the controller
     implementation("org.springframework.boot:spring-boot-starter-security")
 
-    // kafka: the events of transaction-service
+    // kafka: PaymentStatusUpdated, the platform's outcome event
     implementation("org.springframework.boot:spring-boot-starter-kafka")
     implementation("io.confluent:kafka-avro-serializer:$confluentVersion")
-    implementation(artifact("transactionEvents"))
+    implementation(artifact("eventContracts"))
 
-    // the bank: generated client and DTOs from its contract
+    // the provider: the DTO of its notification, from its contract
     implementation(artifact("providerClient"))
 
-    // database: the journal of provider calls and incoming webhooks
+    // database: the journal of incoming webhooks
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
-
-    // resilience: the breaker and the retries towards the bank
-    implementation("io.github.resilience4j:resilience4j-spring-boot4:$resilience4jVersion")
-    implementation("io.github.resilience4j:resilience4j-retry:$resilience4jVersion")
 
     // observability
     implementation("org.springframework.boot:spring-boot-starter-actuator")
@@ -70,6 +64,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-starter-security-test")
     testImplementation("org.springframework.boot:spring-boot-micrometer-tracing-test")
     testImplementation("org.springframework.boot:spring-boot-resttestclient")
+    testImplementation("org.springframework.boot:spring-boot-starter-restclient")
     testImplementation("org.testcontainers:testcontainers-junit-jupiter")
     testImplementation("org.testcontainers:testcontainers-kafka")
     testImplementation("org.testcontainers:testcontainers-postgresql")

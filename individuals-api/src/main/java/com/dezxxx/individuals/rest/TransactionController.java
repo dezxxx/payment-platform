@@ -1,14 +1,14 @@
 package com.dezxxx.individuals.rest;
 
 import com.dezxxx.individuals.api.TransactionsApi;
+import com.dezxxx.individuals.api.model.DepositInitRequestDto;
+import com.dezxxx.individuals.api.model.TransactionConfirmResponseDto;
+import com.dezxxx.individuals.api.model.TransactionInitResponseDto;
 import com.dezxxx.individuals.api.model.TransferInitUserRequestDto;
 import com.dezxxx.individuals.gateway.transaction.TransactionSearch;
 import com.dezxxx.individuals.service.TransactionService;
 import com.dezxxx.individuals.util.CurrentUser;
 import com.dezxxx.transaction.client.model.DepositConfirmRequestDto;
-import com.dezxxx.transaction.client.model.DepositInitRequestDto;
-import com.dezxxx.transaction.client.model.TransactionConfirmResponseDto;
-import com.dezxxx.transaction.client.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.client.model.TransactionStatusDto;
 import com.dezxxx.transaction.client.model.TransactionStatusResponseDto;
 import com.dezxxx.transaction.client.model.TransactionTypeDto;

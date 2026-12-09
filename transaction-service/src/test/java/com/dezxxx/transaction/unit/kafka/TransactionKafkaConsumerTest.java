@@ -2,14 +2,12 @@ package com.dezxxx.transaction.unit.kafka;
 
 import static org.mockito.Mockito.verify;
 
-import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
+import com.dezxxx.event.PaymentOutcome;
+import com.dezxxx.event.PaymentStatusUpdated;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
-import com.dezxxx.transaction.event.DepositCompleted;
-import com.dezxxx.transaction.event.DepositFailed;
-import com.dezxxx.transaction.event.WithdrawalCompleted;
-import com.dezxxx.transaction.event.WithdrawalFailed;
 import com.dezxxx.transaction.kafka.TransactionKafkaConsumer;
 import com.dezxxx.transaction.service.TransactionService;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,9 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @DisplayName("TransactionKafkaConsumer")
 class TransactionKafkaConsumerTest {
 
-    private static final UUID USER_UID = UUID.fromString("6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33");
-
-    private static final UUID TRANSACTION_UID = UUID.fromString("9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d");
+    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
     @Mock
     private TransactionService transactionService;
@@ -33,46 +29,33 @@ class TransactionKafkaConsumerTest {
     private TransactionKafkaConsumer consumer;
 
     @Test
-    @DisplayName("given DepositCompleted, when it arrives, then the transaction is finalized as COMPLETED in the user's shard")
-    void completesDeposit() {
+    @DisplayName("given a SUCCESS outcome, when it arrives, then the transaction of the payment key is finished COMPLETED")
+    void successCompletes() {
         // when
-        consumer.onDepositCompleted(new DepositCompleted(TRANSACTION_UID, USER_UID));
+        consumer.onPaymentStatusUpdated(event(PaymentOutcome.SUCCESS, null));
 
         // then
-        verify(transactionService).finalizeTransaction(TRANSACTION_UID, USER_UID,
-                TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null);
+        verify(transactionService).finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null);
     }
 
     @Test
-    @DisplayName("given DepositFailed, when it arrives, then FAILED with the provider's reason")
-    void failsDeposit() {
+    @DisplayName("given a FAILED outcome, when it arrives, then FAILED with the provider's reason")
+    void failedFails() {
         // when
-        consumer.onDepositFailed(new DepositFailed(TRANSACTION_UID, USER_UID, "Bank refused"));
+        consumer.onPaymentStatusUpdated(event(PaymentOutcome.FAILED, "Bank refused"));
 
         // then
-        verify(transactionService).finalizeTransaction(TRANSACTION_UID, USER_UID,
-                TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "Bank refused");
+        verify(transactionService).finishPayment(PAYMENT_KEY, TransactionStatus.FAILED, "Bank refused");
     }
 
-    @Test
-    @DisplayName("given WithdrawalCompleted, when it arrives, then COMPLETED without a reason")
-    void completesWithdrawal() {
-        // when
-        consumer.onWithdrawalCompleted(new WithdrawalCompleted(TRANSACTION_UID, USER_UID));
-
-        // then
-        verify(transactionService).finalizeTransaction(TRANSACTION_UID, USER_UID,
-                TransactionPaymentType.WITHDRAWAL, TransactionStatus.COMPLETED, null);
-    }
-
-    @Test
-    @DisplayName("given WithdrawalFailed, when it arrives, then FAILED with the provider's reason")
-    void failsWithdrawal() {
-        // when
-        consumer.onWithdrawalFailed(new WithdrawalFailed(TRANSACTION_UID, USER_UID, "Bank refused"));
-
-        // then
-        verify(transactionService).finalizeTransaction(TRANSACTION_UID, USER_UID,
-                TransactionPaymentType.WITHDRAWAL, TransactionStatus.FAILED, "Bank refused");
+    private static PaymentStatusUpdated event(PaymentOutcome status, String reason) {
+        return PaymentStatusUpdated.newBuilder()
+                .setEventId(UUID.randomUUID())
+                .setPaymentKey(PAYMENT_KEY)
+                .setProviderPaymentId(null)
+                .setStatus(status)
+                .setReason(reason)
+                .setOccurredAt(Instant.parse("2026-12-08T10:00:00Z"))
+                .build();
     }
 }

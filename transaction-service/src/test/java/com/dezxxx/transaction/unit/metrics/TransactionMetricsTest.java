@@ -6,7 +6,6 @@ import static org.mockito.Mockito.when;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
-import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -26,9 +25,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 class TransactionMetricsTest {
 
     @Mock
-    private OutboxEventRepository outboxEventRepository;
-
-    @Mock
     private TransactionRepository transactionRepository;
 
     private MeterRegistry registry;
@@ -38,15 +34,13 @@ class TransactionMetricsTest {
     @BeforeEach
     void setUp() {
         registry = new SimpleMeterRegistry();
-        metrics = new TransactionMetrics(registry, outboxEventRepository, transactionRepository);
+        metrics = new TransactionMetrics(registry, transactionRepository);
     }
 
     @Test
-    @DisplayName("given unsent events and PENDING transactions, when refreshed, then the gauges show counts and ages in whole seconds")
+    @DisplayName("given PENDING transactions, when refreshed, then the gauges show counts and ages in whole seconds")
     void refreshesGauges() {
         // given
-        when(outboxEventRepository.countUnsent()).thenReturn(3L);
-        when(outboxEventRepository.findOldestUnsentAgeSeconds()).thenReturn(Optional.of(120.4));
         when(transactionRepository.countPending()).thenReturn(5L);
         when(transactionRepository.findOldestPendingAgeSeconds()).thenReturn(Optional.of(600.6));
 
@@ -54,8 +48,6 @@ class TransactionMetricsTest {
         metrics.refresh();
 
         // then
-        assertThat(gauge("outbox.events.unsent")).isEqualTo(3);
-        assertThat(gauge("outbox.events.unsent.oldest")).isEqualTo(120);
         assertThat(gauge("transaction.pending")).isEqualTo(5);
         assertThat(gauge("transaction.pending.oldest")).isEqualTo(601);
     }
@@ -64,28 +56,14 @@ class TransactionMetricsTest {
     @DisplayName("given nothing waits, when refreshed, then every gauge is 0")
     void zeroWhenNothingWaits() {
         // given
-        when(outboxEventRepository.findOldestUnsentAgeSeconds()).thenReturn(Optional.empty());
         when(transactionRepository.findOldestPendingAgeSeconds()).thenReturn(Optional.empty());
 
         // when
         metrics.refresh();
 
         // then
-        assertThat(gauge("outbox.events.unsent")).isZero();
-        assertThat(gauge("outbox.events.unsent.oldest")).isZero();
         assertThat(gauge("transaction.pending")).isZero();
         assertThat(gauge("transaction.pending.oldest")).isZero();
-    }
-
-    @Test
-    @DisplayName("given two failed sends, when counted, then the counter is 2")
-    void countsSendFailures() {
-        // when
-        metrics.sendFailed();
-        metrics.sendFailed();
-
-        // then
-        assertThat(registry.get("outbox.events.send.failures").counter().count()).isEqualTo(2);
     }
 
     @Test
@@ -99,6 +77,18 @@ class TransactionMetricsTest {
         // then
         assertThat(deadLetters("deposit-completed")).isEqualTo(2);
         assertThat(deadLetters("withdrawal-failed")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("given two withdrawals paid out after their cancel, when counted, then 2 in the WITHDRAWAL series")
+    void countsInconsistentPerType() {
+        // when
+        metrics.inconsistent(TransactionPaymentType.WITHDRAWAL);
+        metrics.inconsistent(TransactionPaymentType.WITHDRAWAL);
+
+        // then
+        assertThat(registry.get("transaction.inconsistent").tag("type", "WITHDRAWAL").counter().count())
+                .isEqualTo(2);
     }
 
     @Test

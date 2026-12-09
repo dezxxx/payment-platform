@@ -1,16 +1,16 @@
 package com.dezxxx.transaction.config;
 
-import com.dezxxx.transaction.event.EventTopics;
-import com.dezxxx.transaction.event.TrustedEvents;
+import com.dezxxx.event.EventTopics;
+import com.dezxxx.event.PaymentStatusUpdated;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
+import org.apache.avro.util.ClassSecurityValidator;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
-import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -22,37 +22,32 @@ import org.springframework.util.backoff.FixedBackOff;
 @EnableConfigurationProperties(KafkaEventProperties.class)
 public class KafkaConfig {
 
-    public static final String DLT_SUFFIX = "-dlt";
+    // the dead letters of this consumer group; payment-service reads the same topic and keeps its own
+    public static final String PAYMENT_STATUS_UPDATED_DLT =
+            EventTopics.PAYMENT_STATUS_UPDATED + ".transaction-service.dlt";
 
+    // Avro 1.12 builds from a schema only the classes it trusts; the event package joins its defaults
     static {
-        TrustedEvents.trust();
+        String outcomePackage = PaymentStatusUpdated.class.getPackageName();
+        ClassSecurityValidator.setGlobal(ClassSecurityValidator.composite(ClassSecurityValidator.getGlobal(),
+                type -> type.getPackageName().equals(outcomePackage)));
     }
 
-    // transaction-service owns the contract, so it creates every topic, the provider's too
+    // the outcome topic itself belongs to its publisher
     @Bean
-    public KafkaAdmin.NewTopics eventTopics(KafkaEventProperties properties) {
-        return new KafkaAdmin.NewTopics(
-                topic(EventTopics.DEPOSIT_REQUESTED, properties),
-                topic(EventTopics.DEPOSIT_COMPLETED, properties),
-                topic(EventTopics.DEPOSIT_FAILED, properties),
-                topic(EventTopics.WITHDRAWAL_REQUESTED, properties),
-                topic(EventTopics.WITHDRAWAL_COMPLETED, properties),
-                topic(EventTopics.WITHDRAWAL_FAILED, properties),
-                topic(EventTopics.DEPOSIT_COMPLETED + DLT_SUFFIX, properties),
-                topic(EventTopics.DEPOSIT_FAILED + DLT_SUFFIX, properties),
-                topic(EventTopics.WITHDRAWAL_COMPLETED + DLT_SUFFIX, properties),
-                topic(EventTopics.WITHDRAWAL_FAILED + DLT_SUFFIX, properties));
+    public NewTopic paymentStatusUpdatedDeadLetters(KafkaEventProperties properties) {
+        return TopicBuilder.name(PAYMENT_STATUS_UPDATED_DLT).partitions(properties.partitions()).replicas(1).build();
     }
 
     // a failure (a shard that is down) is retried with a pause; when the retries run out the message goes
-    // to <topic>-dlt. A TransactionServiceException (an unknown transaction) and a message that cannot be
+    // to the DLT. A TransactionServiceException (an unknown paymentKey) and a message that cannot be
     // deserialized go there at once: retrying would not help and would hold the partition
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(KafkaOperations<Object, Object> kafkaTemplate,
                                                  KafkaEventProperties properties,
                                                  TransactionMetrics transactionMetrics) {
         DeadLetterPublishingRecoverer deadLetters = new DeadLetterPublishingRecoverer(kafkaTemplate,
-                (consumerRecord, exception) -> new TopicPartition(consumerRecord.topic() + DLT_SUFFIX, -1));
+                (consumerRecord, exception) -> new TopicPartition(PAYMENT_STATUS_UPDATED_DLT, -1));
         FixedBackOff backOff = new FixedBackOff(properties.retryInterval().toMillis(), properties.retryAttempts());
         // counted after the publish: a failed publish throws, the message is retried and not counted twice
         DefaultErrorHandler errorHandler = new DefaultErrorHandler((consumerRecord, exception) -> {
@@ -61,9 +56,5 @@ public class KafkaConfig {
         }, backOff);
         errorHandler.addNotRetryableExceptions(TransactionServiceException.class);
         return errorHandler;
-    }
-
-    private NewTopic topic(String name, KafkaEventProperties properties) {
-        return TopicBuilder.name(name).partitions(properties.partitions()).replicas(1).build();
     }
 }

@@ -10,8 +10,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.dezxxx.provider.client.model.TransactionRequestDto;
-import com.dezxxx.webhook.config.BankProperties;
 import com.dezxxx.webhook.config.WebhookReceiverProperties;
 import com.dezxxx.webhook.entity.ProviderWebhook;
 import com.dezxxx.webhook.metrics.WebhookMetrics;
@@ -19,7 +17,6 @@ import com.dezxxx.webhook.repository.ProviderWebhookRepository;
 import com.dezxxx.webhook.security.SecurityErrorWriter;
 import com.dezxxx.webhook.security.SignatureVerifier;
 import com.dezxxx.webhook.security.WebhookSignatureFilter;
-import java.time.Duration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -54,11 +51,10 @@ class WebhookSignatureFilterTest {
 
     @BeforeEach
     void setUp() {
-        SignatureVerifier verifier = new SignatureVerifier(new BankProperties("http://bank", "m_shop", "sk",
-                SignatureVerifierTest.SECRET, Duration.ofSeconds(2), Duration.ofSeconds(10),
-                TransactionRequestDto.MethodEnum.CARD));
-        filter = new WebhookSignatureFilter(verifier, new SecurityErrorWriter(JsonMapper.builder().build()),
-                new WebhookReceiverProperties(DataSize.ofBytes(64)), metrics, providerWebhookRepository);
+        WebhookReceiverProperties receiverProperties =
+                new WebhookReceiverProperties(DataSize.ofBytes(64), SignatureVerifierTest.SECRET);
+        filter = new WebhookSignatureFilter(new SignatureVerifier(receiverProperties),
+                new SecurityErrorWriter(JsonMapper.builder().build()), receiverProperties, metrics, providerWebhookRepository);
     }
 
     @Test

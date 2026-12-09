@@ -11,6 +11,16 @@ groups:
           summary: "individuals-api cut off {{ $labels.name }}"
           description: "The circuit breaker to {{ $labels.name }} has been open for a minute: its calls are refused with 503 DEPENDENCY_UNAVAILABLE."
 
+      # the payment was not created and its transaction could not be cancelled: it stays PENDING,
+      # a withdrawal keeps the money reserved; support cancels it again
+      - alert: PaymentCompensationFailed
+        expr: sum(increase(individuals_payment_compensation_total{job="individuals-api", result="failed"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A transaction without a payment was not cancelled"
+          description: "{{ $value | humanize }} cancels failed in the last 5 minutes (PAYMENT_NOT_COMPENSATED): find the transactionId in the ERROR log and cancel it again."
+
   - name: transaction-service
     rules:
       # the provider never answered: the money is neither credited nor returned
@@ -23,16 +33,6 @@ groups:
           summary: "A transaction has been PENDING for more than 5 minutes"
           description: "The oldest PENDING transaction is {{ $value | humanizeDuration }} old: the provider did not answer."
 
-      # Kafka does not acknowledge: events pile up in outbox_events
-      - alert: OutboxEventsNotSent
-        expr: outbox_events_unsent_oldest_seconds{job="transaction-service"} > 60
-        for: 1m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Events have been waiting in outbox_events for more than a minute"
-          description: "The oldest unsent event is {{ $value | humanizeDuration }} old: Kafka does not acknowledge."
-
       # every message in a DLT is an answer nobody applied: it needs a person
       - alert: TransactionDeadLetters
         expr: sum by (topic) (increase(transaction_events_dead_letter_total{job="transaction-service"}[5m])) > 0
@@ -41,6 +41,16 @@ groups:
         annotations:
           summary: "Messages from {{ $labels.topic }} went to {{ $labels.topic }}-dlt"
           description: "{{ $value | humanize }} messages in the last 5 minutes: the consumer gave up on them after the retries, or at once for an unknown transaction."
+
+      # the payment ended opposite to the transaction: a WITHDRAWAL paid out after its cancel is money the
+      # platform lost; a DEPOSIT charged after its cancel is money the user is owed
+      - alert: TransactionInconsistent
+        expr: sum by (type) (increase(transaction_inconsistent_total{job="transaction-service"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A {{ $labels.type }} ended opposite to its payment"
+          description: "{{ $value | humanize }} in the last 5 minutes (TRANSACTION_INCONSISTENT): find the paymentKey in the ERROR log and settle it with the provider."
 
       # the consumer falls behind the provider's answers
       - alert: TransactionConsumerLag
@@ -96,33 +106,14 @@ groups:
 
   - name: webhook-service
     rules:
-      # the bank stayed unavailable after the retries: the operation is FAILED, the user sees it
-      - alert: BankUnavailableFailures
-        expr: sum(increase(webhook_bank_unavailable_failures_total{job="webhook-service"}[5m])) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "Operations failed with PROVIDER_UNAVAILABLE"
-          description: "{{ $value | humanize }} operations in the last 5 minutes ended because the bank did not accept them."
-
-      # no call goes to the bank: every request waits for the retries or fails
-      - alert: BankCircuitBreakerOpen
-        expr: max(resilience4j_circuitbreaker_state{job="webhook-service", name="bank", state="open"}) == 1
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "webhook-service cut off the bank"
-          description: "The circuit breaker to the bank has been open for a minute."
-
-      # the bank's outcome is unknown: a person checks the operation in the bank
-      - alert: BankRequestDeadLetters
-        expr: sum by (topic) (increase(webhook_events_dead_letter_total{job="webhook-service"}[5m])) > 0
+      # Kafka did not take the outcome: the provider got 503 and repeats the notification
+      - alert: OutcomeNotPublished
+        expr: sum by (operation) (increase(webhook_outcomes_not_published_total{job="webhook-service"}[5m])) > 0
         labels:
           severity: warning
         annotations:
-          summary: "Requests from {{ $labels.topic }} went to {{ $labels.topic }}-dlt"
-          description: "{{ $value | humanize }} requests in the last 5 minutes: the bank never answered clearly, the operation stays PENDING."
+          summary: "{{ $labels.operation }} outcomes were not published to Kafka"
+          description: "{{ $value | humanize }} notifications in the last 5 minutes were answered 503: the provider repeats them, the payment stays PENDING until Kafka takes one."
 
       # someone without the bank's secret calls /webhook/*, or the secrets differ
       - alert: WebhookSignatureRejected
@@ -132,3 +123,44 @@ groups:
         annotations:
           summary: "Webhooks with a wrong signature"
           description: "{{ $value | humanize }} webhooks in the last 5 minutes were refused with 401."
+
+  - name: payment-service
+    rules:
+      # an outcome opposite to the payment's final status: the provider took or paid money the platform
+      # considers failed; support settles it with the provider
+      - alert: PaymentInconsistent
+        expr: sum(increase(payment_inconsistent_total{job="payment-service"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A payment outcome contradicts its final status"
+          description: "{{ $value | humanize }} contradictions in the last 5 minutes (PAYMENT_INCONSISTENT): find the paymentKey in the ERROR log."
+
+      # the service died between writing NEW and the provider's answer
+      - alert: PaymentStuckNew
+        expr: max(payment_new_stale{job="payment-service"}) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Payments are stuck in NEW"
+          description: "{{ $value | humanize }} payments are still NEW: the provider may hold them; the outcome event or a repeat with the same paymentKey moves them on."
+
+      # no call goes to the provider: every new payment is refused at once
+      - alert: ProviderCircuitBreakerOpen
+        expr: max(resilience4j_circuitbreaker_state{job="payment-service", name="provider", state="open"}) == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "payment-service cut off the provider"
+          description: "The circuit breaker to the provider has been open for a minute: deposits and withdrawals are cancelled."
+
+      # an outcome event payment-service could not apply: the payment keeps its status until support acts
+      - alert: PaymentDeadLetters
+        expr: sum by (topic) (increase(payment_events_dead_letter_total{job="payment-service"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outcome events from {{ $labels.topic }} went to payment-service's dead letters"
+          description: "{{ $value | humanize }} events in the last 5 minutes: an unknown paymentKey, or the database failed on every retry."

@@ -1,0 +1,1247 @@
+{
+  "info": {
+    "name": "payment-service",
+    "description": "payment-service step by step, as individuals-api drives it: the payment methods, then a payment for a real transaction of transaction-service, the outcome coming back through the provider and webhook-service, and every refusal.\n\nOne link for the whole chain: externalId = paymentKey. transaction-service creates paymentKey at the confirm; this collection sends it to payment-service, payment-service sends it to the provider as externalId, the provider notifies webhook-service, and the event payment.status.updated carries it back to payment-service and transaction-service.\n\nThe collection plays individuals-api: it takes the service token of individuals-api, creates the transaction in transaction-service first and cancels it there when its payment is refused, so no payment is left without its transaction. Every run makes a fresh user and fresh keys, so it can be run again on the same databases.\n\nbaseUrl is http://localhost:8090 - payment-service in docker compose (make up); transactionServiceUrl is transaction-service, http://localhost:8084.\nclientSecret is KEYCLOAK_CLIENT_SECRET from .env - pass it with the local environment file or --env-var clientSecret=...; it is never stored in the collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{serviceToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "0. Infrastructure",
+      "item": [
+        {
+          "name": "Service token - client_credentials of individuals-api, realm role SERVICE",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.variables.get('clientSecret')) {",
+                  "    throw new Error('clientSecret is empty: set KEYCLOAK_CLIENT_SECRET from .env');",
+                  "}",
+                  "// a fresh user per run: the collection can be run again on the same databases",
+                  "pm.collectionVariables.set('ivanUserUid', pm.variables.replaceIn('{{$guid}}'));",
+                  "pm.collectionVariables.set('tries', 0);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const token = pm.response.json().access_token;",
+                  "const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));",
+                  "pm.test('the realm role SERVICE', () => pm.expect(claims.realm_access.roles).to.include('SERVICE'));",
+                  "pm.collectionVariables.set('serviceToken', token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials"
+                },
+                {
+                  "key": "client_id",
+                  "value": "{{clientId}}"
+                },
+                {
+                  "key": "client_secret",
+                  "value": "{{clientSecret}}"
+                }
+              ]
+            },
+            "url": "{{keycloakUrl}}/realms/{{realm}}/protocol/openid-connect/token",
+            "description": "The token individuals-api sends to payment-service and transaction-service. Every request below carries it (collection auth); the infrastructure requests need none."
+          }
+        },
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/health"
+          }
+        },
+        {
+          "name": "Swagger UI",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/swagger-ui.html"
+          }
+        },
+        {
+          "name": "Contract file",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('our contract', () => pm.expect(pm.response.text()).to.include('operationId: createPayment'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/openapi/payment-service.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Payment methods - the rule of the country wins over the rule for every country",
+      "item": [
+        {
+          "name": "UAH in Ukraine - card 10.00 to 5000.00 (the rule of UKR), bank transfer from 100.00",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const methods = pm.response.json();",
+                  "pm.test('each method once, ordered by code', () => pm.expect(methods.map(m => m.code)).to.eql(['BANK_TRANSFER', 'CARD']));",
+                  "const card = methods.find(m => m.code === 'CARD');",
+                  "pm.test('card: the rule of Ukraine, up to 5000.00', () => { pm.expect(card.minAmount).to.eql(10); pm.expect(card.maxAmount).to.eql(5000); });",
+                  "pm.test('bank transfer: 100.00 to 100000.00', () => pm.expect(methods.find(m => m.code === 'BANK_TRANSFER').minAmount).to.eql(100));",
+                  "pm.collectionVariables.set('cardMethod', card.uid);",
+                  "pm.collectionVariables.set('transferMethod', methods.find(m => m.code === 'BANK_TRANSFER').uid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payment-methods?currency=UAH&country=UKR"
+          }
+        },
+        {
+          "name": "UAH in Poland - only the card, the rule for every country: up to 10000.00",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const methods = pm.response.json();",
+                  "pm.test('no bank transfer in UAH outside Ukraine', () => pm.expect(methods.map(m => m.code)).to.eql(['CARD']));",
+                  "pm.test('card up to 10000.00', () => pm.expect(methods[0].maxAmount).to.eql(10000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payment-methods?currency=UAH&country=POL"
+          }
+        },
+        {
+          "name": "A currency without methods - an empty list",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('empty', () => pm.expect(pm.response.json()).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payment-methods?currency=GBP&country=UKR"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Deposit - transaction-service first, then the payment",
+      "item": [
+        {
+          "name": "transaction-service - Ivan creates a UAH wallet",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('wallet', pm.response.json().uid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/wallets",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Main UAH\",\n  \"walletTypeUid\": \"{{uahType}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "transaction-service - deposit init, 1000.00 by card in Ukraine",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('depositOffer', pm.response.json().offerToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/deposit/init",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"walletUid\": \"{{wallet}}\",\n  \"amount\": 1000,\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+            }
+          }
+        },
+        {
+          "name": "transaction-service - deposit confirm: PENDING, the payment key is created here",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('PENDING, with the payment key', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.paymentKey).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.collectionVariables.set('depositId', t.transactionId);",
+                  "pm.collectionVariables.set('depositKey', t.paymentKey);",
+                  "pm.collectionVariables.set('depositAmount', t.amount);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/deposit/confirm",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerToken\": \"{{depositOffer}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create the payment - 201, the provider got paymentKey as externalId",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const p = pm.response.json();",
+                  "pm.test('our key, our own paymentId', () => { pm.expect(p.paymentKey).to.eql(pm.collectionVariables.get('depositKey')); pm.expect(p.paymentId).to.not.eql(p.paymentKey); });",
+                  "pm.test('PENDING at the provider, or its outcome came first', () => pm.expect(p.status).to.be.oneOf(['PENDING', 'SUCCESS']));",
+                  "pm.collectionVariables.set('depositPaymentId', p.paymentId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{depositKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{depositAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+            }
+          }
+        },
+        {
+          "name": "The same request again (a lost answer) - 200, the same payment, nothing new at the provider",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('the same payment', () => pm.expect(pm.response.json().paymentId).to.eql(pm.collectionVariables.get('depositPaymentId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{depositKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{depositAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+            }
+          }
+        },
+        {
+          "name": "The same paymentKey with another amount - 409 PAYMENT_KEY_REUSED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409', () => pm.response.to.have.status(409));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('PAYMENT_KEY_REUSED', () => pm.expect(body.error).to.eql('PAYMENT_KEY_REUSED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{depositKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": 1.00,\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Read the payment by its key - wait for SUCCESS",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (Number(pm.collectionVariables.get('tries') || 0) > 0) { setTimeout(() => {}, 500); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
+                  "if ((p.status === 'NEW' || p.status === 'PENDING') && tries < 120) {",
+                  "  pm.collectionVariables.set('tries', tries + 1);",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('tries', 0);",
+                  "  pm.test('the outcome came back through webhook-service: SUCCESS', () => pm.expect(p.status).to.eql('SUCCESS'));",
+                  "  pm.test('the same payment', () => pm.expect(p.paymentId).to.eql(pm.collectionVariables.get('depositPaymentId')));",
+                  "  pm.test('the card it was paid with', () => pm.expect(p.paymentMethodId).to.eql(pm.collectionVariables.get('cardMethod')));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+          }
+        },
+        {
+          "name": "transaction-service - the same event finished the deposit: COMPLETED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('COMPLETED', () => pm.expect(t.status).to.eql('COMPLETED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/{{depositId}}/status"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Withdrawal - no method, no country",
+      "item": [
+        {
+          "name": "transaction-service - withdrawal init, 100.00",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('withdrawalOffer', pm.response.json().offerToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/withdrawal/init",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"walletUid\": \"{{wallet}}\",\n  \"amount\": 100\n}"
+            }
+          }
+        },
+        {
+          "name": "transaction-service - withdrawal confirm: amount + fee reserved, PENDING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('PENDING, with the payment key', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.paymentKey).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.collectionVariables.set('withdrawalId', t.transactionId);",
+                  "pm.collectionVariables.set('withdrawalKey', t.paymentKey);",
+                  "pm.collectionVariables.set('withdrawalAmount', t.amount);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/withdrawal/confirm",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerToken\": \"{{withdrawalOffer}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create the payout - 201",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const p = pm.response.json();",
+                  "pm.test('our key, our own paymentId', () => { pm.expect(p.paymentKey).to.eql(pm.collectionVariables.get('withdrawalKey')); pm.expect(p.paymentId).to.not.eql(p.paymentKey); });",
+                  "pm.test('PENDING at the provider, or its outcome came first', () => pm.expect(p.status).to.be.oneOf(['PENDING', 'SUCCESS']));",
+                  "pm.collectionVariables.set('withdrawalPaymentId', p.paymentId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{withdrawalKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"WITHDRAWAL\",\n  \"amount\": {{withdrawalAmount}},\n  \"currencyCode\": \"UAH\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Read the payout by its key - wait for SUCCESS",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (Number(pm.collectionVariables.get('tries') || 0) > 0) { setTimeout(() => {}, 500); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const p = pm.response.json();",
+                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
+                  "if ((p.status === 'NEW' || p.status === 'PENDING') && tries < 120) {",
+                  "  pm.collectionVariables.set('tries', tries + 1);",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "  pm.collectionVariables.set('tries', 0);",
+                  "  pm.test('the outcome came back through webhook-service: SUCCESS', () => pm.expect(p.status).to.eql('SUCCESS'));",
+                  "  pm.test('a withdrawal has no method', () => pm.expect(p.paymentMethodId).to.be.oneOf([null, undefined]));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{withdrawalKey}}"
+          }
+        },
+        {
+          "name": "transaction-service - the withdrawal is COMPLETED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('COMPLETED', () => pm.expect(t.status).to.eql('COMPLETED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/{{withdrawalId}}/status"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Refused payment - individuals-api cancels the transaction",
+      "item": [
+        {
+          "name": "transaction-service - deposit init, 6000.00 by card in Ukraine",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('refusedOffer', pm.response.json().offerToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/deposit/init",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"walletUid\": \"{{wallet}}\",\n  \"amount\": 6000,\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+            }
+          }
+        },
+        {
+          "name": "transaction-service - deposit confirm: PENDING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('PENDING, with the payment key', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.paymentKey).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.collectionVariables.set('refusedId', t.transactionId);",
+                  "pm.collectionVariables.set('refusedKey', t.paymentKey);",
+                  "pm.collectionVariables.set('refusedAmount', t.amount);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/deposit/confirm",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"offerToken\": \"{{refusedOffer}}\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Create the payment - 409, the card of Ukraine takes up to 5000.00, the provider is not called",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409', () => pm.response.to.have.status(409));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('PAYMENT_METHOD_NOT_APPLICABLE', () => pm.expect(body.error).to.eql('PAYMENT_METHOD_NOT_APPLICABLE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{refusedKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{refusedAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+            }
+          }
+        },
+        {
+          "name": "No payment under this key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('PAYMENT_NOT_FOUND', () => pm.expect(body.error).to.eql('PAYMENT_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{refusedKey}}"
+          }
+        },
+        {
+          "name": "transaction-service - the compensation: cancel",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('FAILED', () => pm.expect(pm.response.json().status).to.eql('FAILED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/{{refusedId}}/cancel"
+          }
+        },
+        {
+          "name": "transaction-service - FAILED, reason CANCELLED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const t = pm.response.json();",
+                  "pm.test('FAILED', () => pm.expect(t.status).to.eql('FAILED'));",
+                  "pm.test('the reason: CANCELLED', () => pm.expect(t.failureReason).to.match(/^CANCELLED/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Uid",
+                "value": "{{ivanUserUid}}"
+              }
+            ],
+            "url": "{{transactionServiceUrl}}/api/v1/transactions/{{refusedId}}/status"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Failures - RFC 9457",
+      "item": [
+        {
+          "name": "400 - currency in small letters",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payment-methods?currency=uah&country=UKR"
+          }
+        },
+        {
+          "name": "400 - no country",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payment-methods?currency=UAH"
+          }
+        },
+        {
+          "name": "400 - amount 0",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('names the field', () => pm.expect(body.details.join()).to.include('amount'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{$guid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"WITHDRAWAL\",\n  \"amount\": 0,\n  \"currencyCode\": \"UAH\"\n}"
+            }
+          }
+        },
+        {
+          "name": "400 - a type the contract does not know",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/payments",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentKey\": \"{{$guid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"REFUND\",\n  \"amount\": 10,\n  \"currencyCode\": \"UAH\"\n}"
+            }
+          }
+        },
+        {
+          "name": "400 - paymentKey is not a UUID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/not-a-uuid"
+          }
+        },
+        {
+          "name": "404 - a key nobody created",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('PAYMENT_NOT_FOUND', () => pm.expect(body.error).to.eql('PAYMENT_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{$guid}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Direct request is refused - only a platform service gets in",
+      "item": [
+        {
+          "name": "401 - no token, straight on the published port",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('AUTHENTICATION_REQUIRED', () => pm.expect(body.error).to.eql('AUTHENTICATION_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+          }
+        },
+        {
+          "name": "401 - a forged token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('AUTHENTICATION_REQUIRED', () => pm.expect(body.error).to.eql('AUTHENTICATION_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "eyJhbGciOiJSUzI1NiJ9.eyJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsiU0VSVklDRSJdfX0.Zm9yZ2Vk",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+          }
+        },
+        {
+          "name": "Register a user through individuals-api - a user token, role USER",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('userToken', pm.response.json().accessToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{individualsUrl}}/api/v1/auth/registration",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"refused-{{$guid}}@example.com\",\n  \"password\": \"Str0ngPass!\",\n  \"confirmPassword\": \"Str0ngPass!\",\n  \"firstName\": \"Oleg\",\n  \"lastName\": \"Sidorov\",\n  \"address\": {\n    \"countryAlpha3\": \"UKR\",\n    \"city\": \"Kyiv\",\n    \"zipCode\": \"01001\",\n    \"addressLine\": \"1 Example St.\"\n  },\n  \"individual\": {\n    \"passportNumber\": \"123456789\",\n    \"phoneNumber\": \"+380441234567\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "403 - a user token: role USER, not SERVICE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403', () => pm.response.to.have.status(403));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('ACCESS_DENIED', () => pm.expect(body.error).to.eql('ACCESS_DENIED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{userToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8090"
+    },
+    {
+      "key": "transactionServiceUrl",
+      "value": "http://localhost:8084"
+    },
+    {
+      "key": "keycloakUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "realm",
+      "value": "payment-platform"
+    },
+    {
+      "key": "clientId",
+      "value": "individuals-api"
+    },
+    {
+      "key": "clientSecret",
+      "value": "",
+      "description": "KEYCLOAK_CLIENT_SECRET from .env - set it here or pass --env-var clientSecret=... to newman; it is never stored in the collection."
+    },
+    {
+      "key": "individualsUrl",
+      "value": "http://localhost:8081",
+      "description": "Only to register a user whose token must be refused here."
+    },
+    {
+      "key": "uahType",
+      "value": "00000000-0000-0000-0000-000000000980",
+      "description": "The UAH wallet type, a seed row of transaction-service."
+    },
+    {
+      "key": "serviceToken",
+      "value": ""
+    },
+    {
+      "key": "userToken",
+      "value": ""
+    },
+    {
+      "key": "ivanUserUid",
+      "value": ""
+    },
+    {
+      "key": "tries",
+      "value": ""
+    },
+    {
+      "key": "cardMethod",
+      "value": ""
+    },
+    {
+      "key": "transferMethod",
+      "value": ""
+    },
+    {
+      "key": "wallet",
+      "value": ""
+    },
+    {
+      "key": "depositOffer",
+      "value": ""
+    },
+    {
+      "key": "depositId",
+      "value": ""
+    },
+    {
+      "key": "depositKey",
+      "value": ""
+    },
+    {
+      "key": "depositAmount",
+      "value": ""
+    },
+    {
+      "key": "depositPaymentId",
+      "value": ""
+    },
+    {
+      "key": "withdrawalOffer",
+      "value": ""
+    },
+    {
+      "key": "withdrawalId",
+      "value": ""
+    },
+    {
+      "key": "withdrawalKey",
+      "value": ""
+    },
+    {
+      "key": "withdrawalAmount",
+      "value": ""
+    },
+    {
+      "key": "withdrawalPaymentId",
+      "value": ""
+    },
+    {
+      "key": "refusedOffer",
+      "value": ""
+    },
+    {
+      "key": "refusedId",
+      "value": ""
+    },
+    {
+      "key": "refusedKey",
+      "value": ""
+    },
+    {
+      "key": "refusedAmount",
+      "value": ""
+    }
+  ]
+}

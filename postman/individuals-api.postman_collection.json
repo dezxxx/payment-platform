@@ -182,11 +182,7 @@
       "value": ""
     },
     {
-      "key": "ivanOverLimitOfferToken",
-      "value": ""
-    },
-    {
-      "key": "ivanOverLimitId",
+      "key": "cardMethod",
       "value": ""
     }
   ],
@@ -557,7 +553,7 @@
                   "const body = pm.response.json();",
                   "pm.test('is Ivan', () => {",
                   "    pm.expect(body.userUid).to.eql(pm.collectionVariables.get('ivanUserUid'));",
-                  "    pm.expect(body.email).to.eql(pm.collectionVariables.get('ivanEmail'));",
+                  "    pm.expect(body.email).to.eql(pm.variables.get('ivanEmail'));",
                   "    pm.expect(body.firstName).to.eql('Ivan');",
                   "    pm.expect(body.lastName).to.eql('Petrov');",
                   "});",
@@ -658,7 +654,7 @@
                   "const body = pm.response.json();",
                   "pm.test('user_uid is the individual id', () => pm.expect(body.id).to.eql(pm.collectionVariables.get('ivanUserUid')));",
                   "pm.test('the individual holds Ivan as its user', () => {",
-                  "    pm.expect(body.user.email).to.eql(pm.collectionVariables.get('ivanEmail'));",
+                  "    pm.expect(body.user.email).to.eql(pm.variables.get('ivanEmail'));",
                   "    pm.expect(body.user.firstName).to.eql('Ivan');",
                   "    pm.expect(body.status).to.eql('NEW');",
                   "});"
@@ -758,7 +754,7 @@
                   "pm.test('the profile comes from person-service, not from the token', () => {",
                   "    pm.expect(body.lastName).to.eql('Petrov-Senior');",
                   "    pm.expect(body.firstName).to.eql('Ivan');",
-                  "    pm.expect(body.email).to.eql(pm.collectionVariables.get('ivanEmail'));",
+                  "    pm.expect(body.email).to.eql(pm.variables.get('ivanEmail'));",
                   "});"
                 ]
               }
@@ -947,7 +943,7 @@
                   "const body = pm.response.json();",
                   "pm.test('is Anna', () => {",
                   "    pm.expect(body.userUid).to.eql(pm.collectionVariables.get('annaUserUid'));",
-                  "    pm.expect(body.email).to.eql(pm.collectionVariables.get('annaEmail'));",
+                  "    pm.expect(body.email).to.eql(pm.variables.get('annaEmail'));",
                   "    pm.expect(body.firstName).to.eql('Anna');",
                   "    pm.expect(body.lastName).to.eql('Smirnova');",
                   "});",
@@ -1524,6 +1520,51 @@
           }
         },
         {
+          "name": "Ivan - deposit methods for USD: card and bank transfer, the country from his address",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const methods = pm.response.json();",
+                  "const card = methods.find(m => m.code === 'CARD');",
+                  "pm.test('card and bank transfer, each once', () => pm.expect(methods.map(m => m.code).sort()).to.eql(['BANK_TRANSFER', 'CARD']));",
+                  "pm.test('card in USD: 1.00 to 10000.00', () => { pm.expect(card.minAmount).to.eql(1); pm.expect(card.maxAmount).to.eql(10000); pm.expect(card.currencyCode).to.eql('USD'); });",
+                  "pm.collectionVariables.set('cardMethod', card.uid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-methods?currency=USD",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-methods"
+              ],
+              "query": [
+                {
+                  "key": "currency",
+                  "value": "USD"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "Ivan - deposit init, 1000.00 to Main USD",
           "event": [
             {
@@ -1580,7 +1621,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 1000\n}"
+              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 1000,\n  \"paymentMethodId\": \"{{cardMethod}}\"\n}"
             }
           }
         },
@@ -1723,24 +1764,17 @@
           }
         },
         {
-          "name": "Ivan - deposit init, 20000.00: over the card limit of the bank",
+          "name": "Ivan - deposit init, 20000.00 by card: over the card limit (409)",
           "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.collectionVariables.set('tries', 0);"
-                ]
-              }
-            },
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('200 OK: the platform has no limit of its own, the bank decides', () => pm.response.to.have.status(200));",
-                  "pm.collectionVariables.set('ivanOverLimitOfferToken', pm.response.json().offerToken);"
+                  "pm.test('409', () => pm.response.to.have.status(409));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape', () => pm.expect(body).to.have.all.keys('timestamp', 'path', 'status', 'error', 'message', 'traceId', 'details'));",
+                  "pm.test('PAYMENT_METHOD_NOT_APPLICABLE', () => pm.expect(body.error).to.eql('PAYMENT_METHOD_NOT_APPLICABLE'));"
                 ]
               }
             }
@@ -1772,109 +1806,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 20000\n}"
-            }
-          }
-        },
-        {
-          "name": "Ivan - deposit confirm over the limit, PENDING until the bank answers",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
-                  "const t = pm.response.json();",
-                  "pm.test('PENDING', () => pm.expect(t.status).to.eql('PENDING'));",
-                  "pm.collectionVariables.set('ivanOverLimitId', t.transactionId);"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              },
-              {
-                "key": "Authorization",
-                "value": "Bearer {{ivanAccessToken}}"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/transactions/deposit/confirm",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "transactions",
-                "deposit",
-                "confirm"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"offerToken\": \"{{ivanOverLimitOfferToken}}\"\n}"
-            }
-          }
-        },
-        {
-          "name": "Ivan - over-the-limit deposit status, wait for FAILED LIMIT_EXCEEDED",
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (Number(pm.collectionVariables.get('tries') || 0) > 0) { setTimeout(() => {}, 500); }"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
-                  "const t = pm.response.json();",
-                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
-                  "if (t.status === 'PENDING' && tries < 120) {",
-                  "  pm.collectionVariables.set('tries', tries + 1);",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "} else {",
-                  "  pm.collectionVariables.set('tries', 0);",
-                  "  pm.test('the bank refused at once: FAILED', () => pm.expect(t.status).to.eql('FAILED'));",
-                  "  pm.test('the reason comes from the bank: LIMIT_EXCEEDED', () => pm.expect(t.failureReason).to.match(/^LIMIT_EXCEEDED/));",
-                  "}"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{ivanAccessToken}}"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/transactions/{{ivanOverLimitId}}/status",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "transactions",
-                "{{ivanOverLimitId}}",
-                "status"
-              ]
+              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 20000,\n  \"paymentMethodId\": \"{{cardMethod}}\"\n}"
             }
           }
         },
@@ -2605,7 +2537,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 10\n}"
+              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 10,\n  \"paymentMethodId\": \"{{cardMethod}}\"\n}"
             }
           }
         },
@@ -2694,6 +2626,88 @@
           }
         },
         {
+          "name": "Payment methods - no token (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape', () => pm.expect(body).to.have.all.keys('timestamp', 'path', 'status', 'error', 'message', 'traceId', 'details'));",
+                  "pm.test('AUTHENTICATION_REQUIRED', () => pm.expect(body.error).to.eql('AUTHENTICATION_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-methods?currency=USD",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-methods"
+              ],
+              "query": [
+                {
+                  "key": "currency",
+                  "value": "USD"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Payment methods - currency in small letters (400), payment-service is not called",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('our error shape', () => pm.expect(body).to.have.all.keys('timestamp', 'path', 'status', 'error', 'message', 'traceId', 'details'));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
+                  "pm.test('names the parameter', () => pm.expect(body.details.join()).to.include('currency'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-methods?currency=usd",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-methods"
+              ],
+              "query": [
+                {
+                  "key": "currency",
+                  "value": "usd"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "Deposit init - amount 0 (400), transaction-service is not called",
           "event": [
             {
@@ -2737,7 +2751,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 0\n}"
+              "raw": "{\n  \"walletUid\": \"{{ivanMainWallet}}\",\n  \"amount\": 0,\n  \"paymentMethodId\": \"{{cardMethod}}\"\n}"
             }
           }
         },
@@ -3489,6 +3503,51 @@
           }
         },
         {
+          "name": "Ivan - deposit methods for UAH: Ukraine has its own card limit",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const methods = pm.response.json();",
+                  "const card = methods.find(m => m.code === 'CARD');",
+                  "const transfer = methods.find(m => m.code === 'BANK_TRANSFER');",
+                  "pm.test('the card rule of Ukraine: up to 5000.00, not 10000.00', () => pm.expect(card.maxAmount).to.eql(5000));",
+                  "pm.test('bank transfer only in Ukraine: from 100.00', () => pm.expect(transfer.minAmount).to.eql(100));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ivanAccessToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-methods?currency=UAH",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-methods"
+              ],
+              "query": [
+                {
+                  "key": "currency",
+                  "value": "UAH"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "Ivan - deposit init, 1000.00 to Main UAH",
           "event": [
             {
@@ -3540,7 +3599,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"walletUid\": \"{{ivanMainUahWallet}}\",\n  \"amount\": 1000\n}"
+              "raw": "{\n  \"walletUid\": \"{{ivanMainUahWallet}}\",\n  \"amount\": 1000,\n  \"paymentMethodId\": \"{{cardMethod}}\"\n}"
             }
           }
         },

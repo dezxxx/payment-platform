@@ -1,0 +1,125 @@
+server:
+  port: 8090
+
+spring:
+  application:
+    name: payment-service
+  web:
+    locale: en
+    locale-resolver: fixed
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # keys only, no issuer check: a token from localhost:8080 and one from keycloak:8080 carry different iss
+          jwk-set-uri: ${KEYCLOAK_URL:http://localhost:8080}/realms/${KEYCLOAK_REALM:payment-platform}/protocol/openid-connect/certs
+  datasource:
+    url: jdbc:postgresql://${PAYMENT_DB_HOST:localhost}:${PAYMENT_DB_PORT:5440}/${PAYMENT_DB_NAME:payment}
+    username: ${PAYMENT_DB_USER:payment}
+    password: ${PAYMENT_DB_PASSWORD:payment}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    properties:
+      schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+      avro.use.logical.type.converters: true
+    # the service publishes nothing but the dead letters
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+    consumer:
+      group-id: payment-service
+      auto-offset-reset: earliest
+      isolation-level: read_committed
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # a message that cannot be read does not stop the partition: the error handler sends it to the dead letters
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: io.confluent.kafka.serializers.KafkaAvroDeserializer
+        specific.avro.reader: true
+    listener:
+      observation-enabled: true
+    template:
+      observation-enabled: true
+
+springdoc:
+  swagger-ui:
+    url: /openapi/payment-service.yaml
+
+payment:
+  # the bank and our merchant account in it; merchant-id and secret-key come from POST /api/v1/merchants of the bank
+  provider:
+    url: ${PROVIDER_URL:http://localhost:8086}
+    merchant-id: ${PROVIDER_MERCHANT_ID:}
+    secret-key: ${PROVIDER_SECRET_KEY:}
+    connect-timeout: 1s
+    read-timeout: 2s
+    # only calls without a result: no connection, 5xx, timeout; 2 x 3 s + 0.3 s stays below the 8 s of individuals-api
+    retry:
+      max-attempts: 2
+      delay: 300ms
+  # where the bank sends the outcome: webhook-collector-service, as the bank reaches it
+  notification:
+    transaction-url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/webhook/transaction
+    payout-url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/webhook/payout
+  kafka:
+    dead-letter-topic: payment.status.updated.payment-service.dlt
+    # the pause grows from the first delay; a payment that is not found goes to the dead letters at once
+    retry-attempts: 3
+    retry-first-delay: 1s
+  metrics:
+    # the normal path leaves NEW within seconds; an older row means the service died before the bank's answer
+    new-stale-after: 1m
+    # how often the gauge reads the database; a scrape itself never queries it
+    refresh-interval: 15s
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      provider:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 1
+        # only a broken call counts; 4xx is the bank's answer, not a failure
+        record-exceptions:
+          - org.springframework.web.client.HttpServerErrorException
+          - org.springframework.web.client.ResourceAccessException
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "health,info,prometheus,metrics"
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  observations:
+    annotations:
+      enabled: true
+  tracing:
+    sampling:
+      # every request is traced - fine locally, not for production
+      probability: 1.0
+  otlp:
+    metrics:
+      export:
+        # off: Prometheus scrapes the metrics; an OTLP push would only log failures
+        enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+logging:
+  structured:
+    format:
+      console: ecs

@@ -4,7 +4,6 @@ import com.dezxxx.transaction.api.model.*;
 import com.dezxxx.transaction.config.FeeProperties;
 import com.dezxxx.transaction.config.OfferTokenProperties;
 import com.dezxxx.transaction.config.TransferProperties;
-import com.dezxxx.transaction.entity.transaction.OutboxEventType;
 import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
@@ -13,7 +12,6 @@ import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
-import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.repository.TransactionSpecifications;
 import com.dezxxx.transaction.token.OfferTerms;
@@ -60,11 +58,12 @@ public class TransactionService {
 
     private static final int MONEY_SCALE = 2;
 
+    private static final String CANCELLED = "CANCELLED";
+
     // newest first; uid breaks the ties of one created_at, so pages never overlap
     private static final Sort NEWEST_FIRST = Sort.by(Sort.Order.desc("createdAt"), Sort.Order.asc("uid"));
 
     private final TransactionRepository transactionRepository;
-    private final OutboxEventRepository outboxEventRepository;
     private final WalletService walletService;
     private final FeeProperties feeProperties;
     private final TransferProperties transferProperties;
@@ -79,12 +78,15 @@ public class TransactionService {
     private final Clock clock;
 
     @Observed(name = OPERATIONS, contextualName = "transactionService.initDeposit", lowCardinalityKeyValues = {"operation", "initDeposit"})
+    // the method and the country are sealed as they come: individuals-api checks them in payment-service
     public TransactionInitResponseDto initDeposit(UUID userUid, DepositInitRequestDto request) {
-        walletService.getActiveWallet(request.getWalletUid(), userUid);
+        WalletEntity wallet = walletService.getActiveWallet(request.getWalletUid(), userUid);
         BigDecimal fee = fee(TransactionPaymentType.DEPOSIT, request.getAmount());
-        return issueOffer(userUid, TransactionPaymentType.DEPOSIT, request.getWalletUid(), request.getAmount(), fee);
+        return issueOffer(userUid, TransactionPaymentType.DEPOSIT, wallet, null, request.getAmount(), fee, null,
+                request.getPaymentMethodId(), request.getCountry());
     }
 
+    // the paymentKey is committed before individuals-api creates the payment: the outcome event always finds it
     @Transactional
     @Observed(name = OPERATIONS, contextualName = "transactionService.confirmDeposit", lowCardinalityKeyValues = {"operation", "confirmDeposit"})
     public TransactionConfirmResponseDto confirmDeposit(UUID userUid, DepositConfirmRequestDto request) {
@@ -92,20 +94,20 @@ public class TransactionService {
                 TransactionPaymentType.DEPOSIT);
         linkToOffer(terms);
         UUID transactionId = UUID.randomUUID();
+        UUID paymentKey = UUID.randomUUID();
         boolean claimed = transactionRepository.claimDepositRequestId(transactionId, userUid, terms.walletUid(),
-                terms.amount(), terms.fee(), terms.requestId()).isPresent();
+                terms.amount(), terms.fee(), terms.paymentMethodId(), paymentKey, terms.requestId()).isPresent();
         if (!claimed) {
-            return repeatedConfirm(userUid, terms.requestId());
+            return repeatedConfirm(userUid, terms);
         }
 
         // an exception from here on rolls back the claim: the requestId is free again
         requireNotExpired(terms);
-        WalletEntity wallet = walletService.getActiveWallet(terms.walletUid(), userUid);
-        saveEvent(transactionId, userUid, OutboxEventType.DEPOSIT_REQUESTED, transactionMapper.toRequestedPayload(
-                transactionId, userUid, wallet, terms.amount(), terms.amount().add(terms.fee())));
+        walletService.getActiveWallet(terms.walletUid(), userUid);
 
-        log.info("Deposit {} of user {} is PENDING", transactionId, userUid);
-        return transactionMapper.toConfirmResponse(transactionId, TransactionStatus.PENDING);
+        log.info("Deposit {} of user {} is PENDING, payment key {}", transactionId, userUid, paymentKey);
+        return transactionMapper.toPaymentConfirmResponse(transactionId, TransactionStatus.PENDING, paymentKey,
+                paymentAmount(terms), terms);
     }
 
     @Observed(name = OPERATIONS, contextualName = "transactionService.initWithdrawal", lowCardinalityKeyValues = {"operation", "initWithdrawal"})
@@ -113,7 +115,8 @@ public class TransactionService {
         WalletEntity wallet = walletService.getActiveWallet(request.getWalletUid(), userUid);
         BigDecimal fee = fee(TransactionPaymentType.WITHDRAWAL, request.getAmount());
         requireFunds(wallet, request.getAmount().add(fee));
-        return issueOffer(userUid, TransactionPaymentType.WITHDRAWAL, request.getWalletUid(), request.getAmount(), fee);
+        return issueOffer(userUid, TransactionPaymentType.WITHDRAWAL, wallet, null, request.getAmount(), fee, null,
+                null, null);
     }
 
     @Transactional
@@ -123,10 +126,11 @@ public class TransactionService {
                 TransactionPaymentType.WITHDRAWAL);
         linkToOffer(terms);
         UUID transactionId = UUID.randomUUID();
+        UUID paymentKey = UUID.randomUUID();
         boolean claimed = transactionRepository.claimWithdrawalRequestId(transactionId, userUid,
-                terms.walletUid(), terms.amount(), terms.fee(), terms.requestId()).isPresent();
+                terms.walletUid(), terms.amount(), terms.fee(), paymentKey, terms.requestId()).isPresent();
         if (!claimed) {
-            return repeatedConfirm(userUid, terms.requestId());
+            return repeatedConfirm(userUid, terms);
         }
 
         // an exception from here on rolls back the claim and the debit: the requestId is free again
@@ -135,11 +139,11 @@ public class TransactionService {
         BigDecimal total = terms.amount().add(terms.fee());
         requireFunds(wallet, total);
         walletService.debit(terms.walletUid(), userUid, total);
-        saveEvent(transactionId, userUid, OutboxEventType.WITHDRAWAL_REQUESTED,
-                transactionMapper.toRequestedPayload(transactionId, userUid, wallet, terms.amount(), total));
 
-        log.info("Withdrawal {} of user {} is PENDING, {} reserved", transactionId, userUid, total);
-        return transactionMapper.toConfirmResponse(transactionId, TransactionStatus.PENDING);
+        log.info("Withdrawal {} of user {} is PENDING, {} reserved, payment key {}", transactionId, userUid, total,
+                paymentKey);
+        return transactionMapper.toPaymentConfirmResponse(transactionId, TransactionStatus.PENDING, paymentKey,
+                paymentAmount(terms), terms);
     }
 
     @Observed(name = OPERATIONS, contextualName = "transactionService.initTransfer", lowCardinalityKeyValues = {"operation", "initTransfer"})
@@ -149,8 +153,8 @@ public class TransactionService {
         Conversion conversion = conversion(request);
         BigDecimal fee = fee(TransactionPaymentType.TRANSFER, request.getAmount());
         requireFunds(source, request.getAmount().add(fee));
-        return issueOffer(userUid, TransactionPaymentType.TRANSFER, request.getWalletUid(),
-                request.getTargetWalletUid(), request.getAmount(), fee, conversion);
+        return issueOffer(userUid, TransactionPaymentType.TRANSFER, source, request.getTargetWalletUid(),
+                request.getAmount(), fee, conversion, null, null);
     }
 
     @Transactional
@@ -164,7 +168,7 @@ public class TransactionService {
                 terms.targetWalletUid(), terms.amount(), terms.fee(), terms.rate(), terms.targetAmount(),
                 terms.requestId()).isPresent();
         if (!claimed) {
-            return repeatedConfirm(userUid, terms.requestId());
+            return repeatedConfirm(userUid, terms);
         }
 
         // an exception from here on rolls back the claim, the debit and the credit: the requestId is free again
@@ -210,35 +214,61 @@ public class TransactionService {
         return found.stream().map(transactionMapper::toStatusResponse).toList();
     }
 
-    // the provider's answer: the status changes only from PENDING and only for the answer's type,
-    // so a repeated message moves no money twice and a deposit answer cannot finish a withdrawal
+    // individuals-api cancels once when the payment was not created; the outcome event may have come first
     @Transactional
-    @Observed(name = OPERATIONS, contextualName = "transactionService.finalize", lowCardinalityKeyValues = {"operation", "finalize"})
-    public void finalizeTransaction(UUID transactionId, UUID userUid, TransactionPaymentType expectedType,
-                                    TransactionStatus outcome, String failureReason) {
-        int updated = transactionRepository.finishPending(transactionId, userUid, expectedType.name(), outcome,
-                failureReason, Instant.now(clock));
+    @Observed(name = OPERATIONS, contextualName = "transactionService.cancel", lowCardinalityKeyValues = {"operation", "cancel"})
+    public TransactionConfirmResponseDto cancelTransaction(UUID userUid, UUID transactionId) {
         TransactionEntity transaction = transactionRepository.findByUidAndUserUid(transactionId, userUid)
                 .orElseThrow(() -> new TransactionServiceException(ErrorCode.TRANSACTION_NOT_FOUND));
-        if (updated == 0) {
-            requireExpectedType(transaction, expectedType);
-            log.info("Transaction {} of user {} is already {}, the repeated answer changes nothing",
-                    transactionId, userUid, transaction.getStatus());
-            return;
+        if (transaction.getType() == TransactionPaymentType.TRANSFER
+                || !finishPending(transaction, TransactionStatus.FAILED, CANCELLED)) {
+            log.info("Transaction {} of user {} is a {} no longer PENDING, it cannot be cancelled", transactionId,
+                    userUid, transaction.getType());
+            throw new TransactionServiceException(ErrorCode.TRANSACTION_NOT_CANCELLABLE);
         }
-        moveMoney(transaction, outcome);
-        transactionMetrics.finishedAfterCommit(expectedType, outcome);
-        log.info("Transaction {} of user {} is {}", transactionId, userUid, outcome);
+        log.warn("Transaction {} of user {} cancelled: its payment was not created", transactionId, userUid);
+        return transactionMapper.toConfirmResponse(transactionId, TransactionStatus.FAILED);
     }
 
-    private void requireExpectedType(TransactionEntity transaction, TransactionPaymentType expectedType) {
-        if (transaction.getType() != expectedType) {
-            log.error("Transaction {} of user {} is a {}, the {} answer does not belong to it", transaction.getUid(),
-                    transaction.getUserUid(), transaction.getType(), expectedType);
-            throw new TransactionServiceException(ErrorCode.TRANSACTION_TYPE_MISMATCH,
-                    "Transaction " + transaction.getUid() + " is a " + transaction.getType() + ", not a "
-                            + expectedType);
+    // the outcome of the payment: the status changes only from PENDING, so a repeated event moves no money twice.
+    // The opposite outcome after a cancel (the provider took or paid the money) changes nothing: support settles it
+    @Transactional
+    @Observed(name = OPERATIONS, contextualName = "transactionService.finishPayment", lowCardinalityKeyValues = {"operation", "finishPayment"})
+    public void finishPayment(UUID paymentKey, TransactionStatus outcome, String failureReason) {
+        TransactionEntity transaction = transactionRepository.findByPaymentKey(paymentKey)
+                .orElseThrow(() -> new TransactionServiceException(ErrorCode.TRANSACTION_NOT_FOUND,
+                        "No transaction with payment key " + paymentKey));
+        if (finishPending(transaction, outcome, failureReason)) {
+            log.info("Transaction {} of user {} is {}", transaction.getUid(), transaction.getUserUid(), outcome);
+            return;
         }
+        TransactionStatus current = currentStatus(transaction);
+        if (current == outcome) {
+            log.info("Transaction {} of user {} is already {}, the repeated outcome changes nothing",
+                    transaction.getUid(), transaction.getUserUid(), current);
+            return;
+        }
+        log.error("TRANSACTION_INCONSISTENT: transaction {} of user {} is {}, but its payment {} ended {}",
+                transaction.getUid(), transaction.getUserUid(), current, paymentKey, outcome);
+        transactionMetrics.inconsistent(transaction.getType());
+    }
+
+    // false: the row has left PENDING already
+    private boolean finishPending(TransactionEntity transaction, TransactionStatus status, String failureReason) {
+        int updated = transactionRepository.finishPending(transaction.getUid(), transaction.getUserUid(),
+                transaction.getType().name(), status, failureReason, Instant.now(clock));
+        if (updated == 0) {
+            return false;
+        }
+        moveMoney(transaction, status);
+        transactionMetrics.finishedAfterCommit(transaction.getType(), status);
+        return true;
+    }
+
+    private TransactionStatus currentStatus(TransactionEntity transaction) {
+        return transactionRepository.findByUidAndUserUid(transaction.getUid(), transaction.getUserUid())
+                .map(TransactionEntity::getStatus)
+                .orElseThrow(() -> new IllegalStateException("Transaction " + transaction.getUid() + " is gone"));
     }
 
     private void moveMoney(TransactionEntity transaction, TransactionStatus outcome) {
@@ -251,11 +281,23 @@ public class TransactionService {
         }
     }
 
-    private TransactionConfirmResponseDto repeatedConfirm(UUID userUid, UUID requestId) {
-        TransactionEntity existing = transactionRepository.findByUserUidAndRequestId(userUid, requestId)
-                .orElseThrow(() -> new IllegalStateException("requestId " + requestId + " is taken but not found"));
+    // the same transactionId and paymentKey: a repeat after a lost answer creates nothing new
+    private TransactionConfirmResponseDto repeatedConfirm(UUID userUid, OfferTerms terms) {
+        TransactionEntity existing = transactionRepository.findByUserUidAndRequestId(userUid, terms.requestId())
+                .orElseThrow(() -> new IllegalStateException(
+                        "requestId " + terms.requestId() + " is taken but not found"));
         log.info("Repeated confirm of transaction {} of user {}", existing.getUid(), userUid);
-        return transactionMapper.toConfirmResponse(existing.getUid(), existing.getStatus());
+        if (existing.getType() == TransactionPaymentType.TRANSFER) {
+            return transactionMapper.toConfirmResponse(existing.getUid(), existing.getStatus());
+        }
+        return transactionMapper.toPaymentConfirmResponse(existing.getUid(), existing.getStatus(),
+                existing.getPaymentKey(), paymentAmount(terms), terms);
+    }
+
+    // a deposit charges the card amount + fee and credits the wallet the amount; a withdrawal pays out the amount,
+    // the fee stays with the platform
+    private static BigDecimal paymentAmount(OfferTerms terms) {
+        return terms.type() == TransactionPaymentType.DEPOSIT ? terms.amount().add(terms.fee()) : terms.amount();
     }
 
     private BigDecimal fee(TransactionPaymentType type, BigDecimal amount) {
@@ -303,35 +345,27 @@ public class TransactionService {
         return new Conversion(rate, targetAmount);
     }
 
-    private TransactionInitResponseDto issueOffer(UUID userUid, TransactionPaymentType type, UUID walletUid,
-                                                  BigDecimal amount, BigDecimal fee) {
-        return issueOffer(userUid, type, walletUid, null, amount, fee, null);
-    }
-
-    private TransactionInitResponseDto issueOffer(UUID userUid, TransactionPaymentType type, UUID walletUid,
+    private TransactionInitResponseDto issueOffer(UUID userUid, TransactionPaymentType type, WalletEntity wallet,
                                                   UUID targetWalletUid, BigDecimal amount, BigDecimal fee,
-                                                  Conversion conversion) {
+                                                  Conversion conversion, UUID paymentMethodId, String country) {
         BigDecimal rate = conversion == null ? null : conversion.rate();
         BigDecimal targetAmount = conversion == null ? null : conversion.targetAmount();
+        String currencyCode = wallet.getWalletType().getCurrencyCode();
         Instant expiresAt = Instant.now(clock).plus(offerTokenProperties.ttl());
-        OfferTerms terms = new OfferTerms(UUID.randomUUID(), userUid, type, walletUid, targetWalletUid,
-                amount, fee, rate, targetAmount, expiresAt, traceparent());
+        OfferTerms terms = new OfferTerms(UUID.randomUUID(), userUid, type, wallet.getUid(), targetWalletUid,
+                amount, fee, rate, targetAmount, currencyCode, paymentMethodId, country, expiresAt, traceparent());
         String offerToken = offerTokenSigner.issue(terms);
         log.info("{} offer for wallet {} of user {}: requestId {}, valid until {}",
-                type, walletUid, userUid, terms.requestId(), expiresAt);
+                type, wallet.getUid(), userUid, terms.requestId(), expiresAt);
         return conversion == null
-                ? transactionMapper.toInitResponse(amount, fee, expiresAt, offerToken)
-                : transactionMapper.toTransferInitResponse(amount, fee, rate, targetAmount, expiresAt, offerToken);
+                ? transactionMapper.toInitResponse(amount, fee, currencyCode, expiresAt, offerToken)
+                : transactionMapper.toTransferInitResponse(amount, fee, rate, targetAmount, currencyCode, expiresAt,
+                        offerToken);
     }
 
-    private void saveEvent(UUID transactionId, UUID userUid, String eventType, String payload) {
-        outboxEventRepository.saveAndFlush(
-                transactionMapper.toOutboxEvent(transactionId, userUid, eventType, payload, traceparent()));
-    }
-
-    // init and confirm are two requests with two traces: confirm keeps its own (it goes on through the outbox
-    // and Kafka) and a link span leads from it to the init request whose traceparent the signed offer carries.
-    // A link is set only when a span starts, and the confirm span is already running, hence a child span
+    // init and confirm are two requests with two traces: confirm keeps its own (individuals-api goes on with it
+    // to payment-service) and a link span leads from it to the init request whose traceparent the signed offer
+    // carries. A link is set only when a span starts, and the confirm span is already running, hence a child span
     private void linkToOffer(OfferTerms terms) {
         Span confirm = tracer.currentSpan();
         if (terms.traceparent() == null || confirm == null) {

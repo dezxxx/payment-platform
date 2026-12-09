@@ -53,6 +53,11 @@ public class PersonClient {
         return guarded(() -> individualsApi.getIndividualById(userUid), PersonClient::profileOf);
     }
 
+    // the country of the user's address: the payment methods and their limits depend on it
+    public Mono<String> findCountry(UUID userUid) {
+        return guarded(() -> individualsApi.getIndividualById(userUid), PersonClient::countryOf);
+    }
+
     public Mono<Void> compensateRegistration(UUID userUid) {
         return guarded(() -> individualsApi.compensateRegistration(userUid), Function.identity()).then();
     }
@@ -94,13 +99,26 @@ public class PersonClient {
     }
 
     private static PersonProfile profileOf(ResponseEntity<IndividualResponseDto> response) {
+        IndividualResponseUserDto user = userOf(response);
+        return new PersonProfile(user.getEmail(), user.getFirstName(), user.getLastName());
+    }
+
+    private static String countryOf(ResponseEntity<IndividualResponseDto> response) {
+        IndividualResponseUserDto user = userOf(response);
+        if (user.getAddress() == null) {
+            log.error("person-service answered {} without the user's address", response.getStatusCode());
+            throw new ApiException(ErrorCode.INTERNAL_ERROR);
+        }
+        return user.getAddress().getCountryAlpha3();
+    }
+
+    private static IndividualResponseUserDto userOf(ResponseEntity<IndividualResponseDto> response) {
         IndividualResponseDto body = response.getBody();
         if (body == null || body.getUser() == null) {
             log.error("person-service answered {} without the individual's user", response.getStatusCode());
             throw new ApiException(ErrorCode.INTERNAL_ERROR);
         }
-        IndividualResponseUserDto user = body.getUser();
-        return new PersonProfile(user.getEmail(), user.getFirstName(), user.getLastName());
+        return body.getUser();
     }
 
     // its body goes to the log only: it may name columns or constraints

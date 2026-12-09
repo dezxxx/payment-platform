@@ -1,0 +1,63 @@
+@startuml sequence-webhook-receive
+title Notification from the provider
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+participant "fake-payment-provider" as Provider
+box "webhook-collector-service" #F5F9FF
+    participant "WebhookSignatureFilter" as Sec
+    participant "SignatureVerifier" as Ver
+    participant "FakePaymentProviderAdapterRestControllerV1" as WC
+    participant "FakePaymentProviderAdapter" as Ad
+    participant "OutcomeKafkaProducer" as Prod
+    database "webhook-postgres\nprovider_webhooks" as DB
+end box
+queue "Kafka\npayment.status.updated" as Kafka
+
+Provider -> Sec: POST /webhook/transaction or /webhook/payout (the notificationUrl payment-service gave)\nX-Signature, {id, externalId, status, reason}
+Sec -> Sec: read at most 64 KB of the body
+Sec -> Ver: HMAC-SHA256(raw body, secret from .env)
+
+== Received: own DB transaction ==
+Sec -> DB: INSERT provider_webhooks (path, body, signature, signature_valid)\nbody NULL when over 64 KB
+DB --> Sec: COMMIT
+alt the database is unavailable
+    Sec --> Provider: 503 (service unavailable): nothing is published, the provider repeats
+end
+
+alt body over 64 KB
+    Sec -> DB: response_status 400, error, answered_at
+    Sec --> Provider: 400 (bad request) VALIDATION_ERROR
+else the signature does not match or is missing
+    Sec -> DB: response_status 401, error, answered_at
+    Sec --> Provider: 401 (we do not know who you are) UNAUTHORIZED
+else
+    Sec -> WC: verified request (body kept for reading)
+    alt status not SUCCESS / FAILED, externalId not a UUID
+        WC --> Sec: 400 (bad request) VALIDATION_ERROR
+        Sec --> Provider: 400
+        Sec -> DB: response_status 400, error, answered_at
+    else
+        WC -> Ad: outcome
+        Ad -> DB: payment_key, provider_operation_id, outcome
+        alt the database is unavailable
+            WC --> Sec: 503 (service unavailable): nothing is published
+            Sec --> Provider: 503 → the provider repeats
+        end
+        Ad -> Ad: PaymentStatusUpdated:\npaymentKey = externalId, providerPaymentId = id, status, reason, new eventId
+        Ad -> Prod: send
+        Prod -> Kafka: key = paymentKey, wait for the ack
+        alt ack
+            WC --> Sec: 200 (success)
+            Sec --> Provider: 200 (success)
+            Sec -> DB: response_status 200, answered_at
+            note right of Sec: the database unavailable here: 200 is already given,\nthe outcome is in Kafka; the row keeps no answer, ERROR in the log
+        else Kafka did not confirm
+            WC --> Sec: 503 (service unavailable)
+            Sec --> Provider: 503 → the provider repeats
+            Sec -> DB: response_status 503, error, answered_at
+        end
+    end
+end
+note over Provider, Kafka: every arrival is a row, repeats included; a repeated notification gives a repeated event:\npayment-service and transaction-service each find their row by paymentKey and change nothing (status guard)
+@enduml

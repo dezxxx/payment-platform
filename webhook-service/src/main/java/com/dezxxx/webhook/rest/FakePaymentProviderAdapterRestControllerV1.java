@@ -3,10 +3,8 @@ package com.dezxxx.webhook.rest;
 import com.dezxxx.provider.client.model.StatusUpdateDto;
 import com.dezxxx.webhook.adapter.FakePaymentProviderAdapter;
 import com.dezxxx.webhook.exception.InvalidWebhookException;
-import com.dezxxx.webhook.mapper.FakePaymentProviderMapper;
 import com.dezxxx.webhook.security.WebhookSignatureFilter;
 import jakarta.validation.Valid;
-import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -26,8 +24,8 @@ public class FakePaymentProviderAdapterRestControllerV1 {
     public ResponseEntity<Void> receiveTransactionOutcome(
             @RequestAttribute(WebhookSignatureFilter.WEBHOOK_ID) Long webhookId,
             @Valid @RequestBody StatusUpdateDto update) {
-        requireOurIds(update);
-        fakePaymentProviderAdapter.applyTransactionOutcome(webhookId, update);
+        requirePaymentKey(update);
+        fakePaymentProviderAdapter.publishTransactionOutcome(webhookId, update);
         return ResponseEntity.ok().build();
     }
 
@@ -35,19 +33,15 @@ public class FakePaymentProviderAdapterRestControllerV1 {
     public ResponseEntity<Void> receivePayoutOutcome(
             @RequestAttribute(WebhookSignatureFilter.WEBHOOK_ID) Long webhookId,
             @Valid @RequestBody StatusUpdateDto update) {
-        requireOurIds(update);
-        fakePaymentProviderAdapter.applyPayoutOutcome(webhookId, update);
+        requirePaymentKey(update);
+        fakePaymentProviderAdapter.publishPayoutOutcome(webhookId, update);
         return ResponseEntity.ok().build();
     }
 
-    // externalId is our transactionId and metadata.userId our user; without them the event cannot be built
-    private static void requireOurIds(StatusUpdateDto update) {
-        Map<String, String> metadata = update.getMetadata();
+    // externalId is the paymentKey: without it the event cannot be built
+    private static void requirePaymentKey(StatusUpdateDto update) {
         if (!isUuid(update.getExternalId())) {
-            throw new InvalidWebhookException("externalId: must be a transaction id");
-        }
-        if (metadata == null || !isUuid(metadata.get(FakePaymentProviderMapper.USER_ID))) {
-            throw new InvalidWebhookException("metadata.userId: must be a user id");
+            throw new InvalidWebhookException("externalId: must be a payment key");
         }
     }
 

@@ -48,6 +48,10 @@ public class TransactionEntity {
 
     private UUID targetWalletUid;
 
+    private UUID paymentMethodId;
+
+    private UUID paymentKey;
+
     private String failureReason;
 
     private UUID requestId;

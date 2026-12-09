@@ -88,6 +88,11 @@ services:
   transaction-service:
     build:
       context: ./transaction-service
+      args:
+        NEXUS_PUBLIC_URL: http://host.docker.internal:${NEXUS_PORT}/repository/maven-public/
+      # host.docker.internal exists on Docker Desktop; this makes it exist on Linux too
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
     depends_on:
       transaction-postgres-0:
         condition: service_healthy
@@ -303,6 +308,8 @@ services:
       PROVIDER_ENCRYPTION_PASSWORD: ${PROVIDER_ENCRYPTION_PASSWORD}
       PROVIDER_ENCRYPTION_SALT: ${PROVIDER_ENCRYPTION_SALT}
       PROVIDER_NETWORK_SECRET: ${PROVIDER_NETWORK_SECRET}
+      # db/seed-local is not in the repository: the platform merchant of a local stand; a missing location is skipped
+      SPRING_FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/seed-local
       OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
     # the JRE image has no curl or wget, only bash
     healthcheck:
@@ -359,10 +366,6 @@ services:
         condition: service_healthy
       schema-registry:
         condition: service_healthy
-      transaction-service:
-        condition: service_healthy
-      fake-payment-provider:
-        condition: service_healthy
       alloy:
         condition: service_started
     environment:
@@ -373,11 +376,7 @@ services:
       WEBHOOK_DB_NAME: ${WEBHOOK_DB_NAME}
       WEBHOOK_DB_USER: ${WEBHOOK_DB_USER}
       WEBHOOK_DB_PASSWORD: ${WEBHOOK_DB_PASSWORD}
-      PROVIDER_URL: http://fake-payment-provider:8086
-      PROVIDER_MERCHANT_ID: ${PROVIDER_MERCHANT_ID}
-      PROVIDER_SECRET_KEY: ${PROVIDER_SECRET_KEY}
       PROVIDER_WEBHOOK_SECRET: ${PROVIDER_WEBHOOK_SECRET}
-      WEBHOOK_PUBLIC_URL: http://webhook-service:8089
       OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
     # the JRE image has no curl or wget, only bash
     healthcheck:
@@ -388,6 +387,66 @@ services:
       start_period: 300s
     ports:
       - "${WEBHOOK_SERVICE_PORT}:8089"
+
+  payment-postgres:
+    image: ${POSTGRES_IMAGE}
+    environment:
+      POSTGRES_DB: ${PAYMENT_DB_NAME}
+      POSTGRES_USER: ${PAYMENT_DB_USER}
+      POSTGRES_PASSWORD: ${PAYMENT_DB_PASSWORD}
+    ports:
+      - "${PAYMENT_POSTGRES_PORT}:5432"
+    volumes:
+      - payment-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PAYMENT_DB_USER} -d ${PAYMENT_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  payment-service:
+    build:
+      context: ./payment-service
+      args:
+        NEXUS_PUBLIC_URL: http://host.docker.internal:${NEXUS_PORT}/repository/maven-public/
+      # host.docker.internal exists on Docker Desktop; this makes it exist on Linux too
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    depends_on:
+      payment-postgres:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      fake-payment-provider:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      PAYMENT_DB_HOST: payment-postgres
+      PAYMENT_DB_PORT: 5432
+      PAYMENT_DB_NAME: ${PAYMENT_DB_NAME}
+      PAYMENT_DB_USER: ${PAYMENT_DB_USER}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM}
+      PROVIDER_URL: http://fake-payment-provider:8086
+      PROVIDER_MERCHANT_ID: ${PROVIDER_MERCHANT_ID}
+      PROVIDER_SECRET_KEY: ${PROVIDER_SECRET_KEY}
+      WEBHOOK_PUBLIC_URL: http://webhook-service:8089
+      OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
+    # the JRE image has no curl or wget, only bash
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8090 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 300s
+    ports:
+      - "${PAYMENT_SERVICE_PORT}:8090"
 
   individuals-api:
     build:
@@ -404,6 +463,8 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_healthy
+      payment-service:
+        condition: service_healthy
       prometheus:
         condition: service_started
       alloy:
@@ -416,6 +477,7 @@ services:
       PERSON_SERVICE_URL: ${PERSON_SERVICE_URL:-http://person-service:8082}
       TRANSACTION_SERVICE_URL: ${TRANSACTION_SERVICE_URL:-http://transaction-service:8084}
       CURRENCY_RATE_SERVICE_URL: ${CURRENCY_RATE_SERVICE_URL:-http://currency-rate-service:8088}
+      PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://payment-service:8090}
     # the JRE image has no curl or wget, only bash
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8081 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
@@ -514,6 +576,7 @@ volumes:
   currency-postgres-data:
   provider-postgres-data:
   webhook-postgres-data:
+  payment-postgres-data:
   kafka-data:
   prometheus-data:
   nexus-data:

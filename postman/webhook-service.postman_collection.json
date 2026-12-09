@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "webhook-service",
-    "description": "The platform's door for the bank's webhooks: a signed outcome becomes an event in Kafka, anything else is refused before Kafka.\n\nEvery request here is refused on purpose, so nothing lands in Kafka. The accepted path - the bank's SUCCESS or FAILED turning into DepositCompleted or WithdrawalFailed - runs in the individuals-api collection: its deposits and withdrawals go through the bank and come back through webhook-service. A signed webhook with invented ids would reach transaction-service as an unknown transaction and end in its dead letters.\n\nbaseUrl is http://localhost:8089 - webhook-service in docker compose (make up); providerUrl is the bank, http://localhost:8086.\nwebhookSecret is PROVIDER_WEBHOOK_SECRET from .env: the bank signs every webhook with it (HMAC-SHA256 of the raw body, hex, X-Signature), the collection signs the same way.\n\nOn an empty bank database the platform's merchant does not exist yet. With webhookSecret empty, \"0. Platform merchant\" registers it as the bank's admin and prints the three lines for .env; put them there, restart webhook-service (docker compose up -d webhook-service) and run the collection again. With webhookSecret set that request is skipped.\n\nnpx newman run postman/webhook-service.postman_collection.json",
+    "description": "The platform's door for the bank's webhooks: a signed outcome becomes PaymentStatusUpdated in Kafka, anything else is refused before Kafka.\n\nEvery request here is refused on purpose, so nothing lands in Kafka. The accepted path - the bank's SUCCESS or FAILED turning into PaymentStatusUpdated for payment-service and transaction-service - runs in the individuals-api collection: its deposits and withdrawals go through the bank and come back through webhook-service. A signed webhook with an invented payment key would reach payment-service and transaction-service as an unknown payment and end in their dead letters.\n\nbaseUrl is http://localhost:8089 - webhook-service in docker compose (make up); providerUrl is the bank, http://localhost:8086.\nwebhookSecret is PROVIDER_WEBHOOK_SECRET from .env: the bank signs every webhook with it (HMAC-SHA256 of the raw body, hex, X-Signature), the collection signs the same way.\n\nOn an empty bank database the platform's merchant does not exist yet. With webhookSecret empty, \"0. Platform merchant\" registers it as the bank's admin and prints the three lines for .env; put them there, restart payment-service and webhook-service (docker compose up -d payment-service webhook-service) and run the collection again. With webhookSecret set that request is skipped.\n\nnpx newman run postman/webhook-service.postman_collection.json",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "event": [
@@ -90,7 +90,7 @@
           }
         },
         {
-          "name": "Prometheus - the breaker to the bank is there",
+          "name": "Prometheus - the refused count before the run",
           "event": [
             {
               "listen": "test",
@@ -98,7 +98,6 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('200 OK', () => pm.response.to.have.status(200));",
-                  "pm.test('resilience4j_circuitbreaker_state of bank', () => pm.expect(pm.response.text()).to.match(/resilience4j_circuitbreaker_state\\{[^}]*name=\"bank\"/));",
                   "const line = pm.response.text().split('\\n').find(l => l.startsWith('webhook_rejected_total') && l.includes('reason=\"signature\"'));",
                   "pm.collectionVariables.set('rejectedBefore', line ? Number(line.split(' ').pop()) : 0);"
                 ]
@@ -174,7 +173,7 @@
                   "const m = pm.response.json();",
                   "pm.test('the three values, shown once', () => pm.expect(m).to.include.all.keys('merchantId', 'secretKey', 'webhookSecret'));",
                   "pm.collectionVariables.set('webhookSecret', m.webhookSecret);",
-                  "console.log('Put into .env and restart webhook-service:\\nPROVIDER_MERCHANT_ID=' + m.merchantId + '\\nPROVIDER_SECRET_KEY=' + m.secretKey + '\\nPROVIDER_WEBHOOK_SECRET=' + m.webhookSecret);"
+                  "console.log('Put into .env and restart payment-service and webhook-service:\\nPROVIDER_MERCHANT_ID=' + m.merchantId + '\\nPROVIDER_SECRET_KEY=' + m.secretKey + '\\nPROVIDER_WEBHOOK_SECRET=' + m.webhookSecret);"
                 ]
               }
             }
@@ -581,7 +580,7 @@
           }
         },
         {
-          "name": "externalId is not our transaction id - 400",
+          "name": "externalId is not a payment key - 400",
           "event": [
             {
               "listen": "test",
@@ -592,7 +591,7 @@
                   "const body = pm.response.json();",
                   "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
                   "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
-                  "pm.test('the message says: externalId: must be a transaction id', () => pm.expect(body.message).to.include('externalId: must be a transaction id'));"
+                  "pm.test('the message says: externalId: must be a payment key', () => pm.expect(body.message).to.include('externalId: must be a payment key'));"
                 ]
               }
             }
@@ -624,55 +623,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"order-100\",\"status\":\"SUCCESS\",\"metadata\":{\"userId\":\"{{$guid}}\"}}"
-            }
-          }
-        },
-        {
-          "name": "Payout without metadata.userId - 400",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('400 (the request is wrong)', () => pm.response.to.have.status(400));",
-                  "const body = pm.response.json();",
-                  "pm.test('our error shape: error and message', () => pm.expect(body).to.have.all.keys('error', 'message'));",
-                  "pm.test('VALIDATION_ERROR', () => pm.expect(body.error).to.eql('VALIDATION_ERROR'));",
-                  "pm.test('the message says: metadata.userId: must be a user id', () => pm.expect(body.message).to.include('metadata.userId: must be a user id'));"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "auth": {
-              "type": "noauth"
-            },
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              },
-              {
-                "key": "X-Signature",
-                "value": "{{signature}}"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/webhook/payout",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "webhook",
-                "payout"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"FAILED\",\"reason\":\"Account closed\"}"
+              "raw": "{\"id\":\"{{$guid}}\",\"externalId\":\"order-100\",\"status\":\"SUCCESS\"}"
             }
           }
         },

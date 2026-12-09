@@ -18,7 +18,7 @@ dependencyResolutionManagement {
         maven("https://packages.confluent.io/maven/") {
             content { includeGroup("io.confluent") }
         }
-        // transaction-service-events and fake-payment-provider-client
+        // event-contracts and fake-payment-provider-client
         maven {
             name = "nexus"
             url = uri(providers.gradleProperty("nexusPublicUrl").get())

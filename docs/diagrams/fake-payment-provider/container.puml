@@ -1,0 +1,37 @@
+@startuml container
+!include <C4/C4_Container>
+
+title fake-payment-provider — container diagram (C4, level 2)
+
+Person(client, "Client", "Tops up a wallet and withdraws from it")
+Person_Ext(admin, "Bank admin", "Registers merchants")
+
+Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "The only entry point; init / confirm of deposits and withdrawals")
+Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Wallets and money; the outcome event changes the balance")
+Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated")
+System_Boundary(platform, "the platform (merchant)") {
+    Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates payments and payouts at the provider")
+    Container_Ext(collector, "webhook-collector-service", "Spring Boot MVC", "Receives the notifications, publishes the outcome")
+}
+
+System_Boundary(bank, "fake-payment-provider") {
+    Container(app, "fake-payment-provider", "Spring Boot MVC, Java 25", "Payment gateway simulation: accepts operations, limits, outcome simulator, webhooks until delivered")
+    ContainerDb(db, "PostgreSQL provider-postgres", "merchants, transactions, payouts, webhooks", "Own database; no balances")
+}
+
+System_Ext(network, "External payment network (simulated)", "Manual outcome of an operation: Postman, tests")
+Container_Ext(observability, "Prometheus, Loki, Tempo, Grafana", "observability", "Metrics, logs, traces")
+
+Rel(client, individualsApi, "deposit and withdrawal: init / confirm", "HTTPS, JWT")
+Rel(individualsApi, transactionService, "init / confirm / cancel", "REST, service token, circuit breaker")
+Rel(individualsApi, paymentService, "POST /api/v1/payments with paymentKey", "REST, service token")
+Rel(kafka, transactionService, "PaymentStatusUpdated", "Avro, own group")
+Rel(kafka, paymentService, "PaymentStatusUpdated", "Avro, own group")
+Rel(collector, kafka, "PaymentStatusUpdated (key paymentKey)", "Avro, waits for the broker ack")
+Rel(paymentService, app, "POST /api/v1/transactions, /payouts; externalId = paymentKey", "HTTPS, Basic Auth, client from Nexus")
+Rel(app, collector, "outcome webhook to notificationUrl", "HTTPS, X-Signature (HMAC)")
+Rel(admin, app, "POST /api/v1/merchants", "HTTPS, Basic Auth ADMIN")
+Rel(network, app, "POST /webhook/transaction, /payout", "HTTPS, X-Signature")
+Rel(app, db, "reads and writes", "JDBC, Flyway")
+Rel(app, observability, "metrics, logs, traces")
+@enduml

@@ -67,8 +67,8 @@ class TransactionWithdrawalIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the offer, when confirm, then 200 PENDING, amount + fee debited, the transaction and"
-            + " WithdrawalRequested")
+    @DisplayName("given the offer, when confirm, then 200 PENDING with a payment key and the"
+            + " amount to pay out, amount + fee debited, the transaction with the key")
     void confirmsWithdrawal() {
         // given
         UUID user = UUID.randomUUID();
@@ -82,21 +82,19 @@ class TransactionWithdrawalIT extends IntegrationTest {
         assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING);
         assertThat(balance(wallet, user)).isEqualByComparingTo("49.00");
         Map<String, Object> transaction = jdbc.queryForMap(
-                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id FROM transactions"
+                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id, payment_key"
+                        + " FROM transactions"
                         + " WHERE uid = ? AND user_uid = ?", confirmed.getTransactionId(), user);
+        assertThat(transaction).containsEntry("payment_key", confirmed.getPaymentKey());
         assertThat(transaction).containsEntry("type", "WITHDRAWAL").containsEntry("status", "PENDING")
                 .containsEntry("wallet_uid", wallet);
         assertThat(transaction.get("request_id")).isNotNull();
         assertThat((BigDecimal) transaction.get("amount")).isEqualByComparingTo("100.00");
         assertThat((BigDecimal) transaction.get("fee")).isEqualByComparingTo("1.00");
 
-        Map<String, Object> event = jdbc.queryForMap(
-                "SELECT event_type, payload->>'amount' AS amount, payload->>'currency' AS currency"
-                        + " FROM outbox_events WHERE transaction_uid = ? AND user_uid = ?",
-                confirmed.getTransactionId(), user);
-        assertThat(event).containsEntry("event_type", "WithdrawalRequested")
-                .containsEntry("amount", "100.00")
-                .containsEntry("currency", "USD");
+        assertThat(confirmed.getAmount()).isEqualByComparingTo("100.00");
+        assertThat(confirmed.getCurrencyCode()).isEqualTo("USD");
+        assertThat(confirmed.getPaymentMethodId()).isNull();
     }
 
     @Test
@@ -118,15 +116,14 @@ class TransactionWithdrawalIT extends IntegrationTest {
 
         // then
         assertThat(transactions(user)).isZero();
-        assertThat(events(user)).isZero();
         assertThat(balance(wallet, user)).isEqualByComparingTo("50.00");
         fund(wallet, user, FUNDS);
         assertThat(ok(confirmWithdrawal(user, offerToken)).getStatus()).isEqualTo(TransactionStatusDto.PENDING);
     }
 
     @Test
-    @DisplayName("given a confirmed withdrawal, when confirm repeats with the same offerToken, then the same transaction,"
-            + " debited once")
+    @DisplayName("given a confirmed withdrawal, when confirm repeats with the same offerToken, then the same transaction"
+            + " and payment key, debited once")
     void repeatedConfirmDebitsOnce() {
         // given
         UUID user = UUID.randomUUID();
@@ -142,7 +139,7 @@ class TransactionWithdrawalIT extends IntegrationTest {
         assertThat(second).isEqualTo(first);
         assertThat(balance(wallet, user)).isEqualByComparingTo("199.00");
         assertThat(transactions(user)).isEqualTo(1);
-        assertThat(events(user)).isEqualTo(1);
+        assertThat(second.getPaymentKey()).isEqualTo(first.getPaymentKey());
     }
 
     // a race does not happen on every run: repeated, so both confirms really meet on the wallet
