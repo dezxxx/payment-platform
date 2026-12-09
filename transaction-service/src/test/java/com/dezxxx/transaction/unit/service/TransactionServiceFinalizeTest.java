@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
+import com.dezxxx.transaction.api.model.TransactionStatusDto;
 import com.dezxxx.transaction.config.FeeProperties;
 import com.dezxxx.transaction.config.OfferTokenProperties;
 import com.dezxxx.transaction.config.TransferProperties;
@@ -19,7 +21,6 @@ import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
-import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -41,7 +42,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("TransactionService: finalization by the provider's answer")
+@DisplayName("TransactionService: finishing by the payment outcome and by the cancel")
 class TransactionServiceFinalizeTest {
 
     private static final UUID USER_UID = UUID.fromString("6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33");
@@ -52,11 +53,12 @@ class TransactionServiceFinalizeTest {
 
     private static final BigDecimal AMOUNT = new BigDecimal("100.00");
 
-    @Mock
-    private TransactionRepository transactionRepository;
+    private static final BigDecimal FEE = new BigDecimal("1.00");
+
+    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
     @Mock
-    private OutboxEventRepository outboxEventRepository;
+    private TransactionRepository transactionRepository;
 
     @Mock
     private WalletService walletService;
@@ -86,22 +88,21 @@ class TransactionServiceFinalizeTest {
 
     @BeforeEach
     void setUp() {
-        transactionService = new TransactionService(transactionRepository, outboxEventRepository, walletService,
+        transactionService = new TransactionService(transactionRepository, walletService,
                 new FeeProperties(BigDecimal.ZERO, new BigDecimal("0.01"), new BigDecimal("0.005")),
                 new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner, offerTokenValidator,
                 new OfferTokenProperties("secret", Duration.ofMinutes(5)), transactionMetrics, Clock.systemUTC());
     }
 
     @Test
-    @DisplayName("given a PENDING deposit, when it completes, then COMPLETED, the amount credited and counted")
+    @DisplayName("given a PENDING deposit, when its payment succeeds, then COMPLETED, the amount credited and counted")
     void completedDepositCredits() {
         // given
-        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 1,
-                transaction(TransactionPaymentType.DEPOSIT, null));
+        givenFound(transaction(TransactionPaymentType.DEPOSIT, FEE));
+        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 1);
 
         // when
-        transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID, TransactionPaymentType.DEPOSIT,
-                TransactionStatus.COMPLETED, null);
+        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null);
 
         // then
         verify(walletService).credit(WALLET_UID, USER_UID, AMOUNT);
@@ -109,15 +110,14 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given a PENDING deposit, when it fails, then FAILED with the reason, no money moves, counted")
+    @DisplayName("given a PENDING deposit, when its payment fails, then FAILED with the reason, no money moves, counted")
     void failedDepositMovesNothing() {
         // given
-        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "Bank refused", 1,
-                transaction(TransactionPaymentType.DEPOSIT, null));
+        givenFound(transaction(TransactionPaymentType.DEPOSIT, FEE));
+        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "Bank refused", 1);
 
         // when
-        transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID, TransactionPaymentType.DEPOSIT,
-                TransactionStatus.FAILED, "Bank refused");
+        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.FAILED, "Bank refused");
 
         // then
         verifyNoInteractions(walletService);
@@ -125,15 +125,14 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given a PENDING withdrawal, when it fails, then the amount and the fee go back to the wallet")
+    @DisplayName("given a PENDING withdrawal with a 1.00 fee, when its payout fails, then 101.00 goes back to the wallet")
     void failedWithdrawalReturnsAmountAndFee() {
         // given
-        givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.FAILED, "Bank refused", 1,
-                transaction(TransactionPaymentType.WITHDRAWAL, new BigDecimal("1.00")));
+        givenFound(transaction(TransactionPaymentType.WITHDRAWAL, FEE));
+        givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.FAILED, "Bank refused", 1);
 
         // when
-        transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID, TransactionPaymentType.WITHDRAWAL,
-                TransactionStatus.FAILED, "Bank refused");
+        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.FAILED, "Bank refused");
 
         // then
         verify(walletService).credit(WALLET_UID, USER_UID, new BigDecimal("101.00"));
@@ -141,15 +140,14 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given a PENDING withdrawal, when it completes, then no money moves: it was debited on confirm")
+    @DisplayName("given a PENDING withdrawal, when its payout succeeds, then no money moves: it was debited on confirm")
     void completedWithdrawalMovesNothing() {
         // given
-        givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.COMPLETED, null, 1,
-                transaction(TransactionPaymentType.WITHDRAWAL, new BigDecimal("1.00")));
+        givenFound(transaction(TransactionPaymentType.WITHDRAWAL, FEE));
+        givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.COMPLETED, null, 1);
 
         // when
-        transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID, TransactionPaymentType.WITHDRAWAL,
-                TransactionStatus.COMPLETED, null);
+        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null);
 
         // then
         verifyNoInteractions(walletService);
@@ -158,15 +156,15 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given an already completed deposit, when the answer comes again, then nothing changes and nothing is counted")
-    void repeatedAnswerChangesNothing() {
+    @DisplayName("given an already completed deposit, when the same outcome comes again, then nothing changes and nothing is counted")
+    void repeatedOutcomeChangesNothing() {
         // given
-        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 0,
-                transaction(TransactionPaymentType.DEPOSIT, null));
+        givenFound(transaction(TransactionPaymentType.DEPOSIT, FEE));
+        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 0);
+        givenStatusNow(TransactionStatus.COMPLETED);
 
         // when
-        transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID, TransactionPaymentType.DEPOSIT,
-                TransactionStatus.COMPLETED, null);
+        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null);
 
         // then
         verifyNoInteractions(walletService);
@@ -174,46 +172,129 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given a PENDING withdrawal, when DepositCompleted comes with its id, then TRANSACTION_TYPE_MISMATCH,"
-            + " which the error handler sends to the DLT: no money moves, nothing is counted")
-    void answerOfAnotherTypeThrows() {
+    @DisplayName("given a withdrawal cancelled and refunded, when its payout succeeds after all, then the balance stays and the inconsistency is counted")
+    void successAfterCancelIsInconsistent() {
         // given
-        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 0,
-                transaction(TransactionPaymentType.WITHDRAWAL, new BigDecimal("1.00")));
+        givenFound(transaction(TransactionPaymentType.WITHDRAWAL, FEE));
+        givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.COMPLETED, null, 0);
+        givenStatusNow(TransactionStatus.FAILED);
+
+        // when
+        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null);
+
+        // then
+        verifyNoInteractions(walletService);
+        verify(transactionMetrics).inconsistent(TransactionPaymentType.WITHDRAWAL);
+        verify(transactionMetrics, never()).finishedAfterCommit(any(), any());
+    }
+
+    @Test
+    @DisplayName("given an unknown payment key, when its outcome comes, then TRANSACTION_NOT_FOUND, which the error handler sends to the DLT")
+    void unknownPaymentKeyThrows() {
+        // given
+        when(transactionRepository.findByPaymentKey(PAYMENT_KEY)).thenReturn(Optional.empty());
 
         // when / then
-        assertThatThrownBy(() -> transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID,
-                TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null))
+        assertThatThrownBy(() -> transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null))
                 .isInstanceOfSatisfying(TransactionServiceException.class,
-                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TRANSACTION_TYPE_MISMATCH));
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TRANSACTION_NOT_FOUND));
         verifyNoInteractions(walletService);
         verifyNoInteractions(transactionMetrics);
     }
 
     @Test
-    @DisplayName("given an unknown transaction, when its answer comes, then TRANSACTION_NOT_FOUND, which the error handler sends to the DLT")
-    void unknownTransactionThrows() {
+    @DisplayName("given a PENDING withdrawal with a 1.00 fee, when it is cancelled, then FAILED, reason CANCELLED, 101.00 back to the wallet")
+    void cancelledWithdrawalRefunds() {
         // given
-        when(transactionRepository.finishPending(eq(TRANSACTION_UID), eq(USER_UID),
-                eq(TransactionPaymentType.DEPOSIT.name()), eq(TransactionStatus.COMPLETED), isNull(), any())).thenReturn(0);
+        givenOwn(transaction(TransactionPaymentType.WITHDRAWAL, FEE));
+        givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.FAILED, "CANCELLED", 1);
+        when(transactionMapper.toConfirmResponse(TRANSACTION_UID, TransactionStatus.FAILED))
+                .thenReturn(new TransactionConfirmResponseDto().transactionId(TRANSACTION_UID)
+                        .status(TransactionStatusDto.FAILED));
+
+        // when
+        TransactionConfirmResponseDto cancelled = transactionService.cancelTransaction(USER_UID, TRANSACTION_UID);
+
+        // then
+        assertThat(cancelled.getStatus()).isEqualTo(TransactionStatusDto.FAILED);
+        verify(walletService).credit(WALLET_UID, USER_UID, new BigDecimal("101.00"));
+        verify(transactionMetrics).finishedAfterCommit(TransactionPaymentType.WITHDRAWAL, TransactionStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("given a PENDING deposit, when it is cancelled, then FAILED and no money moves")
+    void cancelledDepositMovesNothing() {
+        // given
+        givenOwn(transaction(TransactionPaymentType.DEPOSIT, FEE));
+        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "CANCELLED", 1);
+
+        // when
+        transactionService.cancelTransaction(USER_UID, TRANSACTION_UID);
+
+        // then
+        verifyNoInteractions(walletService);
+        verify(transactionMetrics).finishedAfterCommit(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("given a transaction already finished by its outcome, when it is cancelled, then TRANSACTION_NOT_CANCELLABLE and nothing moves")
+    void finishedIsNotCancellable() {
+        // given
+        givenOwn(transaction(TransactionPaymentType.DEPOSIT, FEE));
+        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "CANCELLED", 0);
+
+        // when / then
+        assertNotCancellable();
+        verifyNoInteractions(walletService);
+    }
+
+    @Test
+    @DisplayName("given a transfer, when it is cancelled, then TRANSACTION_NOT_CANCELLABLE and its row is not touched")
+    void transferIsNotCancellable() {
+        // given
+        givenOwn(transaction(TransactionPaymentType.TRANSFER, FEE));
+
+        // when / then
+        assertNotCancellable();
+        verify(transactionRepository, never()).finishPending(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("given another user's transaction, when it is cancelled, then TRANSACTION_NOT_FOUND")
+    void foreignTransactionNotFound() {
+        // given
         when(transactionRepository.findByUidAndUserUid(TRANSACTION_UID, USER_UID)).thenReturn(Optional.empty());
 
         // when / then
-        assertThatThrownBy(() -> transactionService.finalizeTransaction(TRANSACTION_UID, USER_UID,
-                TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null))
+        assertThatThrownBy(() -> transactionService.cancelTransaction(USER_UID, TRANSACTION_UID))
                 .isInstanceOfSatisfying(TransactionServiceException.class,
-                        ex -> assertThat(ex.getErrorCode())
-                                .isEqualTo(ErrorCode.TRANSACTION_NOT_FOUND));
-        verifyNoInteractions(walletService);
-        verifyNoInteractions(transactionMetrics);
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TRANSACTION_NOT_FOUND));
     }
 
-    private void givenFinished(TransactionPaymentType expectedType, TransactionStatus outcome, String failureReason,
-                               int updated, TransactionEntity transaction) {
-        when(transactionRepository.finishPending(eq(TRANSACTION_UID), eq(USER_UID), eq(expectedType.name()), eq(outcome),
+    private void assertNotCancellable() {
+        assertThatThrownBy(() -> transactionService.cancelTransaction(USER_UID, TRANSACTION_UID))
+                .isInstanceOfSatisfying(TransactionServiceException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TRANSACTION_NOT_CANCELLABLE));
+    }
+
+    private void givenFound(TransactionEntity transaction) {
+        when(transactionRepository.findByPaymentKey(PAYMENT_KEY)).thenReturn(Optional.of(transaction));
+    }
+
+    private void givenOwn(TransactionEntity transaction) {
+        when(transactionRepository.findByUidAndUserUid(TRANSACTION_UID, USER_UID)).thenReturn(Optional.of(transaction));
+    }
+
+    private void givenStatusNow(TransactionStatus status) {
+        TransactionEntity reread = transaction(TransactionPaymentType.DEPOSIT, FEE);
+        reread.setStatus(status);
+        when(transactionRepository.findByUidAndUserUid(TRANSACTION_UID, USER_UID)).thenReturn(Optional.of(reread));
+    }
+
+    private void givenFinished(TransactionPaymentType type, TransactionStatus status, String failureReason,
+                               int updated) {
+        when(transactionRepository.finishPending(eq(TRANSACTION_UID), eq(USER_UID), eq(type.name()), eq(status),
                 eq(failureReason), any())).thenReturn(updated);
-        when(transactionRepository.findByUidAndUserUid(TRANSACTION_UID, USER_UID))
-                .thenReturn(Optional.of(transaction));
     }
 
     private static TransactionEntity transaction(TransactionPaymentType type, BigDecimal fee) {
@@ -224,6 +305,8 @@ class TransactionServiceFinalizeTest {
         transaction.setType(type);
         transaction.setAmount(AMOUNT);
         transaction.setFee(fee);
+        transaction.setPaymentKey(PAYMENT_KEY);
+        transaction.setStatus(TransactionStatus.PENDING);
         return transaction;
     }
 }

@@ -52,7 +52,8 @@ public class TransactionClient {
             ErrorCode.WALLET_TYPE_NOT_ACTIVE,
             ErrorCode.WALLET_NOT_FOUND,
             ErrorCode.WALLET_TYPE_NOT_FOUND,
-            ErrorCode.TRANSACTION_NOT_FOUND);
+            ErrorCode.TRANSACTION_NOT_FOUND,
+            ErrorCode.TRANSACTION_NOT_CANCELLABLE);
 
     private final WalletsApi walletsApi;
     private final TransactionsApi transactionsApi;
@@ -94,6 +95,10 @@ public class TransactionClient {
 
     public Mono<TransactionConfirmResponseDto> confirmTransfer(UUID userUid, TransferConfirmRequestDto request) {
         return body(() -> transactionsApi.confirmTransfer(userUid, Mono.just(request)));
+    }
+
+    public Mono<TransactionConfirmResponseDto> cancelTransaction(UUID userUid, UUID transactionId) {
+        return body(() -> transactionsApi.cancelTransaction(userUid, transactionId));
     }
 
     public Mono<TransactionStatusResponseDto> getTransactionStatus(UUID userUid, UUID transactionId) {

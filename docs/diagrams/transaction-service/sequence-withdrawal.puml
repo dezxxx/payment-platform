@@ -12,7 +12,7 @@ box "transaction-service" #F5F9FF
     participant "TransactionKafkaConsumer" as Cons
 end box
 queue "Kafka\npayment.status.updated" as Kafka
-queue "Kafka\npayment.status.updated.dlt" as Dlt
+queue "Kafka\npayment.status.updated.transaction-service.dlt" as Dlt
 
 note over Client
   individuals-api checks the client's token, adds X-User-Uid and drives the saga:
@@ -89,20 +89,23 @@ note over TS, DB: payment_key is committed before individuals-api calls payment-
 == async: the payout outcome, one DB transaction ==
 Kafka -> Cons: PaymentStatusUpdated (key paymentKey)\npaymentKey, status SUCCESS / FAILED, reason; own consumer group
 Cons -> TS: finish by paymentKey
-TS -> DB: UPDATE transactions SET status\nWHERE payment_key = :paymentKey AND status = 'PENDING'\n(both shards: the event has no userUid)
+TS -> DB: SELECT by payment_key\n(both shards: the event has no userUid)
+alt no transaction with this paymentKey
+    TS -> TS: TRANSACTION_NOT_FOUND → exception
+else found
+TS -> DB: UPDATE transactions SET status\nWHERE uid AND user_uid (its shard) AND status = 'PENDING'
 alt 1 row, SUCCESS
     TS -> TS: done: debited at confirm
 else 1 row, FAILED
     TS -> WS: credit amount + fee back
 else 0 rows
-    TS -> DB: SELECT by payment_key
+    TS -> DB: SELECT its status again
     alt the same outcome already (COMPLETED + SUCCESS, FAILED + FAILED)
         TS -> TS: a repeat → INFO, nothing changes
     else the opposite outcome (FAILED + SUCCESS: cancelled and refunded,\nbut the provider paid out)
         TS -> TS: nothing changes; ERROR with paymentKey and transactionId,\ninconsistency counter + 1 → alert; the platform lost amount, support settles it
-    else no transaction with this paymentKey
-        TS -> TS: TRANSACTION_NOT_FOUND → exception
     end
+end
 end
 alt ok
     TS -> DB: COMMIT
@@ -115,5 +118,5 @@ else DB error (a shard is down)
     TS -> DB: ROLLBACK
     Cons -> Dlt: retries 20 × 30 s (about 20 min), then the event
 end
-note over Kafka, Dlt: payment-service reads the same topic with its own group;\na withdrawal sends nothing through the outbox
+note over Kafka, Dlt: payment-service reads the same topic with its own group
 @enduml

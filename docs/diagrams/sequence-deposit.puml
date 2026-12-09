@@ -88,6 +88,6 @@ Col --> Bank: 200 (success); no ack from Kafka → 503, the provider repeats
 Kafka -> Pay: own consumer group
 Pay -> PDB: by payment_key under the row lock: NEW / PENDING → SUCCESS / FAILED;\nthe same → INFO; opposite → ERROR PAYMENT_INCONSISTENT + payment.inconsistent
 Kafka -> TS: own consumer group
-TS -> TDB: UPDATE … WHERE payment_key = :paymentKey AND status = 'PENDING':\nSUCCESS → COMPLETED + credit amount; FAILED → FAILED, no money moved;\n0 rows: a repeat → INFO; after a cancel SUCCESS → ERROR + counter, the balance unchanged;\nunknown paymentKey → payment.status.updated.dlt
+TS -> TDB: by payment_key (both shards), then UPDATE … WHERE status = 'PENDING' in its shard:\nSUCCESS → COMPLETED + credit amount; FAILED → FAILED, no money moved;\n0 rows: a repeat → INFO; after a cancel SUCCESS → ERROR + counter, the balance unchanged;\nunknown paymentKey → payment.status.updated.transaction-service.dlt
 note over TS, Kafka: payment_key is in the transaction before payment-service is called,\nso the event always finds its transaction; support republishes from a DLT, never edits tables
 @enduml

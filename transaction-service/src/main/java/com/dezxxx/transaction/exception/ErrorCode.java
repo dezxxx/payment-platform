@@ -38,7 +38,7 @@ public enum ErrorCode {
 
     NOT_FOUND(HttpStatus.NOT_FOUND, "Resource not found"),
 
-    TRANSACTION_TYPE_MISMATCH(HttpStatus.CONFLICT, "The answer belongs to another type of operation"),
+    TRANSACTION_NOT_CANCELLABLE(HttpStatus.CONFLICT, "The transaction is already finished"),
 
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not supported for this path"),
 

@@ -3,6 +3,9 @@ package com.dezxxx.transaction.integration.support;
 import static org.awaitility.Awaitility.await;
 
 import com.dezxxx.transaction.api.model.CreateWalletRequestDto;
+import com.dezxxx.event.EventTopics;
+import com.dezxxx.event.PaymentOutcome;
+import com.dezxxx.event.PaymentStatusUpdated;
 import com.dezxxx.transaction.api.model.DepositConfirmRequestDto;
 import com.dezxxx.transaction.api.model.DepositInitRequestDto;
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
@@ -16,10 +19,12 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -58,6 +63,9 @@ public abstract class IntegrationTest {
     protected static final Duration KAFKA_WAIT = Duration.ofSeconds(30);
 
     protected static final UUID USD_TYPE = UUID.fromString("00000000-0000-0000-0000-000000000840");
+
+    // the method and the country are sealed into the offer unchecked: payment-service owns the methods
+    protected static final UUID CARD = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
     protected static final PostgreSQLContainer SHARD_0 = new PostgreSQLContainer(POSTGRES_IMAGE);
 
@@ -120,7 +128,8 @@ public abstract class IntegrationTest {
 
     protected String depositOffer(UUID user, UUID wallet, BigDecimal amount) {
         return offerToken(user, "/api/v1/transactions/deposit/init",
-                new DepositInitRequestDto().walletUid(wallet).amount(amount));
+                new DepositInitRequestDto().walletUid(wallet).amount(amount).paymentMethodId(CARD)
+                        .country("UKR"));
     }
 
     protected RestTestClient.ResponseSpec confirmDeposit(UUID user, String offerToken) {
@@ -158,6 +167,32 @@ public abstract class IntegrationTest {
         return ok(confirmTransfer(user, transferOffer(user, source, target, amount)));
     }
 
+    protected RestTestClient.ResponseSpec cancel(UUID user, UUID transactionId) {
+        return client.post().uri("/api/v1/transactions/{transactionId}/cancel", transactionId)
+                .header(USER_UID_HEADER, user.toString())
+                .exchange();
+    }
+
+    // as webhook-collector-service publishes it: key paymentKey
+    protected void paymentStatusUpdated(UUID paymentKey, PaymentOutcome outcome, String reason) throws Exception {
+        paymentStatusUpdated(paymentKey.toString(), paymentKey, outcome, reason);
+    }
+
+    // another Kafka key puts the event into the partition of that key: a marker behind an earlier event
+    protected void paymentStatusUpdated(String kafkaKey, UUID paymentKey, PaymentOutcome outcome, String reason)
+            throws Exception {
+        PaymentStatusUpdated event = PaymentStatusUpdated.newBuilder()
+                .setEventId(UUID.randomUUID())
+                .setPaymentKey(paymentKey)
+                .setProviderPaymentId(null)
+                .setStatus(outcome)
+                .setReason(reason)
+                .setOccurredAt(Instant.now())
+                .build();
+        kafkaTemplate.send(EventTopics.PAYMENT_STATUS_UPDATED, kafkaKey, event)
+                .get(KAFKA_WAIT.toSeconds(), TimeUnit.SECONDS);
+    }
+
     protected TransactionConfirmResponseDto ok(RestTestClient.ResponseSpec confirm) {
         return confirm
                 .expectStatus().isOk()
@@ -183,8 +218,9 @@ public abstract class IntegrationTest {
         return jdbc.queryForObject("SELECT count(*) FROM transactions WHERE user_uid = ?", Integer.class, user);
     }
 
-    protected int events(UUID user) {
-        return jdbc.queryForObject("SELECT count(*) FROM outbox_events WHERE user_uid = ?", Integer.class, user);
+    protected String storedStatus(UUID transactionId, UUID user) {
+        return jdbc.queryForObject("SELECT status FROM transactions WHERE uid = ? AND user_uid = ?", String.class,
+                transactionId, user);
     }
 
     protected BigDecimal balance(UUID wallet, UUID user) {

@@ -41,18 +41,8 @@ CREATE TABLE transactions (
     rate DECIMAL,
     target_amount DECIMAL,
     target_wallet_uid UUID,
-    payment_method_id BIGINT,
+    payment_method_id UUID,
+    payment_key UUID,
     failure_reason VARCHAR(256),
     request_id UUID NOT NULL
-);
-
-CREATE TABLE outbox_events (
-    uid UUID PRIMARY KEY,
-    created_at TIMESTAMP NOT NULL DEFAULT now(),
-    transaction_uid UUID NOT NULL REFERENCES transactions (uid),
-    user_uid UUID NOT NULL,
-    event_type VARCHAR(32) NOT NULL,
-    payload JSONB NOT NULL,
-    traceparent VARCHAR(55),
-    sent_at TIMESTAMP
 );

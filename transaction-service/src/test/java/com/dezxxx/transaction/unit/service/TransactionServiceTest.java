@@ -18,16 +18,15 @@ import com.dezxxx.transaction.api.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.config.FeeProperties;
 import com.dezxxx.transaction.config.OfferTokenProperties;
 import com.dezxxx.transaction.config.TransferProperties;
-import com.dezxxx.transaction.entity.transaction.OutboxEventEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
 import com.dezxxx.transaction.entity.wallet.WalletEntity;
+import com.dezxxx.transaction.entity.wallet.WalletTypeEntity;
 import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
-import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -72,6 +71,10 @@ class TransactionServiceTest {
 
     private static final BigDecimal TOKEN_FEE = new BigDecimal("3.00");
 
+    private static final UUID CARD = UUID.fromString("00000000-0000-0000-0000-000000000002");
+
+    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
+
     private static final String OFFER_TOKEN = "payload.signature";
 
     private static final String INIT_TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -87,9 +90,6 @@ class TransactionServiceTest {
 
     @Mock
     private TransactionRepository transactionRepository;
-
-    @Mock
-    private OutboxEventRepository outboxEventRepository;
 
     @Mock
     private WalletService walletService;
@@ -123,12 +123,13 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given the user's wallet, when init, then a signed offer with fee 0 for 5 minutes, nothing written")
+    @DisplayName("given the user's wallet, when init, then a signed offer with fee 0 for 5 minutes, the wallet currency, the method and the country, nothing written")
     void initsDeposit() {
         // given
+        givenWallet();
         when(offerTokenSigner.issue(any())).thenReturn(OFFER_TOKEN);
         TransactionInitResponseDto offer = new TransactionInitResponseDto();
-        when(transactionMapper.toInitResponse(AMOUNT, new BigDecimal("0.00"), NOW.plus(Duration.ofMinutes(5)),
+        when(transactionMapper.toInitResponse(AMOUNT, new BigDecimal("0.00"), "UAH", NOW.plus(Duration.ofMinutes(5)),
                 OFFER_TOKEN)).thenReturn(offer);
 
         // when
@@ -141,9 +142,9 @@ class TransactionServiceTest {
         assertThat(terms.getValue().requestId()).isNotNull();
         assertThat(terms.getValue()).usingRecursiveComparison().ignoringFields("requestId")
                 .isEqualTo(new OfferTerms(null, USER_UID, TransactionPaymentType.DEPOSIT, WALLET_UID, null, AMOUNT,
-                        new BigDecimal("0.00"), null, null, NOW.plus(Duration.ofMinutes(5)), null));
+                        new BigDecimal("0.00"), null, null, "UAH", CARD, "UKR", NOW.plus(Duration.ofMinutes(5)), null));
         verify(walletService).getActiveWallet(WALLET_UID, USER_UID);
-        verifyNoInteractions(transactionRepository, outboxEventRepository);
+        verifyNoInteractions(transactionRepository);
     }
 
     @Test
@@ -151,13 +152,14 @@ class TransactionServiceTest {
     void roundsFeeHalfUp() {
         // given
         transactionService = service(new FeeProperties(new BigDecimal("0.015"), BigDecimal.ZERO, BigDecimal.ZERO));
+        givenWallet();
         BigDecimal amount = new BigDecimal("33.33");
 
         // when
         transactionService.initDeposit(USER_UID, initRequest(amount));
 
         // then
-        verify(transactionMapper).toInitResponse(eq(amount), eq(new BigDecimal("0.50")), any(), any());
+        verify(transactionMapper).toInitResponse(eq(amount), eq(new BigDecimal("0.50")), any(), any(), any());
     }
 
     @Test
@@ -175,23 +177,17 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given a valid offer, when confirm, then claimed with the fee from the token, DepositRequested saved"
-            + " with amount, total = amount + fee and the traceparent, PENDING")
+    @DisplayName("given a valid offer, when confirm, then claimed with the fee and the method from the token and a new"
+            + " payment key, PENDING with the key and total = amount + fee for the provider")
     void confirmsDeposit() {
         // given
         givenOffer(NOW.plus(Duration.ofMinutes(5)));
-        WalletEntity wallet = new WalletEntity();
-        OutboxEventEntity event = new OutboxEventEntity();
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
         when(transactionRepository.claimDepositRequestId(any(), eq(USER_UID), eq(WALLET_UID), eq(AMOUNT),
-                eq(TOKEN_FEE), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
-        when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(wallet);
-        when(transactionMapper.toRequestedPayload(any(), eq(USER_UID), eq(wallet), eq(AMOUNT),
-                eq(new BigDecimal("103.00")))).thenReturn("{}");
-        givenTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
-        when(transactionMapper.toOutboxEvent(any(), eq(USER_UID), eq("DepositRequested"), eq("{}"),
-                eq("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))).thenReturn(event);
-        when(transactionMapper.toConfirmResponse(any(), eq(TransactionStatus.PENDING))).thenReturn(answer);
+                eq(TOKEN_FEE), eq(CARD), any(), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
+        when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(new WalletEntity());
+        when(transactionMapper.toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(),
+                eq(new BigDecimal("103.00")), any())).thenReturn(answer);
 
         // when
         TransactionConfirmResponseDto result = transactionService.confirmDeposit(USER_UID, confirmRequest());
@@ -199,63 +195,48 @@ class TransactionServiceTest {
         // then
         assertThat(result).isSameAs(answer);
         ArgumentCaptor<UUID> transactionId = ArgumentCaptor.forClass(UUID.class);
+        ArgumentCaptor<UUID> paymentKey = ArgumentCaptor.forClass(UUID.class);
         verify(transactionRepository).claimDepositRequestId(transactionId.capture(), eq(USER_UID), eq(WALLET_UID),
-                eq(AMOUNT), eq(TOKEN_FEE), eq(REQUEST_ID));
-        verify(transactionMapper).toConfirmResponse(transactionId.getValue(), TransactionStatus.PENDING);
-        verify(outboxEventRepository).saveAndFlush(event);
+                eq(AMOUNT), eq(TOKEN_FEE), eq(CARD), paymentKey.capture(), eq(REQUEST_ID));
+        verify(transactionMapper).toPaymentConfirmResponse(eq(transactionId.getValue()), eq(TransactionStatus.PENDING),
+                eq(paymentKey.getValue()), eq(new BigDecimal("103.00")), any());
+        assertThat(paymentKey.getValue()).isNotNull().isNotEqualTo(transactionId.getValue());
     }
 
     @Test
-    @DisplayName("given no current span, when confirm, then the event is saved without a traceparent")
-    void confirmsWithoutSpan() {
-        // given
-        givenOffer(NOW.plus(Duration.ofMinutes(5)));
-        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any()))
-                .thenAnswer(call -> Optional.of(call.getArgument(0)));
-        when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(new WalletEntity());
-        when(transactionMapper.toRequestedPayload(any(), any(), any(), any(), any())).thenReturn("{}");
-
-        // when
-        transactionService.confirmDeposit(USER_UID, confirmRequest());
-
-        // then
-        verify(transactionMapper).toOutboxEvent(any(), eq(USER_UID), eq("DepositRequested"), eq("{}"), eq(null));
-        verifyNoInteractions(propagator);
-    }
-
-    @Test
-    @DisplayName("given a taken requestId and an offer already expired, when confirm repeats, then its transaction:"
-            + " the expiry is not checked, nothing new written")
+    @DisplayName("given a taken requestId and an offer already expired, when confirm repeats, then its transaction and"
+            + " payment key: the expiry is not checked, nothing new written")
     void repeatsConfirmAfterExpiry() {
         // given
         givenOffer(NOW.minus(Duration.ofMinutes(1)));
-        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
         when(transactionRepository.findByUserUidAndRequestId(USER_UID, REQUEST_ID)).thenReturn(Optional.of(existing()));
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
-        when(transactionMapper.toConfirmResponse(EXISTING_UID, TransactionStatus.COMPLETED)).thenReturn(answer);
+        when(transactionMapper.toPaymentConfirmResponse(eq(EXISTING_UID), eq(TransactionStatus.COMPLETED),
+                eq(PAYMENT_KEY), eq(new BigDecimal("103.00")), any())).thenReturn(answer);
 
         // when
         TransactionConfirmResponseDto result = transactionService.confirmDeposit(USER_UID, confirmRequest());
 
         // then
         assertThat(result).isSameAs(answer);
-        verifyNoInteractions(walletService, outboxEventRepository);
+        verifyNoInteractions(walletService);
     }
 
     @Test
-    @DisplayName("given a free requestId and an expired offer, when confirm, then OFFER_EXPIRED, no wallet and no event")
+    @DisplayName("given a free requestId and an expired offer, when confirm, then OFFER_EXPIRED, no wallet read")
     void refusesExpiredOffer() {
         // given
         givenOffer(NOW.minus(Duration.ofSeconds(1)));
-        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> Optional.of(call.getArgument(0)));
 
         // when / then
         assertThatThrownBy(() -> transactionService.confirmDeposit(USER_UID, confirmRequest()))
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.OFFER_EXPIRED);
-        verifyNoInteractions(walletService, outboxEventRepository);
+        verifyNoInteractions(walletService);
     }
 
     @Test
@@ -263,16 +244,15 @@ class TransactionServiceTest {
     void acceptsOfferAtItsLastInstant() {
         // given
         givenOffer(NOW);
-        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> Optional.of(call.getArgument(0)));
         when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(new WalletEntity());
-        when(transactionMapper.toRequestedPayload(any(), any(), any(), any(), any())).thenReturn("{}");
 
         // when
         transactionService.confirmDeposit(USER_UID, confirmRequest());
 
         // then
-        verify(transactionMapper).toConfirmResponse(any(), eq(TransactionStatus.PENDING));
+        verify(transactionMapper).toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(), any(), any());
     }
 
     @Test
@@ -286,15 +266,15 @@ class TransactionServiceTest {
         assertThatThrownBy(() -> transactionService.confirmDeposit(USER_UID, confirmRequest()))
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.OFFER_TOKEN_INVALID);
-        verifyNoInteractions(transactionRepository, walletService, outboxEventRepository);
+        verifyNoInteractions(transactionRepository, walletService);
     }
 
     @Test
-    @DisplayName("given a claimed requestId and no wallet, when confirm, then WALLET_NOT_FOUND and no event")
+    @DisplayName("given a claimed requestId and no wallet, when confirm, then WALLET_NOT_FOUND")
     void confirmRefusesMissingWallet() {
         // given
         givenOffer(NOW.plus(Duration.ofMinutes(5)));
-        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> Optional.of(call.getArgument(0)));
         when(walletService.getActiveWallet(WALLET_UID, USER_UID))
                 .thenThrow(new TransactionServiceException(ErrorCode.WALLET_NOT_FOUND));
@@ -303,13 +283,13 @@ class TransactionServiceTest {
         assertThatThrownBy(() -> transactionService.confirmDeposit(USER_UID, confirmRequest()))
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.WALLET_NOT_FOUND);
-        verifyNoInteractions(outboxEventRepository);
     }
 
     @Test
     @DisplayName("given a current trace, when init, then the signed offer carries the init request's traceparent")
     void offerCarriesInitTraceparent() {
         // given
+        givenWallet();
         givenTraceparent(INIT_TRACEPARENT);
         when(offerTokenSigner.issue(any())).thenReturn(OFFER_TOKEN);
 
@@ -330,7 +310,8 @@ class TransactionServiceTest {
         // given
         when(offerTokenValidator.validate(OFFER_TOKEN, USER_UID, TransactionPaymentType.DEPOSIT))
                 .thenReturn(new OfferTerms(REQUEST_ID, USER_UID, TransactionPaymentType.DEPOSIT, WALLET_UID, null,
-                        AMOUNT, TOKEN_FEE, null, null, NOW.plus(Duration.ofMinutes(5)), INIT_TRACEPARENT));
+                        AMOUNT, TOKEN_FEE, null, null, "UAH", CARD, "UKR", NOW.plus(Duration.ofMinutes(5)),
+                        INIT_TRACEPARENT));
         Span confirm = mock(Span.class);
         TraceContext confirmContext = mock(TraceContext.class);
         when(tracer.currentSpan()).thenReturn(confirm);
@@ -343,7 +324,7 @@ class TransactionServiceTest {
         Span link = mock(Span.class);
         when(tracer.spanBuilder()).thenReturn(linkBuilder);
         when(linkBuilder.start()).thenReturn(link);
-        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimDepositRequestId(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
         when(transactionRepository.findByUserUidAndRequestId(USER_UID, REQUEST_ID)).thenReturn(Optional.of(existing()));
 
@@ -362,7 +343,7 @@ class TransactionServiceTest {
     }
 
     private TransactionService service(FeeProperties fees) {
-        return new TransactionService(transactionRepository, outboxEventRepository, walletService, fees,
+        return new TransactionService(transactionRepository, walletService, fees,
                 new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner, offerTokenValidator,
                 OFFER, transactionMetrics, CLOCK);
     }
@@ -370,7 +351,16 @@ class TransactionServiceTest {
     private void givenOffer(Instant expiresAt) {
         when(offerTokenValidator.validate(OFFER_TOKEN, USER_UID, TransactionPaymentType.DEPOSIT))
                 .thenReturn(new OfferTerms(REQUEST_ID, USER_UID, TransactionPaymentType.DEPOSIT, WALLET_UID, null,
-                        AMOUNT, TOKEN_FEE, null, null, expiresAt, null));
+                        AMOUNT, TOKEN_FEE, null, null, "UAH", CARD, "UKR", expiresAt, null));
+    }
+
+    private void givenWallet() {
+        WalletTypeEntity type = new WalletTypeEntity();
+        type.setCurrencyCode("UAH");
+        WalletEntity wallet = new WalletEntity();
+        wallet.setUid(WALLET_UID);
+        wallet.setWalletType(type);
+        when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(wallet);
     }
 
     @SuppressWarnings("unchecked")
@@ -389,12 +379,14 @@ class TransactionServiceTest {
     private static TransactionEntity existing() {
         TransactionEntity transaction = new TransactionEntity();
         transaction.setUid(EXISTING_UID);
+        transaction.setType(TransactionPaymentType.DEPOSIT);
+        transaction.setPaymentKey(PAYMENT_KEY);
         transaction.setStatus(TransactionStatus.COMPLETED);
         return transaction;
     }
 
     private static DepositInitRequestDto initRequest(BigDecimal amount) {
-        return new DepositInitRequestDto().walletUid(WALLET_UID).amount(amount);
+        return new DepositInitRequestDto().walletUid(WALLET_UID).amount(amount).paymentMethodId(CARD).country("UKR");
     }
 
     private static DepositConfirmRequestDto confirmRequest() {

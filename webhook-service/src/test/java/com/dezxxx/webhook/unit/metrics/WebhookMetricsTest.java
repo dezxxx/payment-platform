@@ -15,41 +15,35 @@ class WebhookMetricsTest {
     private final WebhookMetrics metrics = new WebhookMetrics(registry);
 
     @Test
-    @DisplayName("given every bank answer once and a deposit accepted twice, when counting, then webhook.bank.calls by operation and result")
-    void countsBankCalls() {
+    @DisplayName("given two deposit successes and a payout failure, when counting, then webhook.outcomes.published by operation and status")
+    void countsPublishedOutcomes() {
         // when
-        metrics.bankAccepted(WebhookMetrics.DEPOSIT);
-        metrics.bankAccepted(WebhookMetrics.DEPOSIT);
-        metrics.bankRefused(WebhookMetrics.DEPOSIT);
-        metrics.bankUnavailable(WebhookMetrics.WITHDRAWAL);
-        metrics.bankOutcomeUnknown(WebhookMetrics.WITHDRAWAL);
+        metrics.published(WebhookMetrics.DEPOSIT, "SUCCESS");
+        metrics.published(WebhookMetrics.DEPOSIT, "SUCCESS");
+        metrics.published(WebhookMetrics.WITHDRAWAL, "FAILED");
 
         // then
-        assertThat(bankCalls(WebhookMetrics.DEPOSIT, "accepted")).isEqualTo(2);
-        assertThat(bankCalls(WebhookMetrics.DEPOSIT, "refused")).isEqualTo(1);
-        assertThat(bankCalls(WebhookMetrics.WITHDRAWAL, "unavailable")).isEqualTo(1);
-        assertThat(bankCalls(WebhookMetrics.WITHDRAWAL, "unknown")).isEqualTo(1);
+        assertThat(published(WebhookMetrics.DEPOSIT, "SUCCESS")).isEqualTo(2);
+        assertThat(published(WebhookMetrics.WITHDRAWAL, "FAILED")).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("given a PROVIDER_UNAVAILABLE failure, a dead letter and two rejected webhooks, when counting, then each in its own counter")
+    @DisplayName("given an unpublished payout and two rejected webhooks, when counting, then each in its own counter")
     void countsFailuresAndRejections() {
         // when
-        metrics.failedAsBankUnavailable(WebhookMetrics.WITHDRAWAL);
-        metrics.deadLettered("deposit-requested");
+        metrics.notPublished(WebhookMetrics.WITHDRAWAL);
         metrics.signatureRejected();
         metrics.bodyTooLarge();
 
         // then
-        assertThat(registry.get("webhook.bank.unavailable.failures").tag("operation", WebhookMetrics.WITHDRAWAL)
-                .counter().count()).isEqualTo(1);
-        assertThat(registry.get("webhook.events.dead.letter").tag("topic", "deposit-requested")
+        assertThat(registry.get("webhook.outcomes.not.published").tag("operation", WebhookMetrics.WITHDRAWAL)
                 .counter().count()).isEqualTo(1);
         assertThat(registry.get("webhook.rejected").tag("reason", "signature").counter().count()).isEqualTo(1);
         assertThat(registry.get("webhook.rejected").tag("reason", "body_too_large").counter().count()).isEqualTo(1);
     }
 
-    private double bankCalls(String operation, String result) {
-        return registry.get("webhook.bank.calls").tag("operation", operation).tag("result", result).counter().count();
+    private double published(String operation, String status) {
+        return registry.get("webhook.outcomes.published").tag("operation", operation).tag("status", status)
+                .counter().count();
     }
 }

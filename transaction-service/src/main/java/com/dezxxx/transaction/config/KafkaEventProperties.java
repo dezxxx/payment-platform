@@ -4,6 +4,6 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("transaction.kafka")
-public record KafkaEventProperties(int partitions, Duration sendInterval, int batchSize,
+public record KafkaEventProperties(int partitions,
                                    Duration retryInterval, int retryAttempts) {
 }

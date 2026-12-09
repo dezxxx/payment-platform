@@ -126,7 +126,6 @@ class TransactionTransferIT extends IntegrationTest {
                 .containsEntry("rate", null).containsEntry("target_amount", null);
         assertThat(transaction.get("request_id")).isNotNull();
         assertThat((BigDecimal) transaction.get("fee")).isEqualByComparingTo("0.50");
-        assertThat(events(user)).isZero();
     }
 
     @Test

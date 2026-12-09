@@ -17,7 +17,7 @@ Container_Boundary(ps, "payment-service") {
     Component(adapter, "FakePaymentProviderAdapter", "port implementation", "Own types ⇄ provider classes; answers and exceptions → outcome; own retry and circuit breaker settings")
     Component(client, "FakePaymentProviderClient", "HTTP Service Client, jar from Nexus", "Own group: 1 s connect, 2 s read, Basic Auth with the merchant id and secret")
     Component(exceptionHandler, "GlobalExceptionHandler", "@RestControllerAdvice", "RFC 9457 problem with error and traceId")
-    Component(metrics, "PaymentMetrics", "Micrometer", "payment.created{result}, payment.inconsistent, payment.provider.retries, payment.new.stale")
+    Component(metrics, "PaymentMetrics", "Micrometer", "payment.created{type, result}, payment.provider.retry, payment.finished{type, status}, payment.inconsistent, payment.new.stale")
     Component(methodRepository, "PaymentMethodRepository", "Spring Data JPA", "payment_methods + payment_method_rules")
     Component(paymentRepository, "PaymentRepository", "Spring Data JPA", "payments; uk_payments_payment_key; row lock FOR NO KEY UPDATE")
 }

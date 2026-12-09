@@ -17,16 +17,15 @@ import com.dezxxx.transaction.api.model.WithdrawalInitRequestDto;
 import com.dezxxx.transaction.config.FeeProperties;
 import com.dezxxx.transaction.config.OfferTokenProperties;
 import com.dezxxx.transaction.config.TransferProperties;
-import com.dezxxx.transaction.entity.transaction.OutboxEventEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
 import com.dezxxx.transaction.entity.wallet.WalletEntity;
+import com.dezxxx.transaction.entity.wallet.WalletTypeEntity;
 import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
-import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -70,6 +69,8 @@ class TransactionServiceWithdrawalTest {
 
     private static final BigDecimal TOTAL = new BigDecimal("101.00");
 
+    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
+
     private static final String OFFER_TOKEN = "payload.signature";
 
     private static final Instant NOW = Instant.parse("2026-10-29T12:00:00Z");
@@ -81,9 +82,6 @@ class TransactionServiceWithdrawalTest {
 
     @Mock
     private TransactionRepository transactionRepository;
-
-    @Mock
-    private OutboxEventRepository outboxEventRepository;
 
     @Mock
     private WalletService walletService;
@@ -113,7 +111,7 @@ class TransactionServiceWithdrawalTest {
 
     @BeforeEach
     void setUp() {
-        transactionService = new TransactionService(transactionRepository, outboxEventRepository, walletService,
+        transactionService = new TransactionService(transactionRepository, walletService,
                 FEES, new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner,
                 offerTokenValidator, new OfferTokenProperties("secret", Duration.ofMinutes(5)), transactionMetrics,
                 Clock.fixed(NOW, ZoneOffset.UTC));
@@ -126,7 +124,7 @@ class TransactionServiceWithdrawalTest {
         when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(wallet(TOTAL));
         when(offerTokenSigner.issue(any())).thenReturn(OFFER_TOKEN);
         TransactionInitResponseDto offer = new TransactionInitResponseDto();
-        when(transactionMapper.toInitResponse(AMOUNT, FEE, EXPIRES_AT, OFFER_TOKEN)).thenReturn(offer);
+        when(transactionMapper.toInitResponse(AMOUNT, FEE, "UAH", EXPIRES_AT, OFFER_TOKEN)).thenReturn(offer);
 
         // when
         TransactionInitResponseDto result = transactionService.initWithdrawal(USER_UID, initRequest());
@@ -138,7 +136,7 @@ class TransactionServiceWithdrawalTest {
         assertThat(terms.getValue().type()).isEqualTo(TransactionPaymentType.WITHDRAWAL);
         assertThat(terms.getValue().targetWalletUid()).isNull();
         assertThat(terms.getValue().fee()).isEqualTo(FEE);
-        verifyNoInteractions(transactionRepository, outboxEventRepository);
+        verifyNoInteractions(transactionRepository);
     }
 
     @Test
@@ -155,21 +153,16 @@ class TransactionServiceWithdrawalTest {
     }
 
     @Test
-    @DisplayName("given a valid offer and enough funds, when confirm, then claim with the fee, lock, debit amount + fee,"
-            + " WithdrawalRequested, PENDING")
+    @DisplayName("given a valid offer and enough funds, when confirm, then claim with the fee and a new payment key, lock,"
+            + " debit amount + fee, PENDING with the key and the amount the provider pays out")
     void confirmsWithdrawal() {
         // given
         givenOffer(EXPIRES_AT);
-        WalletEntity wallet = wallet(TOTAL);
-        OutboxEventEntity event = new OutboxEventEntity();
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
         givenClaimed();
-        when(walletService.lockActiveWallet(WALLET_UID, USER_UID)).thenReturn(wallet);
-        when(transactionMapper.toRequestedPayload(any(), eq(USER_UID), eq(wallet), eq(AMOUNT), eq(TOTAL)))
-                .thenReturn("{}");
-        when(transactionMapper.toOutboxEvent(any(), eq(USER_UID), eq("WithdrawalRequested"), eq("{}"), eq(null)))
-                .thenReturn(event);
-        when(transactionMapper.toConfirmResponse(any(), eq(TransactionStatus.PENDING))).thenReturn(answer);
+        when(walletService.lockActiveWallet(WALLET_UID, USER_UID)).thenReturn(wallet(TOTAL));
+        when(transactionMapper.toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(), eq(AMOUNT), any()))
+                .thenReturn(answer);
 
         // when
         TransactionConfirmResponseDto result = transactionService.confirmWithdrawal(USER_UID, confirmRequest());
@@ -177,20 +170,22 @@ class TransactionServiceWithdrawalTest {
         // then
         assertThat(result).isSameAs(answer);
         ArgumentCaptor<UUID> transactionId = ArgumentCaptor.forClass(UUID.class);
-        InOrder order = inOrder(transactionRepository, walletService, outboxEventRepository);
+        ArgumentCaptor<UUID> paymentKey = ArgumentCaptor.forClass(UUID.class);
+        InOrder order = inOrder(transactionRepository, walletService);
         order.verify(transactionRepository).claimWithdrawalRequestId(transactionId.capture(), eq(USER_UID),
-                eq(WALLET_UID), eq(AMOUNT), eq(FEE), eq(REQUEST_ID));
+                eq(WALLET_UID), eq(AMOUNT), eq(FEE), paymentKey.capture(), eq(REQUEST_ID));
         order.verify(walletService).lockActiveWallet(WALLET_UID, USER_UID);
         order.verify(walletService).debit(WALLET_UID, USER_UID, TOTAL);
-        order.verify(outboxEventRepository).saveAndFlush(event);
-        verify(transactionMapper).toConfirmResponse(transactionId.getValue(), TransactionStatus.PENDING);
+        verify(transactionMapper).toPaymentConfirmResponse(eq(transactionId.getValue()), eq(TransactionStatus.PENDING),
+                eq(paymentKey.getValue()), eq(AMOUNT), any());
+        assertThat(paymentKey.getValue()).isNotNull();
     }
 
     @Test
     @DisplayName("given a fee changed in the settings after init, when confirm, then the fee from the token is debited")
     void debitsFeeFromToken() {
         // given
-        transactionService = new TransactionService(transactionRepository, outboxEventRepository, walletService,
+        transactionService = new TransactionService(transactionRepository, walletService,
                 new FeeProperties(BigDecimal.ZERO, new BigDecimal("0.05"), BigDecimal.ZERO), new TransferProperties(new BigDecimal("1.00")), transactionMapper,
                 dateRangeValidator, tracer, propagator, offerTokenSigner, offerTokenValidator,
                 new OfferTokenProperties("secret", Duration.ofMinutes(5)), transactionMetrics, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -206,7 +201,7 @@ class TransactionServiceWithdrawalTest {
     }
 
     @Test
-    @DisplayName("given a balance spent after init, when confirm, then INSUFFICIENT_FUNDS: no debit, no event")
+    @DisplayName("given a balance spent after init, when confirm, then INSUFFICIENT_FUNDS: no debit")
     void confirmRefusesWithoutFunds() {
         // given
         givenOffer(EXPIRES_AT);
@@ -218,7 +213,6 @@ class TransactionServiceWithdrawalTest {
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.INSUFFICIENT_FUNDS);
         verify(walletService, never()).debit(any(), any(), any());
-        verifyNoInteractions(outboxEventRepository);
     }
 
     @Test
@@ -235,7 +229,6 @@ class TransactionServiceWithdrawalTest {
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.WALLET_NOT_ACTIVE);
         verify(walletService, never()).debit(any(), any(), any());
-        verifyNoInteractions(outboxEventRepository);
     }
 
     @Test
@@ -249,26 +242,27 @@ class TransactionServiceWithdrawalTest {
         assertThatThrownBy(() -> transactionService.confirmWithdrawal(USER_UID, confirmRequest()))
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.OFFER_EXPIRED);
-        verifyNoInteractions(walletService, outboxEventRepository);
+        verifyNoInteractions(walletService);
     }
 
     @Test
-    @DisplayName("given a taken requestId, when confirm repeats, then its transaction, no second debit")
+    @DisplayName("given a taken requestId, when confirm repeats, then its transaction with the same payment key, no second debit")
     void repeatsConfirm() {
         // given
         givenOffer(EXPIRES_AT);
-        when(transactionRepository.claimWithdrawalRequestId(any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimWithdrawalRequestId(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
         when(transactionRepository.findByUserUidAndRequestId(USER_UID, REQUEST_ID)).thenReturn(Optional.of(existing()));
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
-        when(transactionMapper.toConfirmResponse(EXISTING_UID, TransactionStatus.PENDING)).thenReturn(answer);
+        when(transactionMapper.toPaymentConfirmResponse(eq(EXISTING_UID), eq(TransactionStatus.PENDING),
+                eq(PAYMENT_KEY), eq(AMOUNT), any())).thenReturn(answer);
 
         // when
         TransactionConfirmResponseDto result = transactionService.confirmWithdrawal(USER_UID, confirmRequest());
 
         // then
         assertThat(result).isSameAs(answer);
-        verifyNoInteractions(walletService, outboxEventRepository);
+        verifyNoInteractions(walletService);
     }
 
     @Test
@@ -282,30 +276,35 @@ class TransactionServiceWithdrawalTest {
         assertThatThrownBy(() -> transactionService.confirmWithdrawal(USER_UID, confirmRequest()))
                 .isInstanceOf(TransactionServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.OFFER_TOKEN_INVALID);
-        verifyNoInteractions(transactionRepository, walletService, outboxEventRepository);
+        verifyNoInteractions(transactionRepository, walletService);
     }
 
     private void givenOffer(Instant expiresAt) {
         when(offerTokenValidator.validate(OFFER_TOKEN, USER_UID, TransactionPaymentType.WITHDRAWAL))
                 .thenReturn(new OfferTerms(REQUEST_ID, USER_UID, TransactionPaymentType.WITHDRAWAL, WALLET_UID, null,
-                        AMOUNT, FEE, null, null, expiresAt, null));
+                        AMOUNT, FEE, null, null, "UAH", null, null, expiresAt, null));
     }
 
     private void givenClaimed() {
         when(transactionRepository.claimWithdrawalRequestId(any(), eq(USER_UID), eq(WALLET_UID), eq(AMOUNT),
-                eq(FEE), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
+                eq(FEE), any(), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
     }
 
     private static WalletEntity wallet(BigDecimal balance) {
         WalletEntity wallet = new WalletEntity();
         wallet.setUid(WALLET_UID);
         wallet.setBalance(balance);
+        WalletTypeEntity type = new WalletTypeEntity();
+        type.setCurrencyCode("UAH");
+        wallet.setWalletType(type);
         return wallet;
     }
 
     private static TransactionEntity existing() {
         TransactionEntity transaction = new TransactionEntity();
         transaction.setUid(EXISTING_UID);
+        transaction.setType(TransactionPaymentType.WITHDRAWAL);
+        transaction.setPaymentKey(PAYMENT_KEY);
         transaction.setStatus(TransactionStatus.PENDING);
         return transaction;
     }

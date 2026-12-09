@@ -8,9 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.dezxxx.provider.client.model.StatusUpdateDto;
 import com.dezxxx.webhook.adapter.FakePaymentProviderAdapter;
 import com.dezxxx.webhook.exception.InvalidWebhookException;
-import com.dezxxx.webhook.mapper.FakePaymentProviderMapper;
 import com.dezxxx.webhook.rest.FakePaymentProviderAdapterRestControllerV1;
-import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -21,7 +19,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.ResponseEntity;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("FakePaymentProviderAdapterRestControllerV1: a webhook without our ids never reaches Kafka")
+@DisplayName("FakePaymentProviderAdapterRestControllerV1: a notification without a payment key never reaches Kafka")
 class FakePaymentProviderAdapterRestControllerV1Test {
 
     private static final Long WEBHOOK_ID = 7L;
@@ -37,41 +35,38 @@ class FakePaymentProviderAdapterRestControllerV1Test {
     }
 
     @Test
-    @DisplayName("given a transaction webhook with both ids, when receiving it, then 200 after the adapter applied it")
-    void appliesTransactionWebhook() {
+    @DisplayName("given a deposit notification with a payment key, when receiving it, then 200 after the adapter published it")
+    void publishesTransactionNotification() {
         // given
-        StatusUpdateDto update = webhook(UUID.randomUUID().toString(), Map.of(FakePaymentProviderMapper.USER_ID,
-                UUID.randomUUID().toString()));
+        StatusUpdateDto update = notification(UUID.randomUUID().toString());
 
         // when
         ResponseEntity<Void> response = controller.receiveTransactionOutcome(WEBHOOK_ID, update);
 
         // then
         assertThat(response.getStatusCode().value()).isEqualTo(200);
-        verify(adapter).applyTransactionOutcome(WEBHOOK_ID, update);
+        verify(adapter).publishTransactionOutcome(WEBHOOK_ID, update);
     }
 
     @Test
-    @DisplayName("given a payout webhook with both ids, when receiving it, then 200 after the adapter applied it")
-    void appliesPayoutWebhook() {
+    @DisplayName("given a payout notification with a payment key, when receiving it, then 200 after the adapter published it")
+    void publishesPayoutNotification() {
         // given
-        StatusUpdateDto update = webhook(UUID.randomUUID().toString(), Map.of(FakePaymentProviderMapper.USER_ID,
-                UUID.randomUUID().toString()));
+        StatusUpdateDto update = notification(UUID.randomUUID().toString());
 
         // when
         ResponseEntity<Void> response = controller.receivePayoutOutcome(WEBHOOK_ID, update);
 
         // then
         assertThat(response.getStatusCode().value()).isEqualTo(200);
-        verify(adapter).applyPayoutOutcome(WEBHOOK_ID, update);
+        verify(adapter).publishPayoutOutcome(WEBHOOK_ID, update);
     }
 
     @Test
     @DisplayName("given externalId that is not a UUID, when receiving, then InvalidWebhookException naming externalId")
     void refusesForeignExternalId() {
         // given
-        StatusUpdateDto update = webhook("order-42", Map.of(FakePaymentProviderMapper.USER_ID,
-                UUID.randomUUID().toString()));
+        StatusUpdateDto update = notification("order-42");
 
         // when, then
         assertThatThrownBy(() -> controller.receiveTransactionOutcome(WEBHOOK_ID, update))
@@ -81,45 +76,18 @@ class FakePaymentProviderAdapterRestControllerV1Test {
     }
 
     @Test
-    @DisplayName("given no metadata, when receiving, then InvalidWebhookException naming metadata.userId")
-    void refusesMissingMetadata() {
-        // given
-        StatusUpdateDto update = webhook(UUID.randomUUID().toString(), null);
-
-        // when, then
-        assertThatThrownBy(() -> controller.receivePayoutOutcome(WEBHOOK_ID, update))
-                .isInstanceOf(InvalidWebhookException.class)
-                .hasMessageStartingWith("metadata.userId");
-        verifyNoInteractions(adapter);
-    }
-
-    @Test
-    @DisplayName("given userId that is not a UUID, when receiving, then InvalidWebhookException")
-    void refusesBrokenUserId() {
-        // given
-        StatusUpdateDto update = webhook(UUID.randomUUID().toString(), Map.of(FakePaymentProviderMapper.USER_ID, "bob"));
-
-        // when, then
-        assertThatThrownBy(() -> controller.receiveTransactionOutcome(WEBHOOK_ID, update))
-                .isInstanceOf(InvalidWebhookException.class);
-        verifyNoInteractions(adapter);
-    }
-
-    @Test
     @DisplayName("given no externalId, when receiving, then InvalidWebhookException")
     void refusesMissingExternalId() {
         // given
-        StatusUpdateDto update = webhook(null, Map.of(FakePaymentProviderMapper.USER_ID, UUID.randomUUID().toString()));
+        StatusUpdateDto update = notification(null);
 
         // when, then
-        assertThatThrownBy(() -> controller.receiveTransactionOutcome(WEBHOOK_ID, update))
+        assertThatThrownBy(() -> controller.receivePayoutOutcome(WEBHOOK_ID, update))
                 .isInstanceOf(InvalidWebhookException.class);
         verifyNoInteractions(adapter);
     }
 
-    private static StatusUpdateDto webhook(String externalId, Map<String, String> metadata) {
-        return new StatusUpdateDto(UUID.randomUUID(), StatusUpdateDto.StatusEnum.SUCCESS)
-                .externalId(externalId)
-                .metadata(metadata);
+    private static StatusUpdateDto notification(String externalId) {
+        return new StatusUpdateDto(UUID.randomUUID(), StatusUpdateDto.StatusEnum.SUCCESS).externalId(externalId);
     }
 }

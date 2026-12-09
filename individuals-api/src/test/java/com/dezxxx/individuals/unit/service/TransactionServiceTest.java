@@ -13,15 +13,24 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.dezxxx.individuals.api.model.DepositInitRequestDto;
 import com.dezxxx.individuals.api.model.TransferInitUserRequestDto;
 import com.dezxxx.individuals.error.ApiException;
 import com.dezxxx.individuals.error.ErrorCode;
 import com.dezxxx.individuals.gateway.currency.CurrencyRateServiceClient;
+import com.dezxxx.individuals.gateway.payment.PaymentClient;
+import com.dezxxx.individuals.gateway.person.PersonClient;
 import com.dezxxx.individuals.gateway.transaction.TransactionClient;
 import com.dezxxx.individuals.gateway.transaction.TransactionSearch;
+import com.dezxxx.individuals.mapper.TransactionMapper;
+import com.dezxxx.individuals.metrics.AuthMetrics;
 import com.dezxxx.individuals.service.TransactionService;
+import com.dezxxx.payment.client.model.CreatePaymentRequestDto;
+import com.dezxxx.payment.client.model.PaymentDto;
+import com.dezxxx.payment.client.model.PaymentMethodDto;
+import com.dezxxx.payment.client.model.PaymentStatusDto;
+import com.dezxxx.payment.client.model.PaymentTypeDto;
 import com.dezxxx.transaction.client.model.DepositConfirmRequestDto;
-import com.dezxxx.transaction.client.model.DepositInitRequestDto;
 import com.dezxxx.transaction.client.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.client.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.client.model.TransactionStatusDto;
@@ -42,6 +51,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -58,7 +68,16 @@ class TransactionServiceTest {
 
     private static final UUID TRANSACTION_ID = UUID.fromString("7c9e6679-7425-40de-944b-e07fc1f90ae7");
 
+    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
+
+    private static final UUID CARD = UUID.fromString("00000000-0000-0000-0000-000000000002");
+
+    private static final String UKR = "UKR";
+
     private static final BigDecimal AMOUNT = new BigDecimal("100.00");
+
+    // the deposit amount with a 2.50 fee: what the provider charges and what the method limits are compared with
+    private static final BigDecimal TOTAL = new BigDecimal("102.50");
 
     private static final BigDecimal CONVERSION_AMOUNT = new BigDecimal("150.00");
 
@@ -74,33 +93,223 @@ class TransactionServiceTest {
     @Mock
     private CurrencyRateServiceClient currencyRateServiceClient;
 
+    @Mock
+    private PersonClient personClient;
+
+    @Mock
+    private PaymentClient paymentClient;
+
+    @Spy
+    private TransactionMapper transactionMapper;
+
+    @Mock
+    private AuthMetrics metrics;
+
     @InjectMocks
     private TransactionService transactionService;
 
     @Test
-    @DisplayName("given a token, when initialising a deposit, then the terms come for the token's user_uid")
-    void initDepositForTokenUser() {
+    @DisplayName("given the method fits the total, when initialising a deposit, then transaction-service gets the user's country and the terms reach the client")
+    void initDepositWithCountry() {
         // given
-        DepositInitRequestDto request = new DepositInitRequestDto(WALLET_UID, AMOUNT);
-        when(transactionClient.initDeposit(USER_UID, request)).thenReturn(Mono.just(terms()));
+        when(personClient.findCountry(USER_UID)).thenReturn(Mono.just(UKR));
+        when(transactionClient.initDeposit(eq(USER_UID), any())).thenReturn(Mono.just(terms()));
+        when(paymentClient.getPaymentMethods("UAH", UKR)).thenReturn(Mono.just(List.of(card("10.00", "5000.00"))));
 
         // when / then
-        StepVerifier.create(transactionService.initDeposit(accessToken(), request))
-                .assertNext(terms -> assertThat(terms.getOfferToken()).isEqualTo(OFFER_TOKEN))
+        StepVerifier.create(transactionService.initDeposit(accessToken(), depositInit()))
+                .assertNext(terms -> {
+                    assertThat(terms.getOfferToken()).isEqualTo(OFFER_TOKEN);
+                    assertThat(terms.getTotal()).isEqualByComparingTo(TOTAL);
+                })
+                .verifyComplete();
+        ArgumentCaptor<com.dezxxx.transaction.client.model.DepositInitRequestDto> sent =
+                ArgumentCaptor.forClass(com.dezxxx.transaction.client.model.DepositInitRequestDto.class);
+        verify(transactionClient).initDeposit(eq(USER_UID), sent.capture());
+        assertThat(sent.getValue().getCountry()).isEqualTo(UKR);
+        assertThat(sent.getValue().getPaymentMethodId()).isEqualTo(CARD);
+    }
+
+    @Test
+    @DisplayName("given the amount fits the method but the total with the fee does not, when initialising a deposit, then 409 PAYMENT_METHOD_NOT_APPLICABLE")
+    void totalWithFeeOverTheLimit() {
+        // given
+        when(personClient.findCountry(USER_UID)).thenReturn(Mono.just(UKR));
+        when(transactionClient.initDeposit(eq(USER_UID), any())).thenReturn(Mono.just(terms()));
+        when(paymentClient.getPaymentMethods("UAH", UKR)).thenReturn(Mono.just(List.of(card("10.00", "101.00"))));
+
+        // when / then
+        StepVerifier.create(transactionService.initDeposit(accessToken(), depositInit()))
+                .expectErrorSatisfies(error -> assertThat(((ApiException) error).getErrorCode())
+                        .isEqualTo(ErrorCode.PAYMENT_METHOD_NOT_APPLICABLE))
+                .verify();
+    }
+
+    @Test
+    @DisplayName("given the chosen method is not among the user's, when initialising a deposit, then 409 PAYMENT_METHOD_NOT_APPLICABLE")
+    void methodNotInTheList() {
+        // given
+        when(personClient.findCountry(USER_UID)).thenReturn(Mono.just(UKR));
+        when(transactionClient.initDeposit(eq(USER_UID), any())).thenReturn(Mono.just(terms()));
+        when(paymentClient.getPaymentMethods("UAH", UKR)).thenReturn(Mono.just(List.of()));
+
+        // when / then
+        StepVerifier.create(transactionService.initDeposit(accessToken(), depositInit()))
+                .expectErrorSatisfies(error -> assertThat(((ApiException) error).getErrorCode())
+                        .isEqualTo(ErrorCode.PAYMENT_METHOD_NOT_APPLICABLE))
+                .verify();
+    }
+
+    @Test
+    @DisplayName("given the payment is created, when confirming a deposit, then PENDING, and payment-service got the key, the total, the method and the country from the confirm answer")
+    void depositPaymentCreated() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any())).thenReturn(Mono.just(payment(PaymentStatusDto.PENDING)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING))
+                .verifyComplete();
+        CreatePaymentRequestDto sent = sentPayment();
+        assertThat(sent.getPaymentKey()).isEqualTo(PAYMENT_KEY);
+        assertThat(sent.getUserUid()).isEqualTo(USER_UID);
+        assertThat(sent.getType()).isEqualTo(PaymentTypeDto.DEPOSIT);
+        assertThat(sent.getAmount()).isEqualByComparingTo(TOTAL);
+        assertThat(sent.getCurrencyCode()).isEqualTo("UAH");
+        assertThat(sent.getPaymentMethodId()).isEqualTo(CARD);
+        assertThat(sent.getCountry()).isEqualTo(UKR);
+        verify(transactionClient, never()).cancelTransaction(any(), any());
+    }
+
+    @Test
+    @DisplayName("given payment-service fails, when confirming a deposit, then the transaction is cancelled once and comes back FAILED")
+    void paymentNotCreatedCancels() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any()))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+        when(transactionClient.cancelTransaction(USER_UID, TRANSACTION_ID))
+                .thenReturn(Mono.just(confirmed(TransactionStatusDto.FAILED)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.FAILED))
+                .verifyComplete();
+        verify(transactionClient, times(1)).cancelTransaction(USER_UID, TRANSACTION_ID);
+        verify(metrics).compensationDone();
+    }
+
+    @Test
+    @DisplayName("given payment-service returns the payment FAILED, when confirming a deposit, then the transaction is cancelled")
+    void failedPaymentCancels() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any())).thenReturn(Mono.just(payment(PaymentStatusDto.FAILED)));
+        when(transactionClient.cancelTransaction(USER_UID, TRANSACTION_ID))
+                .thenReturn(Mono.just(confirmed(TransactionStatusDto.FAILED)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.FAILED))
                 .verifyComplete();
     }
 
     @Test
-    @DisplayName("given a token, when confirming a deposit, then the transaction is confirmed for the token's user_uid")
-    void confirmDepositForTokenUser() {
+    @DisplayName("given the outcome came before the cancel, when the cancel answers TRANSACTION_NOT_CANCELLABLE, then the transaction is read and returned as it is")
+    void outcomeBeforeCancel() {
         // given
         DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
-        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmed()));
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any()))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+        when(transactionClient.cancelTransaction(USER_UID, TRANSACTION_ID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.TRANSACTION_NOT_CANCELLABLE)));
+        when(transactionClient.getTransactionStatus(USER_UID, TRANSACTION_ID)).thenReturn(Mono.just(status()));
 
         // when / then
         StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
-                .assertNext(confirmed -> assertThat(confirmed.getTransactionId()).isEqualTo(TRANSACTION_ID))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.COMPLETED))
                 .verifyComplete();
+        verify(metrics, never()).compensationFailed();
+    }
+
+    @Test
+    @DisplayName("given the cancel fails too, when confirming a deposit, then 503 PAYMENT_NOT_COMPENSATED and the failure is counted")
+    void cancelFails() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any()))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+        when(transactionClient.cancelTransaction(USER_UID, TRANSACTION_ID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
+                .expectErrorSatisfies(error -> assertThat(((ApiException) error).getErrorCode())
+                        .isEqualTo(ErrorCode.PAYMENT_NOT_COMPENSATED))
+                .verify();
+        verify(metrics).compensationFailed();
+        verify(transactionClient, times(1)).cancelTransaction(USER_UID, TRANSACTION_ID);
+    }
+
+    @Test
+    @DisplayName("given a repeated confirm of a finished transaction, when confirming a deposit, then it is returned and payment-service is not called")
+    void finishedTransactionReturnedAsIs() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request))
+                .thenReturn(Mono.just(confirmedDeposit().status(TransactionStatusDto.COMPLETED)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.COMPLETED))
+                .verifyComplete();
+        verifyNoInteractions(paymentClient);
+    }
+
+    @Test
+    @DisplayName("given the client leaves while the payment is being created, when the request is cancelled, then the transaction is cancelled")
+    void clientLeavesCancels() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any())).thenReturn(Mono.never());
+        when(transactionClient.cancelTransaction(USER_UID, TRANSACTION_ID))
+                .thenReturn(Mono.just(confirmed(TransactionStatusDto.FAILED)));
+
+        // when: the chain is waiting for payment-service, and the subscription is dropped
+        transactionService.confirmDeposit(accessToken(), request).subscribe().dispose();
+
+        // then
+        verify(transactionClient).cancelTransaction(USER_UID, TRANSACTION_ID);
+    }
+
+    @Test
+    @DisplayName("given a withdrawal, when confirming it, then the payout goes to payment-service as WITHDRAWAL without a method or a country")
+    void withdrawalPaymentHasNoMethod() {
+        // given
+        WithdrawalConfirmRequestDto request = new WithdrawalConfirmRequestDto(OFFER_TOKEN);
+        TransactionConfirmResponseDto confirmedWithdrawal = confirmed(TransactionStatusDto.PENDING)
+                .paymentKey(PAYMENT_KEY)
+                .amount(AMOUNT)
+                .currencyCode("UAH");
+        when(transactionClient.confirmWithdrawal(USER_UID, request)).thenReturn(Mono.just(confirmedWithdrawal));
+        when(paymentClient.createPayment(any())).thenReturn(Mono.just(payment(PaymentStatusDto.PENDING)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmWithdrawal(accessToken(), request))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING))
+                .verifyComplete();
+        CreatePaymentRequestDto sent = sentPayment();
+        assertThat(sent.getType()).isEqualTo(PaymentTypeDto.WITHDRAWAL);
+        assertThat(sent.getAmount()).isEqualByComparingTo(AMOUNT);
+        assertThat(sent.getPaymentMethodId()).isNull();
+        assertThat(sent.getCountry()).isNull();
     }
 
     @Test
@@ -112,19 +321,6 @@ class TransactionServiceTest {
 
         // when / then
         StepVerifier.create(transactionService.initWithdrawal(accessToken(), request))
-                .expectNextCount(1)
-                .verifyComplete();
-    }
-
-    @Test
-    @DisplayName("given a token, when confirming a withdrawal, then the transaction is confirmed for the token's user_uid")
-    void confirmWithdrawalForTokenUser() {
-        // given
-        WithdrawalConfirmRequestDto request = new WithdrawalConfirmRequestDto(OFFER_TOKEN);
-        when(transactionClient.confirmWithdrawal(USER_UID, request)).thenReturn(Mono.just(confirmed()));
-
-        // when / then
-        StepVerifier.create(transactionService.confirmWithdrawal(accessToken(), request))
                 .expectNextCount(1)
                 .verifyComplete();
     }
@@ -343,14 +539,56 @@ class TransactionServiceTest {
     }
 
     private static TransactionInitResponseDto terms() {
-        return new TransactionInitResponseDto(AMOUNT, new BigDecimal("1.00"), new BigDecimal("101.00"),
-                OffsetDateTime.parse("2026-10-29T12:05:00Z"), OFFER_TOKEN);
+        return new TransactionInitResponseDto()
+                .amount(AMOUNT)
+                .fee(new BigDecimal("2.50"))
+                .total(TOTAL)
+                .currencyCode("UAH")
+                .expiresAt(OffsetDateTime.parse("2026-10-29T12:05:00Z"))
+                .offerToken(OFFER_TOKEN);
+    }
+
+    private static DepositInitRequestDto depositInit() {
+        return new DepositInitRequestDto().walletUid(WALLET_UID).amount(AMOUNT).paymentMethodId(CARD);
+    }
+
+    private static PaymentMethodDto card(String minAmount, String maxAmount) {
+        return new PaymentMethodDto()
+                .uid(CARD)
+                .code("CARD")
+                .name("Bank card")
+                .currencyCode("UAH")
+                .minAmount(new BigDecimal(minAmount))
+                .maxAmount(new BigDecimal(maxAmount));
     }
 
     private static TransactionConfirmResponseDto confirmed() {
-        return new TransactionConfirmResponseDto(TRANSACTION_ID, TransactionStatusDto.PENDING);
+        return confirmed(TransactionStatusDto.PENDING);
     }
 
+    private static TransactionConfirmResponseDto confirmed(TransactionStatusDto status) {
+        return new TransactionConfirmResponseDto().transactionId(TRANSACTION_ID).status(status);
+    }
+
+    // the confirm answer of a deposit: the key and the total the provider charges, the method and the country
+    private static TransactionConfirmResponseDto confirmedDeposit() {
+        return confirmed(TransactionStatusDto.PENDING)
+                .paymentKey(PAYMENT_KEY)
+                .amount(TOTAL)
+                .currencyCode("UAH")
+                .paymentMethodId(CARD)
+                .country(UKR);
+    }
+
+    private static PaymentDto payment(PaymentStatusDto status) {
+        return new PaymentDto().paymentId(UUID.randomUUID()).paymentKey(PAYMENT_KEY).status(status);
+    }
+
+    private CreatePaymentRequestDto sentPayment() {
+        ArgumentCaptor<CreatePaymentRequestDto> sent = ArgumentCaptor.forClass(CreatePaymentRequestDto.class);
+        verify(paymentClient).createPayment(sent.capture());
+        return sent.getValue();
+    }
     private static TransactionStatusResponseDto status() {
         return new TransactionStatusResponseDto(TRANSACTION_ID, TransactionTypeDto.DEPOSIT, TransactionStatusDto.COMPLETED,
                 WALLET_UID, AMOUNT, OffsetDateTime.parse("2026-10-26T12:00:00Z"));

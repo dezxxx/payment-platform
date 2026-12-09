@@ -13,10 +13,10 @@ public interface ProviderWebhookRepository extends JpaRepository<ProviderWebhook
     @Modifying
     @Query(value = """
             UPDATE provider_webhooks
-            SET transaction_id = :transactionId, provider_operation_id = :providerOperationId, outcome = :outcome
+            SET payment_key = :paymentKey, provider_operation_id = :providerOperationId, outcome = :outcome
             WHERE id = :id
             """, nativeQuery = true)
-    int recordParsed(Long id, UUID transactionId, UUID providerOperationId, String outcome);
+    int recordParsed(Long id, UUID paymentKey, UUID providerOperationId, String outcome);
 
     @Transactional
     @Modifying

@@ -172,7 +172,7 @@ components:
           example: 10.00
         maxAmount:
           type: number
-          example: 100000.00
+          example: 10000.00
 
     CreatePaymentRequest:
       type: object
@@ -216,7 +216,7 @@ components:
         paymentId:
           type: string
           format: uuid
-          description: The payment's own id, created by payment-service (column payments.uid)
+          description: The payment's own id, created by payment-service (column payments.payment_id)
         paymentKey:
           type: string
           format: uuid

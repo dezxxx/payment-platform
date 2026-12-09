@@ -29,7 +29,7 @@ public class ProviderWebhook {
 
     private boolean signatureValid;
 
-    private UUID transactionId;
+    private UUID paymentKey;
 
     private UUID providerOperationId;
 

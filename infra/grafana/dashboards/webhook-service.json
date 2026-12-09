@@ -14,38 +14,6 @@
   },
   "panels": [
     {
-      "id": 1,
-      "type": "timeseries",
-      "title": "Bank answers per minute, by operation and result",
-      "description": "accepted: the outcome comes by webhook; refused: the bank said 400; unavailable: 401, no connection or open breaker; unknown: timeout or 5xx. Retries are counted too.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 0
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "fillOpacity": 10
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (operation, result) (increase(webhook_bank_calls_total{job=\"webhook-service\"}[1m]))",
-          "legendFormat": "{{operation}} {{result}}"
-        }
-      ]
-    },
-    {
       "id": 2,
       "type": "timeseries",
       "title": "Webhooks received per minute, by path and status",
@@ -57,7 +25,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
+        "x": 0,
         "y": 0
       },
       "fieldConfig": {
@@ -78,38 +46,6 @@
       ]
     },
     {
-      "id": 3,
-      "type": "timeseries",
-      "title": "Breaker towards the bank",
-      "description": "1 while the state holds: closed is normal, open means no call goes to the bank for 30 s.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "fillOpacity": 10
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "max by (state) (resilience4j_circuitbreaker_state{job=\"webhook-service\", name=\"bank\"})",
-          "legendFormat": "{{state}}"
-        }
-      ]
-    },
-    {
       "id": 4,
       "type": "timeseries",
       "title": "Outcomes published per second, by topic",
@@ -122,7 +58,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 8
+        "y": 0
       },
       "fieldConfig": {
         "defaults": {
@@ -142,10 +78,42 @@
       ]
     },
     {
-      "id": 5,
+      "id": 13,
       "type": "timeseries",
-      "title": "Consumer lag, by topic",
-      "description": "Deposit and withdrawal requests waiting in Kafka; grows while the bank is slow or retried.",
+      "title": "Outcomes published per minute, by operation and status",
+      "description": "A signed notification of the provider that became PaymentStatusUpdated in Kafka; DEPOSIT from /webhook/transaction, WITHDRAWAL from /webhook/payout.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (operation, status) (increase(webhook_outcomes_published_total{job=\"webhook-service\"}[1m]))",
+          "legendFormat": "{{operation}} {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Outcomes not published, per 5 minutes",
+      "description": "Kafka did not confirm the event: the provider got 503 and repeats the notification.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -168,8 +136,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (topic) (kafka_consumer_fetch_manager_records_lag_max{job=\"webhook-service\"})",
-          "legendFormat": "{{topic}}"
+          "expr": "sum by (operation) (increase(webhook_outcomes_not_published_total{job=\"webhook-service\"}[5m]))",
+          "legendFormat": "{{operation}}"
         }
       ]
     },
@@ -211,10 +179,10 @@
       ]
     },
     {
-      "id": 7,
+      "id": 15,
       "type": "stat",
-      "title": "PROVIDER_UNAVAILABLE",
-      "description": "Operations failed because the bank stayed unavailable, last hour.",
+      "title": "Outcomes published",
+      "description": "Since the start.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -237,10 +205,6 @@
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
           }
@@ -262,16 +226,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(webhook_bank_unavailable_failures_total{job=\"webhook-service\"}[1h])) or vector(0)",
+          "expr": "sum(webhook_outcomes_published_total{job=\"webhook-service\"}) or vector(0)",
           "instant": true
         }
       ]
     },
     {
-      "id": 8,
+      "id": 9,
       "type": "stat",
-      "title": "Dead letters",
-      "description": "Requests in deposit-requested-dlt and withdrawal-requested-dlt, last hour: a person checks the bank.",
+      "title": "Webhooks rejected",
+      "description": "Wrong signature or body too large, last hour.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -319,16 +283,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(webhook_events_dead_letter_total{job=\"webhook-service\"}[1h])) or vector(0)",
+          "expr": "sum(increase(webhook_rejected_total{job=\"webhook-service\"}[1h])) or vector(0)",
           "instant": true
         }
       ]
     },
     {
-      "id": 9,
+      "id": 16,
       "type": "stat",
-      "title": "Webhooks rejected",
-      "description": "Wrong signature or body too large, last hour.",
+      "title": "Not published",
+      "description": "Notifications answered 503; each one is repeated by the provider.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -376,16 +340,16 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(webhook_rejected_total{job=\"webhook-service\"}[1h])) or vector(0)",
+          "expr": "sum(webhook_outcomes_not_published_total{job=\"webhook-service\"}) or vector(0)",
           "instant": true
         }
       ]
     },
     {
-      "id": 10,
+      "id": 17,
       "type": "stat",
-      "title": "Consumer lag now",
-      "description": "Largest lag of one partition.",
+      "title": "Firing alerts",
+      "description": "Alerts of webhook-service firing now.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -411,7 +375,7 @@
               },
               {
                 "color": "red",
-                "value": 100
+                "value": 1
               }
             ]
           }
@@ -433,7 +397,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(kafka_consumer_fetch_manager_records_lag_max{job=\"webhook-service\"} >= 0) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\", alertname=~\"OutcomeNotPublished|WebhookSignatureRejected\"}) or vector(0)",
           "instant": true
         }
       ]

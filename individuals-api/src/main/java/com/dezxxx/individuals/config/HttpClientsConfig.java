@@ -2,6 +2,7 @@ package com.dezxxx.individuals.config;
 
 import com.dezxxx.currency.client.api.CurrencyRateApi;
 import com.dezxxx.individuals.gateway.keycloak.client.KeycloakClient;
+import com.dezxxx.payment.client.api.PaymentsApi;
 import com.dezxxx.person.client.api.IndividualsApi;
 import com.dezxxx.transaction.client.api.TransactionsApi;
 import com.dezxxx.transaction.client.api.WalletsApi;
@@ -26,7 +27,8 @@ import reactor.netty.http.client.HttpClient;
 @EnableConfigurationProperties({KeycloakProperties.class,
                                 PersonServiceProperties.class,
                                 TransactionServiceProperties.class,
-                                CurrencyRateServiceProperties.class})
+                                CurrencyRateServiceProperties.class,
+                                PaymentServiceProperties.class})
 public class HttpClientsConfig {
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
@@ -57,9 +59,22 @@ public class HttpClientsConfig {
         return serviceWebClient(builder, properties.baseUrl(), properties.responseTimeout(), keycloakClient);
     }
 
+    // its own connect timeout: a payment-service that does not accept the connection is a payment not created
+    @Bean
+    WebClient paymentWebClient(WebClient.Builder builder, PaymentServiceProperties properties,
+                               KeycloakClient keycloakClient) {
+        return serviceWebClient(builder, properties.baseUrl(), properties.connectTimeout(),
+                properties.responseTimeout(), keycloakClient);
+    }
+
     @Bean
     CurrencyRateApi currencyRateApi(WebClient currencyRateWebClient) {
         return client(currencyRateWebClient, CurrencyRateApi.class);
+    }
+
+    @Bean
+    PaymentsApi paymentsApi(WebClient paymentWebClient) {
+        return client(paymentWebClient, PaymentsApi.class);
     }
 
     @Bean
@@ -87,9 +102,14 @@ public class HttpClientsConfig {
 
     private static WebClient serviceWebClient(WebClient.Builder builder, String baseUrl, Duration responseTimeout,
                                               KeycloakClient keycloakClient) {
+        return serviceWebClient(builder, baseUrl, CONNECT_TIMEOUT, responseTimeout, keycloakClient);
+    }
+
+    private static WebClient serviceWebClient(WebClient.Builder builder, String baseUrl, Duration connectTimeout,
+                                              Duration responseTimeout, KeycloakClient keycloakClient) {
         return builder
                 .baseUrl(baseUrl)
-                .clientConnector(connector(responseTimeout))
+                .clientConnector(connector(connectTimeout, responseTimeout))
                 .filter(serviceToken(keycloakClient))
                 .build();
     }
@@ -109,7 +129,8 @@ public class HttpClientsConfig {
                 .createClient(api);
     }
 
-    // person-service, transaction-service and currency-rate-service let in only a token with the realm role SERVICE:
+    // person-service, transaction-service, currency-rate-service and payment-service let in only a token with
+    // the realm role SERVICE:
     // the service account token of individuals-api, the one KeycloakClient already caches for the Admin API
     private static ExchangeFilterFunction serviceToken(KeycloakClient keycloakClient) {
         return (request, next) -> keycloakClient.adminLogin()
@@ -118,8 +139,12 @@ public class HttpClientsConfig {
     }
 
     private static ReactorClientHttpConnector connector(Duration responseTimeout) {
+        return connector(CONNECT_TIMEOUT, responseTimeout);
+    }
+
+    private static ReactorClientHttpConnector connector(Duration connectTimeout, Duration responseTimeout) {
         HttpClient httpClient = HttpClient.create()
-                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) CONNECT_TIMEOUT.toMillis())
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) connectTimeout.toMillis())
                 .responseTimeout(responseTimeout);
         return new ReactorClientHttpConnector(httpClient);
     }

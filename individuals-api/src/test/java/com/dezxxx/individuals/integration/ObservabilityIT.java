@@ -64,7 +64,11 @@ class ObservabilityIT extends IntegrationTest {
         register(freshEmail("it-obs-001"));
 
         // when
-        String scrape = client.get()
+        // the scrape of every meter is bigger than the default 256 KB buffer
+        String scrape = client.mutate()
+                .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(1024 * 1024))
+                .build()
+                .get()
                 .uri(PROMETHEUS_PATH)
                 .exchange()
                 .expectStatus().isOk()

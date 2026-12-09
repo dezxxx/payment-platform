@@ -65,3 +65,9 @@ docs-local/
 # except the problems map written for the reviewer.
 *.ru.md
 !docs/quests/30-problems-map.ru.md
+
+# IDE HTTP request files are local
+*.http
+
+# the platform merchant of a local stand, with its secrets
+fake-payment-provider/src/main/resources/db/seed-local/

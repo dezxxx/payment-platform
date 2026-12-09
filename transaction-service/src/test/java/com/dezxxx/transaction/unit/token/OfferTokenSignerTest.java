@@ -36,6 +36,9 @@ class OfferTokenSignerTest {
             new BigDecimal("0.50"),
             new BigDecimal("0.01994710"),
             new BigDecimal("1.99"),
+            "UAH",
+            null,
+            null,
             Instant.parse("2026-10-29T12:05:00Z"),
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
 
@@ -52,6 +55,24 @@ class OfferTokenSignerTest {
 
         // then
         assertThat(terms).isEqualTo(TERMS);
+    }
+
+    @Test
+    @DisplayName("given deposit terms with the payment method and the country, when the token is read back, then both come back")
+    void sealsMethodAndCountry() {
+        // given
+        UUID card = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        OfferTerms deposit = new OfferTerms(TERMS.requestId(), TERMS.userUid(), TransactionPaymentType.DEPOSIT,
+                TERMS.walletUid(), null, new BigDecimal("100.00"), new BigDecimal("2.50"), null, null, "UAH", card,
+                "UKR", TERMS.expiresAt(), null);
+
+        // when
+        OfferTerms terms = signer.readVerified(signer.issue(deposit));
+
+        // then
+        assertThat(terms.paymentMethodId()).isEqualTo(card);
+        assertThat(terms.country()).isEqualTo("UKR");
+        assertThat(terms.currencyCode()).isEqualTo("UAH");
     }
 
     @Test

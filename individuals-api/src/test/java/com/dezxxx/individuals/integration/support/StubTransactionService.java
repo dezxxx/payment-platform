@@ -5,6 +5,8 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import reactor.core.publisher.Mono;
@@ -28,6 +30,9 @@ public final class StubTransactionService {
 
     private final AtomicReference<Answer> walletsAnswer = new AtomicReference<>();
 
+    // the saga calls confirm, then cancel and maybe the status: each path may need its own answer
+    private final Map<String, Answer> answersByPathEnd = new ConcurrentHashMap<>();
+
     private DisposableServer server;
 
     public void start() {
@@ -37,7 +42,7 @@ public final class StubTransactionService {
                     received.add(new Received(request.method().name(), request.uri(),
                             request.requestHeaders().get("X-User-Uid"),
                             request.requestHeaders().get(HttpHeaderNames.AUTHORIZATION), body));
-                    Answer next = isWalletList(request) && walletsAnswer.get() != null ? walletsAnswer.get() : answer.get();
+                    Answer next = answerFor(request);
                     return Mono.delay(next.delay())
                             .then(response.status(HttpResponseStatus.valueOf(next.status()))
                                     .header(HttpHeaderNames.CONTENT_TYPE, next.contentType())
@@ -55,6 +60,7 @@ public final class StubTransactionService {
         received.clear();
         answer.set(EMPTY_LIST);
         walletsAnswer.set(null);
+        answersByPathEnd.clear();
     }
 
     public void answer(int status, String json) {
@@ -75,8 +81,28 @@ public final class StubTransactionService {
         walletsAnswer.set(new Answer(200, "application/json", json, Duration.ZERO));
     }
 
+    public void answerPathEndingWith(String pathEnd, int status, String json) {
+        answersByPathEnd.put(pathEnd, new Answer(status, "application/json", json, Duration.ZERO));
+    }
+
+    public void answerProblemPathEndingWith(String pathEnd, int status, String error) {
+        answersByPathEnd.put(pathEnd, new Answer(status, "application/problem+json",
+                "{\"status\":" + status + ",\"error\":\"" + error + "\",\"details\":[]}", Duration.ZERO));
+    }
+
     public List<Received> received() {
         return List.copyOf(received);
+    }
+
+    private Answer answerFor(HttpServerRequest request) {
+        if (isWalletList(request) && walletsAnswer.get() != null) {
+            return walletsAnswer.get();
+        }
+        return answersByPathEnd.entrySet().stream()
+                .filter(byPath -> request.uri().endsWith(byPath.getKey()))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElse(answer.get());
     }
 
     private static boolean isWalletList(HttpServerRequest request) {

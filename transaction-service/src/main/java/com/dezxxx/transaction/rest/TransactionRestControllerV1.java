@@ -62,6 +62,11 @@ public class TransactionRestControllerV1 implements TransactionsApi {
     }
 
     @Override
+    public ResponseEntity<TransactionConfirmResponseDto> cancelTransaction(UUID xUserUid, UUID transactionId) {
+        return ResponseEntity.ok(transactionService.cancelTransaction(xUserUid, transactionId));
+    }
+
+    @Override
     public ResponseEntity<TransactionStatusResponseDto> getTransactionStatus(UUID xUserUid, UUID transactionId) {
         return ResponseEntity.ok(transactionService.getTransactionStatus(xUserUid, transactionId));
     }

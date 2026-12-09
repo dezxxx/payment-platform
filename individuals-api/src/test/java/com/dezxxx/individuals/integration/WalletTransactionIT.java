@@ -182,7 +182,8 @@ class WalletTransactionIT extends IntegrationTest {
             + " the token")
     void offerTokenGoesToTransactionService() {
         // given
-        TRANSACTION_SERVICE.answer(200, "{\"transactionId\":\"%s\",\"status\":\"PENDING\"}".formatted(WALLET_UID));
+        TRANSACTION_SERVICE.answer(200, ("{\"transactionId\":\"%s\",\"status\":\"PENDING\",\"paymentKey\":\"%s\",\"amount\":50.00,"
+                + "\"currencyCode\":\"UAH\"}").formatted(WALLET_UID, UUID.randomUUID()));
 
         // when
         confirmWithdrawal().expectStatus().isOk();

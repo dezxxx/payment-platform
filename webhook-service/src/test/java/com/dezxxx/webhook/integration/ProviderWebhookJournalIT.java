@@ -14,20 +14,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-@DisplayName("bank → provider_webhooks: every webhook is a row, rejected ones too, with the answer it got")
+@DisplayName("provider → provider_webhooks: every webhook is a row, rejected ones too, with the answer it got")
 class ProviderWebhookJournalIT extends IntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("given a signed SUCCESS, when the bank sends it, then the row keeps the body, our ids, the outcome and the answer 200")
+    @DisplayName("given a signed SUCCESS, when the provider sends it, then the row keeps the body, the payment key, the outcome and the answer 200")
     void acceptedWebhookIsRecorded() {
         // given
-        UUID transactionId = UUID.randomUUID();
+        UUID paymentKey = UUID.randomUUID();
         UUID providerOperationId = UUID.randomUUID();
-        String body = "{\"id\":\"" + providerOperationId + "\",\"status\":\"SUCCESS\",\"externalId\":\""
-                + transactionId + "\",\"metadata\":{\"userId\":\"" + UUID.randomUUID() + "\"}}";
+        String body = statusUpdate(providerOperationId, "SUCCESS", paymentKey, null);
         String signature = bankSignature(body);
 
         // when
@@ -38,7 +37,7 @@ class ProviderWebhookJournalIT extends IntegrationTest {
                 .containsEntry("path", "/webhook/transaction")
                 .containsEntry("body", body)
                 .containsEntry("signature_valid", true)
-                .containsEntry("transaction_id", transactionId)
+                .containsEntry("payment_key", paymentKey)
                 .containsEntry("provider_operation_id", providerOperationId)
                 .containsEntry("outcome", "SUCCESS")
                 .containsEntry("response_status", 200)
@@ -49,7 +48,7 @@ class ProviderWebhookJournalIT extends IntegrationTest {
     @DisplayName("given a wrong signature, when it is sent, then the row keeps the body, signature_valid false and the answer 401 with its reason")
     void wrongSignatureIsRecorded() {
         // given
-        String body = statusUpdate("SUCCESS", UUID.randomUUID(), UUID.randomUUID());
+        String body = statusUpdate(UUID.randomUUID(), "SUCCESS", UUID.randomUUID(), null);
         String signature = randomSignature();
 
         // when
@@ -59,17 +58,16 @@ class ProviderWebhookJournalIT extends IntegrationTest {
         assertThat(answeredRow(signature))
                 .containsEntry("body", body)
                 .containsEntry("signature_valid", false)
-                .containsEntry("transaction_id", null)
+                .containsEntry("payment_key", null)
                 .containsEntry("response_status", 401)
                 .containsEntry("error", "Wrong signature");
     }
 
     @Test
-    @DisplayName("given a signed webhook whose externalId is not ours, when it is sent, then the row keeps no ids and the answer 400 naming externalId")
+    @DisplayName("given a signed webhook whose externalId is not a payment key, when it is sent, then the row keeps no payment key and the answer 400 naming externalId")
     void foreignIdsAreRecorded() {
         // given
-        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"SUCCESS\",\"externalId\":\"order-42\","
-                + "\"metadata\":{\"userId\":\"" + UUID.randomUUID() + "\"}}";
+        String body = "{\"id\":\"" + UUID.randomUUID() + "\",\"status\":\"SUCCESS\",\"externalId\":\"order-42\"}";
         String signature = bankSignature(body);
 
         // when
@@ -78,7 +76,7 @@ class ProviderWebhookJournalIT extends IntegrationTest {
         // then
         Map<String, Object> row = answeredRow(signature);
         assertThat(row).containsEntry("signature_valid", true)
-                .containsEntry("transaction_id", null)
+                .containsEntry("payment_key", null)
                 .containsEntry("response_status", 400);
         assertThat(row.get("error")).asString().startsWith("externalId");
     }
@@ -100,11 +98,11 @@ class ProviderWebhookJournalIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the bank sends the same webhook twice, when both are taken, then there are two rows with the same transaction_id, both answered 200")
+    @DisplayName("given the provider sends the same notification twice, when both are taken, then there are two rows with the same payment_key, both answered 200")
     void repeatedWebhookIsTwoRows() {
         // given
-        UUID transactionId = UUID.randomUUID();
-        String body = statusUpdate("FAILED", transactionId, UUID.randomUUID());
+        UUID paymentKey = UUID.randomUUID();
+        String body = statusUpdate(UUID.randomUUID(), "FAILED", paymentKey, null);
         String signature = bankSignature(body);
 
         // when
@@ -114,15 +112,15 @@ class ProviderWebhookJournalIT extends IntegrationTest {
         // then
         await().atMost(KAFKA_WAIT).until(() -> jdbcTemplate.queryForObject("""
                 SELECT count(*) FROM provider_webhooks
-                WHERE transaction_id = ? AND response_status = 200 AND outcome = 'FAILED'
-                """, Integer.class, transactionId) == 2);
+                WHERE payment_key = ? AND response_status = 200 AND outcome = 'FAILED'
+                """, Integer.class, paymentKey) == 2);
     }
 
     // the answer is written after the response has gone, so the row is read once it has one
     private Map<String, Object> answeredRow(String signature) {
         return await().atMost(KAFKA_WAIT).until(() -> {
             List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                    SELECT path, body, signature_valid, transaction_id, provider_operation_id, outcome,
+                    SELECT path, body, signature_valid, payment_key, provider_operation_id, outcome,
                            response_status, error, answered_at
                     FROM provider_webhooks
                     WHERE signature = ?

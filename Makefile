@@ -27,7 +27,7 @@ export NEXUS_USERNAME ?= $(NEXUS_ADMIN_USER)
 export NEXUS_PASSWORD ?= $(NEXUS_ADMIN_PASSWORD)
 
 .DEFAULT_GOAL := all
-.PHONY: all help verify verify-down up down restart rebuild reset-db logs ps status \
+.PHONY: all help verify verify-down up up-stack down restart rebuild reset-db logs ps status \
         build jar publish-local publish test it check clean \
         person-build person-jar person-test person-it person-check person-publish-local person-publish person-clean \
         individuals-build individuals-jar individuals-test individuals-it individuals-clean \
@@ -47,10 +47,11 @@ help:
 	@echo   make verify       everything in order: event-contracts, person-service, transaction-service, currency-rate-service, fake-payment-provider and payment-service tests, their clients and events to Nexus, individuals-api and webhook-service tests, images from scratch, stack up
 	@echo   make verify-down  stop the stack first, then verify
 	@echo   make up           start Nexus, wait for it, then build the images and start the stack
+	@echo   make up-stack     start the stack without Nexus on the images already built
 	@echo   make down         stop the stack, keep the volumes
 	@echo   make restart      down, then up
 	@echo   make rebuild      rebuild the images from scratch, then start
-	@echo   make reset-db     wipe every database - Keycloak users, persons, wallets and transactions, exchange rates, the gateway merchants and operations, the journal of provider calls and webhooks - and the Kafka messages, then start
+	@echo   make reset-db     wipe every database - Keycloak users, persons, wallets and transactions, exchange rates, the gateway merchants and operations, the payments and the journal of provider webhooks - and the Kafka messages, then up-stack
 	@echo   make logs         follow the application logs
 	@echo   make ps           what is running
 	@echo   make status       each container: service, state - healthy or not, published ports
@@ -109,13 +110,17 @@ verify:
 	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(API) && $(API)/$(WRAPPER) clean build --refresh-dependencies
 	cd $(WEBHOOK) && $(WEBHOOK)/$(WRAPPER) clean build --refresh-dependencies
-	$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider webhook-service
+	$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service
 	$(DOCKER_COMPOSE) up -d --wait
 
 # Nexus first: the image builds download the clients and the events from it
 up:
 	$(DOCKER_COMPOSE) up -d --wait nexus
 	$(DOCKER_COMPOSE) up -d --build --wait
+
+# the running services never call Nexus: it is started only to build the images or to publish
+up-stack:
+	$(DOCKER_COMPOSE) up -d --wait $(filter-out nexus,$(shell $(DOCKER_COMPOSE) config --services))
 
 down:
 	$(DOCKER_COMPOSE) down
@@ -124,18 +129,18 @@ restart: down up
 
 rebuild:
 	@$(DOCKER_COMPOSE) up -d --wait nexus
-	@$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider webhook-service
+	@$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service
 	@$(DOCKER_COMPOSE) up -d
 
 reset-db: down
 	docker volume rm -f $(PROJECT)_keycloak-postgres-data $(PROJECT)_person-postgres-data \
 		$(PROJECT)_transaction-postgres-0-data $(PROJECT)_transaction-postgres-1-data \
 		$(PROJECT)_currency-postgres-data $(PROJECT)_provider-postgres-data \
-		$(PROJECT)_webhook-postgres-data $(PROJECT)_kafka-data
-	$(MAKE) up
+		$(PROJECT)_webhook-postgres-data $(PROJECT)_payment-postgres-data $(PROJECT)_kafka-data
+	$(MAKE) up-stack
 
 logs:
-	$(DOCKER_COMPOSE) logs -f person-service transaction-service currency-rate-service individuals-api fake-payment-provider webhook-service
+	$(DOCKER_COMPOSE) logs -f person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service
 
 ps:
 	$(DOCKER_COMPOSE) ps

@@ -5,7 +5,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-// webhook answers by status come from http.server.requests, the breaker from resilience4j_circuitbreaker_*
+// webhook answers by status come from http.server.requests
 @Component
 @RequiredArgsConstructor
 public class WebhookMetrics {
@@ -15,25 +15,19 @@ public class WebhookMetrics {
 
     private final MeterRegistry registry;
 
-    public void bankAccepted(String operation) {
-        bankCallEnded(operation, "accepted");
+    public void published(String operation, String status) {
+        Counter.builder("webhook.outcomes.published")
+                .description("Provider notifications published as PaymentStatusUpdated and confirmed by Kafka")
+                .tag("operation", operation)
+                .tag("status", status)
+                .register(registry)
+                .increment();
     }
 
-    public void bankRefused(String operation) {
-        bankCallEnded(operation, "refused");
-    }
-
-    public void bankUnavailable(String operation) {
-        bankCallEnded(operation, "unavailable");
-    }
-
-    public void bankOutcomeUnknown(String operation) {
-        bankCallEnded(operation, "unknown");
-    }
-
-    public void failedAsBankUnavailable(String operation) {
-        Counter.builder("webhook.bank.unavailable.failures")
-                .description("Operations ended with PROVIDER_UNAVAILABLE after the retries")
+    // the provider repeats the notification after the 503; a growing count means Kafka is down
+    public void notPublished(String operation) {
+        Counter.builder("webhook.outcomes.not.published")
+                .description("Provider notifications answered 503: Kafka did not confirm the event")
                 .tag("operation", operation)
                 .register(registry)
                 .increment();
@@ -45,24 +39,6 @@ public class WebhookMetrics {
 
     public void bodyTooLarge() {
         webhookRejected("body_too_large");
-    }
-
-    public void deadLettered(String topic) {
-        Counter.builder("webhook.events.dead.letter")
-                .description("Requests put into <topic>-dlt: the bank's outcome is unknown or the event is broken")
-                .tag("topic", topic)
-                .register(registry)
-                .increment();
-    }
-
-    // every attempt is counted, a retry too: unavailable and unknown show how often the bank fails
-    private void bankCallEnded(String operation, String result) {
-        Counter.builder("webhook.bank.calls")
-                .description("Calls to the bank by how they ended: accepted, refused, unavailable, unknown")
-                .tag("operation", operation)
-                .tag("result", result)
-                .register(registry)
-                .increment();
     }
 
     private void webhookRejected(String reason) {

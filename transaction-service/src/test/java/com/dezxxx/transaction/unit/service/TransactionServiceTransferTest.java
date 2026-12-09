@@ -22,11 +22,11 @@ import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
 import com.dezxxx.transaction.entity.wallet.WalletEntity;
+import com.dezxxx.transaction.entity.wallet.WalletTypeEntity;
 import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
-import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -100,9 +100,6 @@ class TransactionServiceTransferTest {
     private TransactionRepository transactionRepository;
 
     @Mock
-    private OutboxEventRepository outboxEventRepository;
-
-    @Mock
     private WalletService walletService;
 
     @Mock
@@ -130,7 +127,7 @@ class TransactionServiceTransferTest {
 
     @BeforeEach
     void setUp() {
-        transactionService = new TransactionService(transactionRepository, outboxEventRepository, walletService,
+        transactionService = new TransactionService(transactionRepository, walletService,
                 FEES, new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner,
                 offerTokenValidator, new OfferTokenProperties("secret", Duration.ofMinutes(5)), transactionMetrics,
                 Clock.fixed(NOW, ZoneOffset.UTC));
@@ -144,7 +141,7 @@ class TransactionServiceTransferTest {
         when(walletService.getActiveWallets(WALLET_UID, TARGET_UID, USER_UID, null, null)).thenReturn(wallet(TOTAL));
         when(offerTokenSigner.issue(any())).thenReturn(OFFER_TOKEN);
         TransactionInitResponseDto offer = new TransactionInitResponseDto();
-        when(transactionMapper.toInitResponse(AMOUNT, FEE, EXPIRES_AT, OFFER_TOKEN)).thenReturn(offer);
+        when(transactionMapper.toInitResponse(AMOUNT, FEE, "UAH", EXPIRES_AT, OFFER_TOKEN)).thenReturn(offer);
 
         // when
         TransactionInitResponseDto result = transactionService.initTransfer(USER_UID, initRequest());
@@ -156,7 +153,7 @@ class TransactionServiceTransferTest {
         assertThat(terms.getValue().type()).isEqualTo(TransactionPaymentType.TRANSFER);
         assertThat(terms.getValue().walletUid()).isEqualTo(WALLET_UID);
         assertThat(terms.getValue().targetWalletUid()).isEqualTo(TARGET_UID);
-        verifyNoInteractions(transactionRepository, outboxEventRepository);
+        verifyNoInteractions(transactionRepository);
     }
 
     @Test
@@ -183,7 +180,7 @@ class TransactionServiceTransferTest {
         when(offerTokenSigner.issue(any())).thenReturn(OFFER_TOKEN);
         TransactionInitResponseDto offer = new TransactionInitResponseDto();
         when(transactionMapper.toTransferInitResponse(CONVERSION_AMOUNT, CONVERSION_FEE, UAH_EUR, TARGET_AMOUNT,
-                EXPIRES_AT, OFFER_TOKEN)).thenReturn(offer);
+                "UAH", EXPIRES_AT, OFFER_TOKEN)).thenReturn(offer);
 
         // when
         TransactionInitResponseDto result = transactionService.initTransfer(USER_UID,
@@ -197,8 +194,8 @@ class TransactionServiceTransferTest {
         assertThat(terms.getValue().fee()).isEqualTo(CONVERSION_FEE);
         assertThat(terms.getValue().rate()).isEqualTo(UAH_EUR);
         assertThat(terms.getValue().targetAmount()).isEqualTo(TARGET_AMOUNT);
-        verify(transactionMapper, never()).toInitResponse(any(), any(), any(), any());
-        verifyNoInteractions(transactionRepository, outboxEventRepository);
+        verify(transactionMapper, never()).toInitResponse(any(), any(), any(), any(), any());
+        verifyNoInteractions(transactionRepository);
     }
 
     @Test
@@ -297,7 +294,6 @@ class TransactionServiceTransferTest {
         order.verify(walletService).credit(TARGET_UID, USER_UID, AMOUNT);
         order.verify(transactionRepository).completeTransfer(any(), eq(USER_UID), any());
         verify(transactionMetrics).finishedAfterCommit(TransactionPaymentType.TRANSFER, TransactionStatus.COMPLETED);
-        verifyNoInteractions(outboxEventRepository);
     }
 
     @Test
@@ -307,7 +303,8 @@ class TransactionServiceTransferTest {
         // given
         when(offerTokenValidator.validate(OFFER_TOKEN, USER_UID, TransactionPaymentType.TRANSFER))
                 .thenReturn(new OfferTerms(REQUEST_ID, USER_UID, TransactionPaymentType.TRANSFER, WALLET_UID,
-                        TARGET_UID, CONVERSION_AMOUNT, CONVERSION_FEE, UAH_EUR, TARGET_AMOUNT, EXPIRES_AT, null));
+                        TARGET_UID, CONVERSION_AMOUNT, CONVERSION_FEE, UAH_EUR, TARGET_AMOUNT, "UAH", null, null,
+                        EXPIRES_AT, null));
         when(transactionRepository.claimTransferRequestId(any(), eq(USER_UID), eq(WALLET_UID), eq(TARGET_UID),
                 eq(CONVERSION_AMOUNT), eq(CONVERSION_FEE), eq(UAH_EUR), eq(TARGET_AMOUNT), eq(REQUEST_ID)))
                 .thenAnswer(call -> Optional.of(call.getArgument(0)));
@@ -395,7 +392,7 @@ class TransactionServiceTransferTest {
     private void givenOffer(Instant expiresAt) {
         when(offerTokenValidator.validate(OFFER_TOKEN, USER_UID, TransactionPaymentType.TRANSFER))
                 .thenReturn(new OfferTerms(REQUEST_ID, USER_UID, TransactionPaymentType.TRANSFER, WALLET_UID,
-                        TARGET_UID, AMOUNT, FEE, null, null, expiresAt, null));
+                        TARGET_UID, AMOUNT, FEE, null, null, "UAH", null, null, expiresAt, null));
     }
 
     private void givenClaimed() {
@@ -408,12 +405,16 @@ class TransactionServiceTransferTest {
         WalletEntity wallet = new WalletEntity();
         wallet.setUid(WALLET_UID);
         wallet.setBalance(balance);
+        WalletTypeEntity type = new WalletTypeEntity();
+        type.setCurrencyCode("UAH");
+        wallet.setWalletType(type);
         return wallet;
     }
 
     private static TransactionEntity existing() {
         TransactionEntity transaction = new TransactionEntity();
         transaction.setUid(EXISTING_UID);
+        transaction.setType(TransactionPaymentType.TRANSFER);
         transaction.setStatus(TransactionStatus.COMPLETED);
         return transaction;
     }

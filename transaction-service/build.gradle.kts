@@ -24,13 +24,14 @@ tasks.withType<JavaCompile>().configureEach {
 
 // its BOM 5.5.3 points at a parent pom that was never published, so every module names the version
 val shardingsphereVersion = "5.5.3"
-// Spring Boot does not manage Avro; the runtime and the code generator must be the same version
+// Spring Boot does not manage Avro
 val avroVersion = "1.12.2"
 // the serializer and Schema Registry come from one Confluent release
 val confluentVersion = "8.3.2"
 
-// avro-tools is one jar with its dependencies inside, so nothing else is pulled
-val avroTools by configurations.creating { isTransitive = false }
+fun artifact(prefix: String) = providers.gradleProperty("${prefix}Group").get() + ":" +
+        providers.gradleProperty("${prefix}Artifact").get() + ":" +
+        providers.gradleProperty("${prefix}Version").get()
 
 dependencies {
     compileOnly("org.projectlombok:lombok")
@@ -50,9 +51,10 @@ dependencies {
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.0")
 
     implementation("org.apache.avro:avro:$avroVersion")
-    avroTools("org.apache.avro:avro-tools:$avroVersion")
     implementation("org.springframework.boot:spring-boot-starter-kafka")
     implementation("io.confluent:kafka-avro-serializer:$confluentVersion")
+    // the outcome event of a payment, published by webhook-service
+    implementation(artifact("eventContracts"))
 
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     // no Flyway starter: Spring Boot would migrate the ShardingSphere DataSource, each shard is migrated on its own
@@ -185,29 +187,10 @@ val openApiGenerateClient = tasks.register<GenerateTask>("openApiGenerateClient"
     )
 }
 
-val eventSchemas = layout.projectDirectory.dir("avro")
-val generatedAvroDir = layout.buildDirectory.dir("generated/avro")
-
-// the event classes from the Kafka contract avro/*.avsc, by the official Avro compiler
-val avroGenerate = tasks.register<JavaExec>("avroGenerate") {
-    description = "Generates the Java classes of the events from avro/*.avsc."
-    group = "build"
-    inputs.dir(eventSchemas)
-    outputs.dir(generatedAvroDir)
-    classpath = avroTools
-    mainClass.set("org.apache.avro.tool.Main")
-    val outputDir = generatedAvroDir.get().asFile
-    // strings become String, not CharSequence; decimal fields become BigDecimal, not ByteBuffer
-    args("compile", "-string", "-bigDecimal", "schema", eventSchemas.asFile.absolutePath, outputDir.absolutePath)
-    // wipe the folder first: a renamed schema would otherwise leave its old class behind
-    doFirst { outputDir.deleteRecursively() }
-}
-
 sourceSets {
     main {
         // as a task output: compileJava then runs openApiGenerate first by itself
         java.srcDir(tasks.named("openApiGenerate").map { generatedDir.get().dir("src/main/java") })
-        java.srcDir(avroGenerate.map { generatedAvroDir.get() })
     }
     create("client") {
         java.srcDir(openApiGenerateClient.map { generatedClientDir.get().dir("src/main/java") })
@@ -220,12 +203,6 @@ sourceSets {
             "com/dezxxx/transaction/validation/DifferentWalletsValidator.java",
             "com/dezxxx/transaction/validation/TransferWallets.java")
     }
-    // the event classes and the topic names, for the other side of the Kafka contract
-    create("events") {
-        java.srcDir(avroGenerate.map { generatedAvroDir.get() })
-        java.srcDir("src/main/java")
-        java.include("com/dezxxx/transaction/event/**")
-    }
 }
 
 dependencies {
@@ -235,7 +212,6 @@ dependencies {
     "clientImplementation"("jakarta.validation:jakarta.validation-api")
     "clientImplementation"("com.fasterxml.jackson.core:jackson-annotations")
     "clientCompileOnly"("jakarta.annotation:jakarta.annotation-api")
-    "eventsImplementation"("org.apache.avro:avro:$avroVersion")
 }
 
 val clientJar = tasks.register<Jar>("clientJar") {
@@ -243,12 +219,7 @@ val clientJar = tasks.register<Jar>("clientJar") {
     from(sourceSets["client"].output)
 }
 
-val eventsJar = tasks.register<Jar>("eventsJar") {
-    archiveBaseName.set("transaction-service-events")
-    from(sourceSets["events"].output)
-}
-
-tasks.named("assemble") { dependsOn(clientJar, eventsJar) }
+tasks.named("assemble") { dependsOn(clientJar) }
 
 tasks.named<org.springframework.boot.gradle.tasks.bundling.BootJar>("bootJar") {
     archiveFileName.set("transaction-service.jar")
@@ -284,7 +255,6 @@ fun MavenPom.compileDependencies(dependencyList: Provider<List<Triple<String, St
 }
 
 val clientDependencies = runtimeDependencies("clientRuntimeClasspath")
-val eventsDependencies = runtimeDependencies("eventsRuntimeClasspath")
 
 publishing {
     publications {
@@ -297,17 +267,6 @@ publishing {
                 name.set("transaction-service-client")
                 description.set("Generated DTOs and HTTP service client of transaction-service")
                 compileDependencies(clientDependencies)
-            }
-        }
-        create<MavenPublication>("events") {
-            artifact(eventsJar)
-            groupId = project.group.toString()
-            artifactId = "transaction-service-events"
-            version = project.version.toString()
-            pom {
-                name.set("transaction-service-events")
-                description.set("Avro event classes of transaction-service, generated from avro/*.avsc")
-                compileDependencies(eventsDependencies)
             }
         }
     }

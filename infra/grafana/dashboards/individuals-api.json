@@ -2,7 +2,9 @@
   "uid": "individuals-api",
   "title": "individuals-api",
   "description": "Traffic, latency and logs of the external entry layer. Metrics come from Prometheus, logs from Loki; a trace id in a log line links straight to Tempo.",
-  "tags": ["payment-platform"],
+  "tags": [
+    "payment-platform"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "refresh": "30s",
@@ -197,6 +199,11 @@
           "refId": "D",
           "expr": "rate(external_currency_rate_service_requests_seconds_sum[5m]) / rate(external_currency_rate_service_requests_seconds_count[5m])",
           "legendFormat": "currency-rate-service"
+        },
+        {
+          "refId": "E",
+          "expr": "rate(external_payment_service_requests_seconds_sum[5m]) / rate(external_payment_service_requests_seconds_count[5m])",
+          "legendFormat": "payment-service"
         }
       ]
     },
@@ -258,7 +265,9 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": ["lastNotNull"],
+          "calcs": [
+            "lastNotNull"
+          ],
           "fields": "",
           "values": false
         },
@@ -306,6 +315,38 @@
       ]
     },
     {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Compensations per 5 minutes: transactions cancelled because their payment was not created",
+      "description": "done: the transaction is FAILED with the reason CANCELLED, a withdrawal got its money back. failed: the cancel failed too, the transaction stays PENDING (PAYMENT_NOT_COMPENSATED) and support cancels it again.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (increase(individuals_payment_compensation_total{job=\"individuals-api\"}[5m]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
       "id": 3,
       "type": "logs",
       "title": "Errors and warnings",
@@ -318,7 +359,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 32
+        "y": 40
       },
       "options": {
         "showTime": true,
@@ -344,7 +385,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 41
+        "y": 49
       },
       "options": {
         "showTime": true,

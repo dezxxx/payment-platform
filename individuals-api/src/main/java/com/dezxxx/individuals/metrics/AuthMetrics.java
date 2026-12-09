@@ -31,6 +31,12 @@ public class AuthMetrics {
 
     private final Timer currencyRateServiceRequests;
 
+    private final Timer paymentServiceRequests;
+
+    private final Counter compensationsDone;
+
+    private final Counter compensationsFailed;
+
     public AuthMetrics(MeterRegistry registry) {
         this.registry = registry;
         this.registrations = counter(registry, "auth.registration",
@@ -51,6 +57,10 @@ public class AuthMetrics {
                 "Time spent inside one call to transaction-service");
         this.currencyRateServiceRequests = timer(registry, "external.currency_rate_service.requests",
                 "Time spent inside one call to currency-rate-service");
+        this.paymentServiceRequests = timer(registry, "external.payment_service.requests",
+                "Time spent inside one call to payment-service, the provider call included");
+        this.compensationsDone = compensation(registry, "done");
+        this.compensationsFailed = compensation(registry, "failed");
     }
 
     public void registrationStarted() {
@@ -73,6 +83,15 @@ public class AuthMetrics {
         loginFailures.increment();
     }
 
+    public void compensationDone() {
+        compensationsDone.increment();
+    }
+
+    // the transaction stays PENDING: support settles it, the TransactionPendingTooLong alert shows it
+    public void compensationFailed() {
+        compensationsFailed.increment();
+    }
+
     public void refreshStarted() {
         refreshes.increment();
     }
@@ -93,6 +112,10 @@ public class AuthMetrics {
         return time(currencyRateServiceRequests, call);
     }
 
+    public <T> Mono<T> timePaymentService(Mono<T> call) {
+        return time(paymentServiceRequests, call);
+    }
+
     // defer: the stopwatch starts on subscribe; doFinally: failed and cancelled calls count too
     private <T> Mono<T> time(Timer timer, Mono<T> call) {
         return Mono.defer(() -> {
@@ -103,6 +126,13 @@ public class AuthMetrics {
 
     private static Counter counter(MeterRegistry registry, String name, String description) {
         return Counter.builder(name).description(description).register(registry);
+    }
+
+    private static Counter compensation(MeterRegistry registry, String result) {
+        return Counter.builder("individuals.payment.compensation")
+                .description("Cancels of a transaction whose payment was not created, by their result")
+                .tag("result", result)
+                .register(registry);
     }
 
     private static Timer timer(MeterRegistry registry, String name, String description) {

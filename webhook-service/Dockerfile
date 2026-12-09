@@ -1,4 +1,4 @@
-# transaction-service-events and fake-payment-provider-client come from Nexus, so Nexus must be up and both published
+# event-contracts and fake-payment-provider-client come from Nexus, so Nexus must be up and both published
 
 FROM eclipse-temurin:25-jdk AS build
 

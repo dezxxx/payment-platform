@@ -3,25 +3,19 @@ package com.dezxxx.transaction.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.dezxxx.event.PaymentOutcome;
+import com.dezxxx.event.PaymentStatusUpdated;
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
-import com.dezxxx.transaction.event.DepositCompleted;
-import com.dezxxx.transaction.event.DepositFailed;
-import com.dezxxx.transaction.event.DepositRequested;
-import com.dezxxx.transaction.event.EventTopics;
-import com.dezxxx.transaction.event.WithdrawalCompleted;
-import com.dezxxx.transaction.event.WithdrawalFailed;
-import com.dezxxx.transaction.event.WithdrawalRequested;
+import com.dezxxx.transaction.config.KafkaConfig;
 import com.dezxxx.transaction.integration.support.IntegrationTest;
+import io.micrometer.core.instrument.Counter;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("TransactionKafkaProducer and TransactionKafkaConsumer against a real Kafka")
+@DisplayName("TransactionKafkaConsumer: the payment outcome from payment.status.updated against a real Kafka")
 class TransactionKafkaIT extends IntegrationTest {
 
     private static final BigDecimal AMOUNT = new BigDecimal("100.00");
@@ -29,208 +23,148 @@ class TransactionKafkaIT extends IntegrationTest {
     private static final BigDecimal FUNDS = new BigDecimal("150.00");
 
     @Test
-    @DisplayName("given a confirmed deposit, when the producer runs, then DepositRequested in deposit-requested"
-            + " with the confirm's trace in its headers, and sent_at is set")
-    void sendsDepositRequested() {
+    @DisplayName("given a PENDING deposit, when SUCCESS arrives for its payment key, then COMPLETED and the wallet credited")
+    void successCompletesDeposit() throws Exception {
         // given
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
         TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
-        String traceparent = jdbc.queryForObject("SELECT traceparent FROM outbox_events"
-                + " WHERE transaction_uid = ? AND user_uid = ?", String.class, confirmed.getTransactionId(), user);
 
         // when
-        ConsumerRecord<String, Object> message = firstMessage(EventTopics.DEPOSIT_REQUESTED,
-                confirmed.getTransactionId().toString());
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
 
         // then
-        DepositRequested event = (DepositRequested) message.value();
-        assertThat(event.getTransactionId()).isEqualTo(confirmed.getTransactionId());
-        assertThat(event.getUserId()).isEqualTo(user);
-        assertThat(event.getWalletUid()).isEqualTo(wallet);
-        assertThat(event.getAmount()).isEqualByComparingTo("100.00");
-        assertThat(event.getCurrency()).isEqualTo("USD");
-        assertThat(traceId(header(message, "traceparent"))).isEqualTo(traceId(traceparent));
-        await().atMost(KAFKA_WAIT).until(() -> jdbc.queryForObject("SELECT sent_at IS NOT NULL FROM outbox_events"
-                + " WHERE transaction_uid = ? AND user_uid = ?", Boolean.class, confirmed.getTransactionId(), user));
-    }
-
-    @Test
-    @DisplayName("given a PENDING deposit, when DepositCompleted arrives, then COMPLETED and the wallet credited")
-    void completesDeposit() {
-        // given
-        UUID user = UUID.randomUUID();
-        UUID wallet = createWallet(user);
-        UUID transactionId = confirmed(user, wallet, AMOUNT).getTransactionId();
-
-        // when
-        kafkaTemplate.send(EventTopics.DEPOSIT_COMPLETED, transactionId.toString(),
-                new DepositCompleted(transactionId, user));
-
-        // then
-        await().atMost(KAFKA_WAIT).until(() -> "COMPLETED".equals(status(transactionId, user)));
+        awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
         assertThat(balance(wallet, user)).isEqualByComparingTo("100.00");
     }
 
     @Test
-    @DisplayName("given a completed deposit, when DepositCompleted comes again, then the wallet is credited once"
-            + " and the deposit counted once")
-    void repeatedAnswerCreditsOnce() {
+    @DisplayName("given a completed deposit, when SUCCESS comes again, then the wallet is credited once and the deposit"
+            + " counted once")
+    void repeatedOutcomeCreditsOnce() throws Exception {
         // given
         double finishedBefore = finished("DEPOSIT", "COMPLETED");
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
-        UUID transactionId = confirmed(user, wallet, AMOUNT).getTransactionId();
-        kafkaTemplate.send(EventTopics.DEPOSIT_COMPLETED, transactionId.toString(),
-                new DepositCompleted(transactionId, user));
-        await().atMost(KAFKA_WAIT).until(() -> "COMPLETED".equals(status(transactionId, user)));
+        TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
 
         // when
-        kafkaTemplate.send(EventTopics.DEPOSIT_COMPLETED, transactionId.toString(),
-                new DepositCompleted(transactionId, user));
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        UUID marker = confirmed(user, wallet, AMOUNT).getPaymentKey();
+        paymentStatusUpdated(confirmed.getPaymentKey().toString(), marker, PaymentOutcome.FAILED, "marker");
 
-        // then
-        await().during(Duration.ofSeconds(3)).atMost(KAFKA_WAIT)
-                .until(() -> balance(wallet, user).compareTo(AMOUNT) == 0);
+        // then: the marker behind the repeat in the same partition is done, so the repeat is done too
+        await().atMost(KAFKA_WAIT).until(() -> "FAILED".equals(statusByKey(marker)));
+        assertThat(balance(wallet, user)).isEqualByComparingTo("100.00");
         assertThat(finished("DEPOSIT", "COMPLETED")).isEqualTo(finishedBefore + 1);
     }
 
     @Test
-    @DisplayName("given a PENDING withdrawal, when DepositCompleted comes with its id, then it is in"
-            + " deposit-completed-dlt, the withdrawal stays PENDING with the reserve, and WithdrawalFailed still"
-            + " returns amount + fee")
-    void answerOfAnotherTypeGoesToDlt() {
+    @DisplayName("given a PENDING deposit, when FAILED arrives, then FAILED with the reason, balance untouched")
+    void failedFailsDeposit() throws Exception {
         // given
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
-        fund(wallet, user, FUNDS);
-        UUID transactionId = confirmedWithdrawal(user, wallet, AMOUNT).getTransactionId();
+        TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
 
         // when
-        kafkaTemplate.send(EventTopics.DEPOSIT_COMPLETED, transactionId.toString(),
-                new DepositCompleted(transactionId, user));
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.FAILED, "Bank refused");
 
         // then
-        ConsumerRecord<String, Object> dead = firstMessage(EventTopics.DEPOSIT_COMPLETED + "-dlt",
-                transactionId.toString());
-        assertThat(((DepositCompleted) dead.value()).getTransactionId()).isEqualTo(transactionId);
-        assertThat(status(transactionId, user)).isEqualTo("PENDING");
-        assertThat(balance(wallet, user)).isEqualByComparingTo("49.00");
-
-        kafkaTemplate.send(EventTopics.WITHDRAWAL_FAILED, transactionId.toString(),
-                new WithdrawalFailed(transactionId, user, "The bank refused the transfer"));
-        await().atMost(KAFKA_WAIT).until(() -> "FAILED".equals(status(transactionId, user)));
-        assertThat(balance(wallet, user)).isEqualByComparingTo("150.00");
-    }
-
-    @Test
-    @DisplayName("given a PENDING deposit, when DepositFailed arrives, then FAILED with the reason, balance untouched")
-    void failsDeposit() {
-        // given
-        UUID user = UUID.randomUUID();
-        UUID wallet = createWallet(user);
-        UUID transactionId = confirmed(user, wallet, AMOUNT).getTransactionId();
-
-        // when
-        kafkaTemplate.send(EventTopics.DEPOSIT_FAILED, transactionId.toString(),
-                new DepositFailed(transactionId, user, "Not enough funds on the card"));
-
-        // then
-        await().atMost(KAFKA_WAIT).until(() -> "FAILED".equals(status(transactionId, user)));
+        awaitStatus(confirmed.getTransactionId(), user, "FAILED");
         assertThat(jdbc.queryForObject("SELECT failure_reason FROM transactions WHERE uid = ? AND user_uid = ?",
-                String.class, transactionId, user)).isEqualTo("Not enough funds on the card");
+                String.class, confirmed.getTransactionId(), user)).isEqualTo("Bank refused");
         assertThat(balance(wallet, user)).isEqualByComparingTo("0");
     }
 
     @Test
-    @DisplayName("given a confirmed withdrawal, when the producer runs, then WithdrawalRequested in withdrawal-requested")
-    void sendsWithdrawalRequested() {
+    @DisplayName("given a PENDING withdrawal, when SUCCESS arrives, then COMPLETED and the debit stays")
+    void successCompletesWithdrawal() throws Exception {
         // given
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
         fund(wallet, user, FUNDS);
-        UUID transactionId = confirmedWithdrawal(user, wallet, AMOUNT).getTransactionId();
+        TransactionConfirmResponseDto confirmed = confirmedWithdrawal(user, wallet, AMOUNT);
 
         // when
-        ConsumerRecord<String, Object> message = firstMessage(EventTopics.WITHDRAWAL_REQUESTED,
-                transactionId.toString());
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
 
         // then
-        WithdrawalRequested event = (WithdrawalRequested) message.value();
-        assertThat(event.getTransactionId()).isEqualTo(transactionId);
-        assertThat(event.getUserId()).isEqualTo(user);
-        assertThat(event.getWalletUid()).isEqualTo(wallet);
-        assertThat(event.getAmount()).isEqualByComparingTo("100.00");
-        assertThat(event.getCurrency()).isEqualTo("USD");
-    }
-
-    @Test
-    @DisplayName("given a PENDING withdrawal, when WithdrawalCompleted arrives, then COMPLETED and the debit stays")
-    void completesWithdrawal() {
-        // given
-        UUID user = UUID.randomUUID();
-        UUID wallet = createWallet(user);
-        fund(wallet, user, FUNDS);
-        UUID transactionId = confirmedWithdrawal(user, wallet, AMOUNT).getTransactionId();
-
-        // when
-        kafkaTemplate.send(EventTopics.WITHDRAWAL_COMPLETED, transactionId.toString(),
-                new WithdrawalCompleted(transactionId, user));
-
-        // then
-        await().atMost(KAFKA_WAIT).until(() -> "COMPLETED".equals(status(transactionId, user)));
+        awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
         assertThat(balance(wallet, user)).isEqualByComparingTo("49.00");
     }
 
     @Test
-    @DisplayName("given a PENDING withdrawal, when WithdrawalFailed arrives, then FAILED and amount + fee are back")
-    void failsWithdrawal() {
+    @DisplayName("given a PENDING withdrawal with a 1.00 fee, when FAILED arrives, then FAILED and amount + fee are back")
+    void failedRefundsWithdrawal() throws Exception {
         // given
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
         fund(wallet, user, FUNDS);
-        UUID transactionId = confirmedWithdrawal(user, wallet, AMOUNT).getTransactionId();
-        assertThat(balance(wallet, user)).isEqualByComparingTo("49.00");
+        TransactionConfirmResponseDto confirmed = confirmedWithdrawal(user, wallet, AMOUNT);
 
         // when
-        kafkaTemplate.send(EventTopics.WITHDRAWAL_FAILED, transactionId.toString(),
-                new WithdrawalFailed(transactionId, user, "The bank refused the transfer"));
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.FAILED, "Bank refused");
 
         // then
-        await().atMost(KAFKA_WAIT).until(() -> "FAILED".equals(status(transactionId, user)));
+        awaitStatus(confirmed.getTransactionId(), user, "FAILED");
         assertThat(balance(wallet, user)).isEqualByComparingTo("150.00");
     }
 
     @Test
-    @DisplayName("given an unknown transaction, when DepositCompleted arrives, then without retries it is in deposit-completed-dlt and counted")
-    void unknownTransactionGoesToDlt() {
+    @DisplayName("given a withdrawal cancelled and refunded, when SUCCESS arrives after all, then it stays FAILED, the"
+            + " balance is not touched again and the inconsistency is counted")
+    void successAfterCancelIsCounted() throws Exception {
         // given
-        UUID transactionId = UUID.randomUUID();
+        double before = inconsistent("WITHDRAWAL");
+        UUID user = UUID.randomUUID();
+        UUID wallet = createWallet(user);
+        fund(wallet, user, FUNDS);
+        TransactionConfirmResponseDto confirmed = confirmedWithdrawal(user, wallet, AMOUNT);
+        cancel(user, confirmed.getTransactionId()).expectStatus().isOk();
 
         // when
-        kafkaTemplate.send(EventTopics.DEPOSIT_COMPLETED, transactionId.toString(),
-                new DepositCompleted(transactionId, UUID.randomUUID()));
+        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
 
         // then
-        ConsumerRecord<String, Object> dead = firstMessage(EventTopics.DEPOSIT_COMPLETED + "-dlt",
-                transactionId.toString());
-        assertThat(((DepositCompleted) dead.value()).getTransactionId()).isEqualTo(transactionId);
+        await().atMost(KAFKA_WAIT).until(() -> inconsistent("WITHDRAWAL") == before + 1);
+        assertThat(storedStatus(confirmed.getTransactionId(), user)).isEqualTo("FAILED");
+        assertThat(balance(wallet, user)).isEqualByComparingTo("150.00");
+    }
+
+    @Test
+    @DisplayName("given an unknown payment key, when its outcome arrives, then without retries it is in"
+            + " payment.status.updated.transaction-service.dlt and counted")
+    void unknownPaymentKeyGoesToDlt() throws Exception {
+        // given
+        UUID paymentKey = UUID.randomUUID();
+
+        // when
+        paymentStatusUpdated(paymentKey, PaymentOutcome.SUCCESS, null);
+
+        // then
+        ConsumerRecord<String, Object> dead = firstMessage(KafkaConfig.PAYMENT_STATUS_UPDATED_DLT,
+                paymentKey.toString());
+        assertThat(((PaymentStatusUpdated) dead.value()).getPaymentKey()).isEqualTo(paymentKey);
         await().atMost(KAFKA_WAIT).untilAsserted(() -> assertThat(meterRegistry.get("transaction.events.dead.letter")
-                .tag("topic", EventTopics.DEPOSIT_COMPLETED).counter().count()).isGreaterThanOrEqualTo(1));
+                .tag("topic", "payment.status.updated").counter().count()).isGreaterThanOrEqualTo(1));
     }
 
-    private static String header(ConsumerRecord<String, Object> message, String name) {
-        Header header = message.headers().lastHeader(name);
-        assertThat(header).as("header " + name).isNotNull();
-        return new String(header.value(), StandardCharsets.UTF_8);
+    private void awaitStatus(UUID transactionId, UUID user, String status) {
+        await().atMost(KAFKA_WAIT).until(() -> status.equals(storedStatus(transactionId, user)));
     }
 
-    private static String traceId(String traceparent) {
-        return traceparent.split("-")[1];
+    // both shards: as the consumer, the test knows only the key
+    private String statusByKey(UUID paymentKey) {
+        return jdbc.queryForList("SELECT status FROM transactions WHERE payment_key = ?", String.class, paymentKey)
+                .stream().findFirst().orElse(null);
     }
 
-    private String status(UUID transactionId, UUID user) {
-        return jdbc.queryForObject("SELECT status FROM transactions WHERE uid = ? AND user_uid = ?",
-                String.class, transactionId, user);
+    // 0 before the first inconsistency of this type registers the counter
+    private double inconsistent(String type) {
+        Counter counter = meterRegistry.find("transaction.inconsistent").tag("type", type).counter();
+        return counter == null ? 0 : counter.count();
     }
 }

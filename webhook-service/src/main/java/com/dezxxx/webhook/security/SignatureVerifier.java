@@ -1,6 +1,6 @@
 package com.dezxxx.webhook.security;
 
-import com.dezxxx.webhook.config.BankProperties;
+import com.dezxxx.webhook.config.WebhookReceiverProperties;
 import com.dezxxx.webhook.exception.SignatureVerificationException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -18,7 +18,7 @@ public class SignatureVerifier {
 
     private static final String ALGORITHM = "HmacSHA256";
 
-    private final BankProperties bankProperties;
+    private final WebhookReceiverProperties receiverProperties;
 
     public boolean isSignedByBank(byte[] body, String signature) {
         if (signature == null) {
@@ -32,7 +32,7 @@ public class SignatureVerifier {
     private String expectedSignature(byte[] body) {
         try {
             Mac mac = Mac.getInstance(ALGORITHM);
-            mac.init(new SecretKeySpec(bankProperties.webhookSecret().getBytes(StandardCharsets.UTF_8), ALGORITHM));
+            mac.init(new SecretKeySpec(receiverProperties.webhookSecret().getBytes(StandardCharsets.UTF_8), ALGORITHM));
             return HexFormat.of().formatHex(mac.doFinal(body));
         } catch (GeneralSecurityException ex) {
             throw new SignatureVerificationException("Cannot compute HMAC-SHA256 of the webhook body", ex);

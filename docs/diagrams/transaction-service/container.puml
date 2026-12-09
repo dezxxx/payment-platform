@@ -11,8 +11,8 @@ Container_Ext(personService, "person-service", "Spring Boot MVC", "Holds individ
 
 System_Boundary(ts, "transaction-service") {
     Container(app, "transaction-service", "Spring Boot MVC, Java 25, ShardingSphere-JDBC", "Wallets and transactions: init issues a signed offer valid for 5 minutes, confirm checks it and creates the transaction with its paymentKey; cancel on a payment not created; TransactionKafkaConsumer finishes deposits and withdrawals from the payment outcome")
-    ContainerDb(shard0, "PostgreSQL shard_0", "wallets, transactions, outbox_events", "Users with hash(user_uid) % 2 = 0")
-    ContainerDb(shard1, "PostgreSQL shard_1", "wallets, transactions, outbox_events", "Users with hash(user_uid) % 2 = 1")
+    ContainerDb(shard0, "PostgreSQL shard_0", "wallets, transactions", "Users with hash(user_uid) % 2 = 0")
+    ContainerDb(shard1, "PostgreSQL shard_1", "wallets, transactions", "Users with hash(user_uid) % 2 = 1")
 }
 
 Container_Ext(kafka, "Kafka", "Apache Kafka 4, KRaft, one broker", "payment.status.updated: the outcome of a payment")

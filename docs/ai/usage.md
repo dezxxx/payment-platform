@@ -25,6 +25,21 @@ The platform is built with Claude Code in agent mode. The setup:
   accepted limitation.
 - "Fewer links between services" was read only as the bank boundary instead of the general rule "each service owns
   its data".
+- webhook-service published nothing on the stack: Avro 1.12 refuses to build an untrusted class when serializing too,
+  and only the reading side had been made to trust the event package. Every webhook got 500, deposits stayed PENDING.
+- Metrics were added without the Prometheus scrape job, the Grafana panels and the alerts; the alerts and panels of the
+  removed webhook-service metrics were left behind.
+- A whole-stack reset was used to rerun one collection instead of restarting the one service that changed.
+- A Postman assertion checked a field the answer does not have; a request of the removed flow was left in the webhook
+  collection and published a junk event.
+- The generated payment-service collection lost the body of its first request (the service token): Keycloak answered
+  400 and the whole collection failed with 401.
+- A webhook-service integration test counted two refusals for one webhook: the test HTTP client (Apache HttpClient 5
+  behind `RestTestClient`) repeats a request after 503 on its own; the test client was switched to the JDK one.
+- All seven images were built at once and choked the Docker VM; images are built two at a time.
+- Nexus was started without need after the images were built; running services never call it.
+- The README test counts were left stale after tests were added and removed; they are recounted from the build reports
+  before a commit.
 
 ## Problems met and how they were solved
 
@@ -88,6 +103,35 @@ Short: problem → solution.
 - **No retries at all: spring-kafka never asked `setBackOffFunction`** → the default back-off `FixedBackOff(0, 1)`.
 - **A foreign webhook / a changed body** → HMAC on the raw bytes in a Security filter before any DTO, a 64 KB limit.
 - **Kafka down, the webhook hangs for a minute** → `max.block.ms: 5000`, `send-timeout`, 503 - the gateway repeats.
+
+### payment-service (module 6)
+- **The payment, the transaction and the provider's operation must be found from one another** → one key for the whole
+  chain: `paymentKey` is created by transaction-service at confirm and committed before any call, sent to the
+  provider as `externalId`, returned in the webhook and the event. No attach call, no transaction id outside
+  transaction-service.
+- **A lost answer of payment-service or of the provider** → the key first: the same key with the same data returns the
+  stored payment, a NEW row calls the provider again with the same `externalId`; other data → 409
+  `PAYMENT_KEY_REUSED`. The database holds the uniqueness.
+- **The payment not created, the transaction already PENDING (two databases, no shared transaction)** → a saga:
+  individuals-api cancels the transaction (`FAILED`, reason `CANCELLED`, the reserve returned in the same database
+  transaction); a failed cancel → 503 `PAYMENT_NOT_COMPENSATED`, ERROR, counter, alert.
+- **5xx or a timeout: the provider may have created it** → an accepted limit: FAILED and cancelled; a later SUCCESS is
+  logged as `PAYMENT_INCONSISTENT` / `TRANSACTION_INCONSISTENT` with a critical alert and settled by support by the key.
+- **A late provider answer and the outcome event at once** → the event is applied under the row lock, the answer
+  changes only a NEW row.
+- **Which method fits a country** → rules per method and currency with an optional country, `UNIQUE NULLS NOT DISTINCT`;
+  the country's rule wins.
+- **The transaction-service outbox had nothing left to publish** → the request events of the Kafka-only flow were
+  removed with their table, producer, schemas, metrics, alert and panels; payments are created over HTTP by
+  payment-service, outcomes come as `PaymentStatusUpdated`.
+- **The first deposit on a cold stack fails** → the provider answers after the read timeout: the accepted limit above;
+  collections run on a warm stack, the provider collection first.
+
+### webhook-service (module 6)
+- **Two services read one outcome** → one event `PaymentStatusUpdated` keyed by `paymentKey`, a consumer group and a
+  DLT per reader; the topic is created by its publisher.
+- **The webhook endpoint is public, the merchant's keys are not** → webhook-service holds only the webhook secret and
+  calls nobody; the provider is called by payment-service.
 
 ### Observability and tests
 - **A failure seen only through complaints** → counters per outcome, alerts on the DLT, breakers, undelivered webhooks.

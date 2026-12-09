@@ -99,7 +99,7 @@ status = 'PENDING'` ждал чужую блокировку строки, то 
 | 4.4 | transaction-service | встречные переводы A→B и B→A | пессимистическая + порядок | две строки `wallets`, `ORDER BY uid` |
 | 4.5 | transaction-service | два зачисления одновременно | атомарный UPDATE | `balance = balance + :amount` |
 | 4.6 | transaction-service | баланс ушёл в минус | `CHECK` | `ck_wallets_balance_not_negative` |
-| 4.7 | transaction-service | база записала, а Kafka — нет | outbox, at-least-once | таблица `outbox_events`, `sent_at` |
+| 4.7 | transaction-service | база записала, а Kafka — нет (до модуля 6) | outbox, at-least-once | таблица `outbox_events`, `sent_at` |
 | 4.8 | transaction-service | ответ банка пришёл дважды | защита по статусу | `UPDATE transactions … WHERE status = 'PENDING'` |
 | 4.9 | transaction-service | ответ чужого типа | защита по статусу + тип | `… AND type = :type` |
 | 4.10 | transaction-service | шард лежит, а ответ банка — факт | повторы + DLT | — |
@@ -109,10 +109,12 @@ status = 'PENDING'` ждал чужую блокировку строки, то 
 | 6.3 | банк | итог от сети и планировщик одновременно | пессимистическая + статус | строка операции, `FOR UPDATE` |
 | 6.4 | банк | две копии шлют один вебхук | `SKIP LOCKED` + аренда | строки `webhooks`, `next_attempt_at` |
 | 7.1 | webhook-service | exactly-once невозможен: посередине HTTP | at-least-once + идемпотентность | — |
-| 7.2 | webhook-service | «банк точно не создал» хранилось в памяти | журнал + липкий флаг | `provider_calls`, `ON CONFLICT DO UPDATE` |
+| 7.2 | webhook-service (модуль 5) | «банк точно не создал» хранилось в памяти | журнал + липкий флаг | `provider_calls`, `ON CONFLICT DO UPDATE` |
 | 8.1 | payment-service | два «создай платёж» с одним `paymentKey` | уникальный ключ | `uk_payments_payment_key` |
 | 8.2 | payment-service | ответ банка и событие с итогом одновременно | защита по статусу | `UPDATE payments … WHERE status = 'NEW'` |
 | 8.3 | payment-service | событие с итогом решает по текущему статусу | пессимистическая | строка `payments`, `FOR NO KEY UPDATE` |
+| 8.4 | individuals-api | транзакция есть, а платёж не создан | сага + компенсация | `transactions`: `FAILED`, причина `CANCELLED` |
+| 8.5 | payment-service | банк не ответил: исход неизвестен | `FAILED` + алерт на противоречие | `payments`: `FAILED`; счётчики `*.inconsistent` |
 
 ---
 
@@ -507,6 +509,10 @@ ALTER TABLE wallets ADD CONSTRAINT ck_wallets_balance_not_negative CHECK (balanc
 
 ### 4.7. База записала, а событие в Kafka не ушло (outbox)
 
+> В модуле 6 этого события больше нет: confirm коммитит транзакцию с `paymentKey`, платёж создаёт
+> individuals-api через payment-service (§8). Outbox из transaction-service удалён; приём остаётся для случая,
+> когда событие должно уйти из той же транзакции БД.
+
 **Ситуация.** confirm пополнения записал транзакцию `PENDING` и должен сообщить в Kafka `DepositRequested`, чтобы
 пошёл запрос в банк.
 
@@ -839,6 +845,11 @@ FOR UPDATE SKIP LOCKED
 
 ## 7. webhook-service (адаптер банка)
 
+> Так было в модуле 5: webhook-service и вызывал банк, и принимал его вебхуки. С модуля 6 банк вызывает только
+> payment-service (§8), а webhook-service только принимает вебхуки и публикует `PaymentStatusUpdated`. Журнал
+> `provider_calls` с липким флагом (7.2) ушёл вместе с вызовами: его роль «мы могли вызвать банк» теперь играет
+> строка `NEW`, зафиксированная до вызова (8.1), а правило 7.3 изменено в 8.5.
+
 ### 7.1. Exactly-once невозможен: посередине HTTP
 
 **Цепочка.** Kafka `DepositRequested` → webhook-service → HTTP в банк → … → вебхук банка → webhook-service →
@@ -928,9 +939,23 @@ ON CONFLICT (transaction_id) DO UPDATE SET
 
 ---
 
-## 8. payment-service (модуль 6, по диаграммам — кода ещё нет)
+## 8. payment-service (модуль 6)
 
 ### 8.1. Два «создай платёж» с одним `paymentKey`
+
+**Главное: `externalId = paymentKey`.** Одна связка на всю платёжную цепочку: transaction-service → individuals-api →
+payment-service → провайдер → webhook-service → событие → transaction-service и payment-service. `transactionId`
+остаётся внутри transaction-service (до модуля 6 в `externalId` лежал он).
+
+| Где | Имя одного и того же значения |
+|---|---|
+| `transactions`, `payments`, `provider_webhooks` | `payment_key` |
+| ответ confirm, запрос в payment-service, событие `PaymentStatusUpdated` | `paymentKey` |
+| запрос к провайдеру и его уведомление (имя поля в API провайдера) | `externalId` |
+
+Имя меняется ровно в двух местах:
+- туда: `payment-service` `FakePaymentProviderAdapter.createPayment` / `createPayout` — `paymentKey` → `externalId`;
+- обратно: `webhook-service` `FakePaymentProviderMapper.paymentKeyOf` — `externalId` → `paymentKey`.
 
 **Ситуация.** individuals-api не получил ответа на `POST /api/v1/payments` и повторил. Или два запроса пришли
 одновременно.
@@ -953,7 +978,7 @@ individuals-api маппером кладёт его в запрос payment-ser
 
 **Почему не `transactionId` и не `paymentId`.**
 - `transactionId` как ключ — payment-service знал бы о транзакциях.
-- `paymentId` (`payments.uid`) появляется только внутри `POST`: ответ потерялся — повторить «с тем же id» нечем,
+- `paymentId` (`payments.payment_id`) появляется только внутри `POST`: ответ потерялся — повторить «с тем же id» нечем,
   будет второй платёж и второе списание. А привязка paymentId к транзакции отдельным вызовом оставляет дыру:
   individuals-api упал до привязки — событие придёт, а transaction-service свою транзакцию не найдёт.
 - Ключ, известный **до** вызова payment-service, закрывает обе дыры: повтор находит тот же платёж, событие всегда
@@ -994,6 +1019,55 @@ Kafka уже поставило платёж в `SUCCESS`.
 **Почему блокировка, а не одна защита по статусу.** Тут не «из `PENDING` в итог», а **выбор из пяти веток** по
 текущему статусу, включая «противоречие → алерт». Прочитать, решить и записать нужно, держа строку. `NO KEY`, потому
 что меняем статус, а не ключ, и не мешаем чужим `KEY SHARE` (урок 4.3).
+
+### 8.4. Транзакция есть, а платёж не создан (сага в individuals-api)
+
+**Ситуация.** confirm в transaction-service прошёл: транзакция `PENDING`, у вывода деньги уже в резерве. Потом
+payment-service ответил отказом (409 способ оплаты не подходит, 502 банк отказал, 503 банк не ответил) или не ответил
+вовсе. Без шага назад транзакция висит `PENDING` навсегда, резерв вывода заморожен.
+
+**Способ.** Сага с компенсацией: у шага «создать платёж» есть отмена — `POST …/transactions/{id}/cancel` в
+transaction-service. Две системы, общей транзакции нет, поэтому откат — отдельный вызов.
+
+**Что происходит.**
+1. Платёж создан (201 / 200) → клиенту 200 с `PENDING`, итог придёт событием.
+2. Платёж не создан → cancel: транзакция `FAILED`, причина `CANCELLED`, резерв вывода возвращён → клиенту **200** с
+   `FAILED`. Отказ в оплате — это итог операции, а не ошибка запроса.
+3. cancel ответил `TRANSACTION_NOT_CANCELLABLE` → событие с итогом успело раньше → отдаём транзакцию как есть.
+4. cancel сам упал → ERROR `PAYMENT_NOT_COMPENSATED`, счётчик, клиенту **503** `PAYMENT_NOT_COMPENSATED`.
+   Транзакция остаётся `PENDING` — её видно по алерту на долгий `PENDING`, повтор confirm вернёт ту же транзакцию.
+5. Клиент оборвал соединение посреди confirm → в Reactor это отмена подписки, а не ошибка: `onErrorResume` не
+   сработает. Поэтому `doOnCancel` запускает cancel на отдельной подписке.
+
+**Почему не повторять cancel.** Откат отката бесконечен. Один раз, а дальше видимость: лог с ключом, счётчик, алерт.
+
+**Где в коде.** `individuals-api` `TransactionService.createPaymentOrCancel`, `cancel`, `notCancelled`,
+`cancelAfterDisconnect`.
+
+**Вопрос на собеседовании.** «Что если компенсация не удалась?» — Её не повторяют бесконечно: операция помечается
+(лог с ключом, код ошибки, счётчик, алерт), дальше разбирает поддержка. Код делает так, чтобы сбой не был тихим.
+
+### 8.5. Банк не ответил: исход неизвестен
+
+**Ситуация.** payment-service вызвал банк, обе попытки (Spring `RetryTemplate`, 2 попытки) — тайм-аут или 5xx, либо
+открыт circuit breaker. Банк **мог** создать операцию.
+
+**Решение модуля 6.** Платёж `FAILED` (`PROVIDER_UNAVAILABLE`), ответ 503 → individuals-api отменяет транзакцию
+(8.4). Если банк всё-таки создал операцию и позже пришлёт `SUCCESS`, оба сервиса видят противоречие
+(`FAILED` + `SUCCESS`, 8.3 и 4.8): ничего не меняют, пишут ERROR `PAYMENT_INCONSISTENT` /
+`TRANSACTION_INCONSISTENT`, растят счётчики → критический алерт. Деньги сводит поддержка: `paymentKey` находит
+строку в обеих базах, `externalId` — операцию у банка.
+
+**Почему не правило 7.3 («неизвестно → никогда не `FAILED`»).** Тогда транзакция ждала бы `PENDING` до вебхука.
+Банк, который не ответил вовсе, не пришлёт и вебхук — транзакция висела бы вечно, а резерв вывода был бы заморожен.
+Закрыть это честно может только сверка с банком по расписанию — отдельная задача. Выбрано: быстрый понятный итог
+клиенту + громкий сигнал при редком противоречии.
+
+**Где видно на стенде.** Первый депозит на холодном стеке: банк отвечает дольше тайм-аута чтения, платёж `FAILED`,
+транзакция отменена; через секунды банк присылает `SUCCESS` → `payment_inconsistent_total` растёт.
+
+**Где в коде.** `payment-service` `PaymentService` (`markFailed`, `applyOutcome`), `transaction-service`
+`finishPending`.
 
 ---
 

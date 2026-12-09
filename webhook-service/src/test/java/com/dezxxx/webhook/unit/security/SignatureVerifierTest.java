@@ -2,13 +2,12 @@ package com.dezxxx.webhook.unit.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.dezxxx.provider.client.model.TransactionRequestDto;
-import com.dezxxx.webhook.config.BankProperties;
+import com.dezxxx.webhook.config.WebhookReceiverProperties;
 import com.dezxxx.webhook.security.SignatureVerifier;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.util.unit.DataSize;
 
 @DisplayName("SignatureVerifier: HMAC-SHA256 of the raw body with our webhook secret")
 class SignatureVerifierTest {
@@ -18,8 +17,8 @@ class SignatureVerifierTest {
     static final byte[] BODY = "The quick brown fox jumps over the lazy dog".getBytes(StandardCharsets.UTF_8);
     static final String SIGNATURE = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8";
 
-    private final SignatureVerifier verifier = new SignatureVerifier(new BankProperties("http://bank", "m_shop", "sk",
-            SECRET, Duration.ofSeconds(2), Duration.ofSeconds(10), TransactionRequestDto.MethodEnum.CARD));
+    private final SignatureVerifier verifier = new SignatureVerifier(
+            new WebhookReceiverProperties(DataSize.ofKilobytes(64), SECRET));
 
     @Test
     @DisplayName("given the bank's signature of the body, when verifying, then it is accepted")
