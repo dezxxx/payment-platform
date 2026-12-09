@@ -56,6 +56,7 @@ entity payouts {
 entity webhooks {
     * id : bigserial <<PK>>
     --
+    * event_id : uuid UNIQUE, eventId of the notification, the same on every attempt
     * merchant_id : bigint <<FK>>
     * direction : varchar(10) INBOUND / OUTBOUND
     * event_type : varchar(50) TRANSACTION / PAYOUT
@@ -63,7 +64,7 @@ entity webhooks {
     * payload : jsonb
     notification_url : varchar(2048)
     * delivered : boolean = false
-    * attempts : integer = 0
+    * attempts : integer = 0, at most 5 for OUTBOUND
     next_attempt_at : timestamptz
     last_error : varchar(500)
     * created_at : timestamptz = now()

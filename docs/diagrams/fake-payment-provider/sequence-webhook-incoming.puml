@@ -31,7 +31,7 @@ else
                 WS -> DB: INSERT webhooks INBOUND (payload, audit)
                 alt PENDING
                     WS -> DB: UPDATE status
-                    WS -> DB: INSERT webhooks OUTBOUND to the merchant
+                    WS -> DB: INSERT webhooks OUTBOUND to the merchant (event_id = new UUID)
                 else outcome already set
                     WS -> WS: status unchanged, no OUTBOUND
                 end

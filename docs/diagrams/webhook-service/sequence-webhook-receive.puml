@@ -1,5 +1,5 @@
 @startuml sequence-webhook-receive
-title Notification from the provider
+title Notification from the provider: checks, then the notification and the event in one DB transaction
 skinparam maxMessageSize 280
 skinparam responseMessageBelowArrow true
 
@@ -7,57 +7,68 @@ participant "fake-payment-provider" as Provider
 box "webhook-collector-service" #F5F9FF
     participant "WebhookSignatureFilter" as Sec
     participant "SignatureVerifier" as Ver
-    participant "FakePaymentProviderAdapterRestControllerV1" as WC
+    participant "ProviderCallbackRestControllerV1\n(hand-written, one endpoint)" as WC
     participant "FakePaymentProviderAdapter" as Ad
-    participant "OutcomeKafkaProducer" as Prod
-    database "webhook-postgres\nprovider_webhooks" as DB
+    participant "ProviderCallbackService" as Svc
+    database "webhook-postgres" as DB
 end box
-queue "Kafka\npayment.status.updated" as Kafka
 
-Provider -> Sec: POST /webhook/transaction or /webhook/payout (the notificationUrl payment-service gave)\nX-Signature, {id, externalId, status, reason}
-Sec -> Sec: read at most 64 KB of the body
-Sec -> Ver: HMAC-SHA256(raw body, secret from .env)
+Provider -> Sec: POST /api/v1/webhooks/fake-payment-provider\nX-Webhook-Timestamp (epoch seconds), X-Webhook-Signature (hex)\n{eventId, type, id, externalId, status, reason, occurredAt}
 
-== Received: own DB transaction ==
-Sec -> DB: INSERT provider_webhooks (path, body, signature, signature_valid)\nbody NULL when over 64 KB
-DB --> Sec: COMMIT
-alt the database is unavailable
-    Sec --> Provider: 503 (service unavailable): nothing is published, the provider repeats
-end
-
-alt body over 64 KB
-    Sec -> DB: response_status 400, error, answered_at
-    Sec --> Provider: 400 (bad request) VALIDATION_ERROR
-else the signature does not match or is missing
-    Sec -> DB: response_status 401, error, answered_at
-    Sec --> Provider: 401 (we do not know who you are) UNAUTHORIZED
+== checks: nothing is written, the body is not parsed ==
+alt no settings for the provider name in the path
+    Sec --> Provider: 404 (not found) PROVIDER_NOT_FOUND
+else body over 64 KB
+    Sec --> Provider: 413 (body too large) PAYLOAD_TOO_LARGE; webhook.rejected{cause=size}
 else
-    Sec -> WC: verified request (body kept for reading)
-    alt status not SUCCESS / FAILED, externalId not a UUID
-        WC --> Sec: 400 (bad request) VALIDATION_ERROR
-        Sec --> Provider: 400
-        Sec -> DB: response_status 400, error, answered_at
-    else
-        WC -> Ad: outcome
-        Ad -> DB: payment_key, provider_operation_id, outcome
-        alt the database is unavailable
-            WC --> Sec: 503 (service unavailable): nothing is published
-            Sec --> Provider: 503 → the provider repeats
-        end
-        Ad -> Ad: PaymentStatusUpdated:\npaymentKey = externalId, providerPaymentId = id, status, reason, new eventId
-        Ad -> Prod: send
-        Prod -> Kafka: key = paymentKey, wait for the ack
-        alt ack
-            WC --> Sec: 200 (success)
-            Sec --> Provider: 200 (success)
-            Sec -> DB: response_status 200, answered_at
-            note right of Sec: the database unavailable here: 200 is already given,\nthe outcome is in Kafka; the row keeps no answer, ERROR in the log
-        else Kafka did not confirm
-            WC --> Sec: 503 (service unavailable)
-            Sec --> Provider: 503 → the provider repeats
-            Sec -> DB: response_status 503, error, answered_at
+    Sec -> Ver: raw bytes, both headers, the provider's secret
+    Ver -> Ver: headers present, timestamp a number;\n|timestamp - Clock| ≤ 5 min (past and future);\nHMAC-SHA256("timestamp.body") vs the header, MessageDigest.isEqual
+    alt a header missing, timestamp not a number, signature differs
+        Sec --> Provider: 401 (we do not know who you are) SIGNATURE_INVALID;\nwebhook.rejected{cause=signature}, WARN with the cause, no body, no signatures
+    else timestamp outside the window
+        Sec --> Provider: 401 (we do not know who you are) TIMESTAMP_OUT_OF_RANGE;\nwebhook.rejected{cause=timestamp}
+    end
+end
+note right of Sec: errors are RFC 9457 with code and traceId;\na request with a bad signature is never stored
+
+== parsing: only verified bytes ==
+Sec -> WC: the same bytes, kept by the filter
+WC -> Ad: bytes
+Ad --> WC: own callback type, or the cause:\nnot JSON → MALFORMED_JSON; a required field empty → MISSING_FIELD;\nexternalId not a UUID, type not PAYMENT / PAYOUT, status not SUCCESS / FAILED → UNKNOWN_VALUE\n(unknown fields are ignored)
+
+alt not understood
+    WC -> Svc: the cause and the raw body
+    Svc -> DB: DB transaction: INSERT unknown_callbacks (provider, cause, payload) → COMMIT
+    Svc --> WC: stored
+    WC --> Provider: 200 (success), empty body: the provider would resend the same bytes;\nno event; webhook.received{result=unknown}, WARN with the cause and the row uid
+else understood
+    WC -> Svc: callback
+    group one DB transaction
+        Svc -> DB: INSERT provider_callbacks (provider, provider_event_id = eventId, type,\nprovider_payment_id = id, payment_key = externalId, status, reason, occurred_at, payload)\nON CONFLICT (provider, provider_event_id) DO NOTHING
+        alt 1 row: a new notification
+            Svc -> DB: INSERT outbox_events (topic payment.status.updated, event_key = paymentKey,\npayload = Avro PaymentStatusUpdated with a new eventId, traceparent)
+            Svc -> DB: COMMIT
+            Svc --> WC: accepted
+            WC --> Provider: 200 (success) after the COMMIT;\nwebhook.received{result=accepted}, INFO provider_event_id, payment_key, status
+        else 0 rows: the same eventId is stored (a resend, a new timestamp and signature included)
+            Svc -> DB: COMMIT, nothing written
+            Svc --> WC: duplicate
+            WC --> Provider: 200 (success); webhook.received{result=duplicate}, INFO provider_event_id
         end
     end
 end
-note over Provider, Kafka: every arrival is a row, repeats included; a repeated notification gives a repeated event:\npayment-service and transaction-service each find their row by paymentKey and change nothing (status guard)
+
+alt the database is unavailable
+    WC --> Provider: 503 (temporarily unavailable): nothing stored, the provider repeats
+end
+note over Provider, DB
+  two requests with one eventId at once: the second waits on the unique index until the first commits, then gets 0 rows → one row, one event.
+  A crash after the COMMIT and before the 200: the provider repeats → 0 rows → 200. Whether the payment exists is decided by the event readers.
+end note
+note over Provider, DB
+  what the answer means to the provider (it judges delivery only by the code):
+  200 (accepted, unknown, duplicate) → the provider marks the webhook delivered and never sends it again;
+  401, 404, 413, 503 → a failed attempt: the provider sends the same bytes again, up to 5 attempts in all.
+  A body we cannot parse gets 200 on purpose: it is stored in unknown_callbacks, five resends would bring the same bytes.
+end note
 @enduml

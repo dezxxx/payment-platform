@@ -69,9 +69,10 @@ end
 note over Client, IA: the client disconnects during the confirm (doOnCancel): individuals-api cancels the transaction\nas above; the user starts again
 
 == the outcome: asynchronous ==
-Bank -> Col: notification to notificationUrl, X-Signature\n{id, externalId = paymentKey, status}
-Col -> Kafka: PaymentStatusUpdated (key paymentKey), after the provider_webhooks row
-Col --> Bank: 200 (success); no ack from Kafka → 503, the provider repeats
+Bank -> Col: notification to notificationUrl, X-Webhook-Timestamp, X-Webhook-Signature\n{eventId, type, id, externalId = paymentKey, status, reason, occurredAt}
+Col -> Col: one DB transaction: provider_callbacks (UNIQUE provider + eventId) + outbox_events;\na repeated eventId → nothing new
+Col --> Bank: 200 (success) after the COMMIT; database down → 503, the provider repeats (up to 5 attempts)
+Col -> Kafka: the outbox publisher: PaymentStatusUpdated (key paymentKey), sent_at after the broker ack;\nKafka down → the row waits, the provider already has its 200
 Kafka -> Pay: own consumer group
 Pay -> PDB: by payment_key under the row lock: NEW / PENDING → SUCCESS / FAILED;\nthe same → INFO; opposite → ERROR PAYMENT_INCONSISTENT + payment.inconsistent
 Kafka -> TS: own consumer group

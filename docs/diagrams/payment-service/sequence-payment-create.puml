@@ -51,7 +51,7 @@ end
 
 == The call: no DB transaction ==
 Svc -> Ad: create payment (DEPOSIT) / create payout (WITHDRAWAL)
-Ad -> Provider: POST /api/v1/transactions (method = payment_methods.provider_method)\nor POST /api/v1/payouts\nexternalId = paymentKey, notificationUrl from the settings:\nthe collector's /webhook/transaction or /webhook/payout\nBasic Auth, through the circuit breaker
+Ad -> Provider: POST /api/v1/transactions (method = payment_methods.provider_method)\nor POST /api/v1/payouts\nexternalId = paymentKey, notificationUrl from the settings:\nthe collector's /api/v1/webhooks/fake-payment-provider\nBasic Auth, through the circuit breaker
 note right of Ad: retry (Spring Framework): 2 attempts, 300 ms pause,\nonly without a result: no connection, 5xx, timeout;\nthe same externalId every time\nworst case 2 × 3 s + 0.3 s = 6.3 s < 8 s of individuals-api
 Provider --> Ad: answer
 Ad --> Svc: accepted / rejected / unknown
