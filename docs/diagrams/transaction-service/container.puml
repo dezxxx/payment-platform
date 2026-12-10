@@ -10,12 +10,12 @@ Container_Ext(keycloak, "Keycloak", "identity provider", "Accounts, tokens, sign
 Container_Ext(personService, "person-service", "Spring Boot MVC", "Holds individuals; transaction-service never calls it")
 
 System_Boundary(ts, "transaction-service") {
-    Container(app, "transaction-service", "Spring Boot MVC, Java 25, ShardingSphere-JDBC", "Wallets and transactions: init issues a signed offer valid for 5 minutes, confirm checks it and creates the transaction with its paymentKey; cancel on a payment not created; TransactionKafkaConsumer finishes deposits and withdrawals from the payment outcome")
-    ContainerDb(shard0, "PostgreSQL shard_0", "wallets, transactions", "Users with hash(user_uid) % 2 = 0")
-    ContainerDb(shard1, "PostgreSQL shard_1", "wallets, transactions", "Users with hash(user_uid) % 2 = 1")
+    Container(app, "transaction-service", "Spring Boot MVC, Java 25, ShardingSphere-JDBC", "Wallets and transactions: init issues a signed offer valid for 5 minutes, confirm checks it and creates the transaction with its paymentKey; cancel on a payment refused for sure; keeps the provider's payment id (the mapping); TransactionKafkaConsumer finishes deposits and withdrawals from the payment outcome; the final status goes to transaction.status.changed through the outbox")
+    ContainerDb(shard0, "PostgreSQL shard_0", "wallets, transactions, outbox_events", "Users with hash(user_uid) % 2 = 0")
+    ContainerDb(shard1, "PostgreSQL shard_1", "wallets, transactions, outbox_events", "Users with hash(user_uid) % 2 = 1")
 }
 
-Container_Ext(kafka, "Kafka", "Apache Kafka 4, KRaft, one broker", "payment.status.updated: the outcome of a payment")
+Container_Ext(kafka, "Kafka", "Apache Kafka 4, KRaft, one broker", "payment.status.updated: the outcome of a payment; transaction.status.changed: the final status of a transaction")
 Container_Ext(schemaRegistry, "Schema Registry", "Confluent", "Avro schemas of the events, compatibility checks")
 Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates the payment at the provider by paymentKey; transaction-service never calls it")
 Container_Ext(webhookService, "webhook-collector-service", "Spring Boot MVC", "Receives the provider notifications, publishes payment.status.updated")
@@ -31,7 +31,7 @@ Rel(client, individualsApi, "REST /api/v1/wallets, /api/v1/transactions", "HTTP,
 Rel(individualsApi, keycloak, "token check", "JWKS")
 Rel(individualsApi, personService, "individual's profile", "REST")
 Rel(individualsApi, keycloak, "service token of its own client", "client_credentials, cached")
-Rel(individualsApi, app, "REST /api/v1/wallets, /api/v1/transactions, user_uid from the token", "transaction-service-client, Bearer service token")
+Rel(individualsApi, app, "REST /api/v1/wallets, /api/v1/transactions (incl. the provider's payment id), user_uid from the token", "transaction-service-client, Bearer service token")
 Rel(app, keycloak, "realm keys to check the service token", "JWKS, cached")
 Rel(app, shard0, "reads and writes", "JDBC via ShardingSphere")
 Rel(app, shard1, "reads and writes", "JDBC via ShardingSphere")
@@ -39,7 +39,8 @@ Rel(individualsApi, paymentService, "the payment with paymentKey from the confir
 Rel(kafka, app, "PaymentStatusUpdated (key paymentKey)", "Avro, own consumer group")
 Rel(webhookService, kafka, "PaymentStatusUpdated", "Avro")
 Rel(kafka, paymentService, "PaymentStatusUpdated", "Avro, own consumer group")
-Rel(app, schemaRegistry, "reads schemas", "HTTP")
+Rel(app, kafka, "TransactionStatusChanged (key userUid) from the outbox", "Avro")
+Rel(app, schemaRegistry, "reads and registers schemas", "HTTP")
 Rel(nexus, individualsApi, "client import", "Maven")
 Rel(nexus, app, "event classes import (event-contracts)", "Maven")
 Rel(prometheus, app, "scrapes metrics", "HTTP")

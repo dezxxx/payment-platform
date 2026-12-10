@@ -2,6 +2,14 @@
 title Withdrawal across the platform: individuals-api saga, payout at the provider, outcome through Kafka
 skinparam maxMessageSize 260
 skinparam responseMessageBelowArrow true
+legend top left
+  | Name | What it is | Created by | Where it is stored |
+  | transactionId | our transaction | transaction-service | transactions.uid |
+  | paymentKey | our key of the payment, sent so a repeat finds the same operation | transaction-service at confirm | transactions.payment_key, payments.payment_key |
+  | providerPaymentId | the provider's own id of the operation (the external id) | fake-payment-provider | payments.provider_payment_id, transactions.provider_payment_id |
+  externalId is only a field name in the provider's API: it carries our paymentKey, never the provider's id.
+  The mapping transactionId ↔ paymentKey ↔ providerPaymentId lives in transaction-service, one row of transactions.
+end legend
 
 actor "Client" as Client
 participant "individuals-api" as IA
@@ -12,6 +20,7 @@ database "payment-postgres\npayments" as PDB
 participant "fake-payment-provider" as Bank
 participant "webhook-collector-service" as Col
 queue "Kafka\npayment.status.updated" as Kafka
+queue "Kafka\ntransaction.status.changed" as Changed
 
 note across: individuals-api checks the user token (401 (we do not know who you are) AUTHENTICATION_REQUIRED) and calls every service with its service token;\nthe services never call each other. A withdrawal has no payment method: the provider has one payout. Details per service: docs/diagrams/<service>/
 
@@ -46,13 +55,21 @@ end
 IA -> Pay: POST /api/v1/payments (mapper from the confirm answer)\npaymentKey, userUid, WITHDRAWAL, amount, currencyCode\n1 s to connect, 8 s for the answer
 Pay -> PDB: the payment by payment_key first; a new one: INSERT NEW, COMMIT
 Pay -> Bank: POST /api/v1/payouts, externalId = paymentKey,\nnotificationUrl = the collector (retry, circuit breaker)
-Pay -> PDB: PENDING / FAILED (UPDATE … WHERE status = 'NEW')
+Pay -> PDB: accepted → PENDING + provider_payment_id; refused for sure → FAILED;\nunknown → stays NEW (UPDATE … WHERE status = 'NEW')
 
 alt 201 (created) / 200 (repeat), payment PENDING or SUCCESS
-    Pay --> IA: the payment
+    Pay --> IA: the payment with providerPaymentId
+    IA -> TS: POST /api/v1/transactions/{transactionId}/provider-payment {providerPaymentId},\nX-User-Uid - once, no retries
+    TS -> TDB: UPDATE transactions SET provider_payment_id WHERE … AND provider_payment_id IS NULL;\nthe same id again → 200, another id → 409 (conflict) PROVIDER_PAYMENT_MISMATCH
+    alt the call failed (5xx, timeout) or 409
+        IA -> IA: WARN with transactionId (409: ERROR); the client still gets its answer,\nthe outcome event fills the empty column
+    end
     IA --> Client: 200 (success) transaction PENDING; the outcome comes later
-else 200 payment FAILED, 409 (conflict), 502 (provider refused), 503 (provider unavailable),\n5xx, no answer in 8 s, open breaker
-    Pay --> IA: refusal or nothing
+else 202 (accepted, outcome unknown), 409 PAYMENT_KEY_REUSED (ERROR), 500, other 5xx,\nno answer in 8 s, open breaker: the payment may exist at the provider
+    IA -> IA: WARN with transactionId; nothing is cancelled, the money stays reserved:\na refund now could pay the user twice
+    IA --> Client: 200 (success) transaction PENDING; the outcome comes with the webhook\nor the reconciliation of payment-service (sequence-payment-reconcile);\nthe client may repeat confirm: the same paymentKey, no second payment;\n500 with no payments row (payment-service database down): the outcome comes only\nfrom a repeated confirm, otherwise TransactionPendingTooLong alert → support
+else refused for sure: 200 payment FAILED, 409 (conflict) PAYMENT_METHOD_NOT_APPLICABLE, 502 (provider refused) PROVIDER_REJECTED,\n503 (temporarily unavailable) PROVIDER_UNAVAILABLE: the provider was not reached
+    Pay --> IA: the refusal
     IA -> TS: POST /api/v1/transactions/{transactionId}/cancel - once, no retries
     TS -> TDB: FAILED, reason CANCELLED; amount + fee back to the wallet, one DB transaction
     alt 200: FAILED
@@ -66,15 +83,16 @@ else 200 payment FAILED, 409 (conflict), 502 (provider refused), 503 (provider u
         IA --> Client: 503 (temporarily unavailable) PAYMENT_NOT_COMPENSATED;\nthe money stays reserved, PENDING → TransactionPendingTooLong alert
     end
 end
-note over Client, IA: the client disconnects during the confirm (doOnCancel): individuals-api cancels the transaction\nas above; the user starts again
+note over Client, IA: the client disconnects during the confirm (doOnCancel): before the payment call → individuals-api cancels\nthe transaction as above; once the payment call is sent the outcome is unknown → nothing is cancelled,\nthe transaction stays PENDING until the webhook or the reconciliation
 
 == the outcome: asynchronous ==
-Bank -> Col: notification to notificationUrl, X-Webhook-Timestamp, X-Webhook-Signature\n{eventId, type, id, externalId = paymentKey, status, reason, occurredAt}
+Bank -> Col: notification to notificationUrl, X-Webhook-Timestamp, X-Webhook-Signature\n{eventId, type, id = providerPaymentId, externalId = paymentKey, status, reason, occurredAt}
 Col -> Col: one DB transaction: provider_callbacks (UNIQUE provider + eventId) + outbox_events;\na repeated eventId → nothing new
 Col --> Bank: 200 (success) after the COMMIT; database down → 503, the provider repeats (up to 5 attempts)
-Col -> Kafka: the outbox publisher: PaymentStatusUpdated (key paymentKey), sent_at after the broker ack;\nKafka down → the row waits, the provider already has its 200
-Kafka -> Pay: own consumer group
+Col -> Kafka: OutboxEventPublisher (webhook-service) from outbox_events: PaymentStatusUpdated (key paymentKey), sent_at after the broker ack;\nKafka down → the row waits, the provider already has its 200
+Kafka -> Pay: PaymentKafkaConsumer (payment-service), own consumer group
 Pay -> PDB: by payment_key under the row lock: NEW / PENDING → SUCCESS / FAILED;\nthe same → INFO; opposite → ERROR PAYMENT_INCONSISTENT + payment.inconsistent
-Kafka -> TS: own consumer group
-TS -> TDB: by payment_key (both shards), then UPDATE … WHERE status = 'PENDING' in its shard:\nSUCCESS → COMPLETED (debited at confirm); FAILED → FAILED + amount + fee back;\n0 rows: a repeat → INFO; after a cancel SUCCESS → ERROR + counter: the provider paid out,\nthe wallet got the money back - the platform lost amount, support settles it;\nunknown paymentKey → payment.status.updated.transaction-service.dlt
+Kafka -> TS: TransactionKafkaConsumer (transaction-service), own consumer group
+TS -> TDB: by payment_key (both shards), then one DB transaction in its shard:\nUPDATE … WHERE status = 'PENDING': SUCCESS → COMPLETED (debited at confirm); FAILED → FAILED + amount + fee back;\nprovider_payment_id from the event if empty; 1 row → INSERT outbox_events (TransactionStatusChanged);\n0 rows: a repeat → INFO, no second event; after a cancel SUCCESS → ERROR + counter, support settles it\n(a cancel follows only a refusal for sure, so this means the provider broke its own answer);\nunknown paymentKey → payment.status.updated.transaction-service.dlt
+TS -> Changed: TransactionStatusPublisher (transaction-service) from outbox_events: TransactionStatusChanged (key userUid) after the COMMIT,\nsent_at after the broker ack (sequence-status-changed-publish)
 @enduml

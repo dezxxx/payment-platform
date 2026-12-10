@@ -16,10 +16,10 @@ HalfOpen --> Open : the trial call failed
 legend bottom
   4xx is not a failure: it is the provider's answer.
   | Situation | Payment | Answer to individuals-api |
-  | open: the provider is not called | FAILED, PROVIDER_UNAVAILABLE | 503 (temporarily unavailable) PROVIDER_UNAVAILABLE |
-  | timeout / 5xx while closed | retry with the same paymentKey, then FAILED, PROVIDER_UNAVAILABLE | 503 (temporarily unavailable); an outcome event may still come |
-  An earlier call with this paymentKey may have reached the provider: a later SUCCESS for a FAILED payment
-  is PAYMENT_INCONSISTENT (ERROR + payment.inconsistent → alert).
+  | open, the first call with this paymentKey: the provider is not called | FAILED, PROVIDER_UNAVAILABLE | 503 (temporarily unavailable) PROVIDER_UNAVAILABLE |
+  | open, an earlier call with this paymentKey | stays NEW, the reconciliation asks later | 202 (accepted, outcome unknown) |
+  | timeout / 5xx while closed | retry with the same paymentKey, then stays NEW | 202 (accepted, outcome unknown); the webhook or the reconciliation brings the outcome |
+  FAILED only when the provider surely has nothing: a 4xx refusal, or never reached with this paymentKey.
   Metrics resilience4j_circuitbreaker_* → Grafana; an alert when open for 1 min.
 end legend
 @enduml

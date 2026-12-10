@@ -8,8 +8,8 @@ Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates pay
 Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Wallets and money; reads the outcome")
 
 System_Boundary(ws, "webhook-collector-service") {
-    Container(app, "webhook-collector-service", "Spring Boot MVC, Java 25, port 8089", "Receives the provider notifications, checks the signature, stores them with the event in one DB transaction, publishes the event from the outbox; calls nobody")
-    ContainerDb(db, "webhook-postgres", "PostgreSQL 18", "provider_callbacks (inbox), unknown_callbacks, outbox_events")
+    Container(app, "webhook-collector-service", "Spring Boot MVC, Java 25; stand port 8087 → container port 8089", "Receives the provider notifications, checks the signature, stores them with the event in one DB transaction, publishes the event from the outbox; calls nobody")
+    ContainerDb(db, "webhook-postgres", "PostgreSQL 18", "provider_callbacks (inbox), unknown_callbacks, outbox_events (with traceparent: the trace context of the receipt until the send)")
 }
 
 Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated")
@@ -18,7 +18,7 @@ Container_Ext(nexus, "Nexus", "artifact repository", "event-contracts and fake-p
 Container_Ext(observability, "Prometheus, Loki, Tempo, Grafana", "observability", "Metrics, logs, traces, alerts")
 
 Rel(paymentService, provider, "payment / payout with externalId = paymentKey and notificationUrl", "HTTP, Basic Auth")
-Rel(provider, app, "POST /api/v1/webhooks/fake-payment-provider", "HTTP, X-Webhook-Timestamp, X-Webhook-Signature (HMAC)")
+Rel(provider, app, "POST http://webhook-service:8089/api/v1/webhooks/fake-payment-provider (inside the Docker network)", "HTTP, X-Webhook-Timestamp, X-Webhook-Signature (HMAC)")
 Rel(app, db, "notification + event in one DB transaction; the publisher marks sent_at", "JPA, Flyway")
 Rel(app, kafka, "PaymentStatusUpdated (key paymentKey), from the outbox", "Avro, waits for the broker ack")
 Rel(app, schemaRegistry, "registers the schema", "HTTP")

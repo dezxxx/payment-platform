@@ -17,7 +17,7 @@ Container_Boundary(ws, "webhook-collector-service") {
     Component(metrics, "WebhookMetrics", "Micrometer", "webhook.received{provider,result}, webhook.rejected{provider,cause}, outbox.unsent")
 }
 
-ContainerDb(db, "webhook-postgres", "PostgreSQL 18", "provider_callbacks, unknown_callbacks, outbox_events")
+ContainerDb(db, "webhook-postgres", "PostgreSQL 18", "provider_callbacks, unknown_callbacks, outbox_events (with traceparent: the trace context of the receipt until the send)")
 
 Rel(provider, security, "notification", "HTTP, X-Webhook-Timestamp, X-Webhook-Signature")
 Rel(security, verifier, "check")

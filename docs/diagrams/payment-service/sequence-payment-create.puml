@@ -2,6 +2,14 @@
 title Payment creation
 skinparam maxMessageSize 280
 skinparam responseMessageBelowArrow true
+legend top left
+  | Name | What it is | Created by | Where it is stored |
+  | transactionId | our transaction | transaction-service | transactions.uid |
+  | paymentKey | our key of the payment, sent so a repeat finds the same operation | transaction-service at confirm | transactions.payment_key, payments.payment_key |
+  | providerPaymentId | the provider's own id of the operation (the external id) | fake-payment-provider | payments.provider_payment_id, transactions.provider_payment_id |
+  externalId is only a field name in the provider's API: it carries our paymentKey, never the provider's id.
+  The mapping transactionId ↔ paymentKey ↔ providerPaymentId lives in transaction-service, one row of transactions.
+end legend
 
 participant "individuals-api" as IA
 box "payment-service" #F5F9FF
@@ -30,7 +38,7 @@ Svc -> DB: SELECT payments WHERE payment_key = :paymentKey
 alt found, other type / amount / currency / method
     Svc --> IA: 409 (conflict) PAYMENT_KEY_REUSED, ERROR in the log
 else found, the same data, PENDING / SUCCESS / FAILED
-    Svc --> IA: 200 (repeat) the stored payment, the provider is not called
+    Svc --> IA: 200 (repeat) the stored payment with providerPaymentId, the provider is not called
 else found, the same data, NEW: the previous call broke between the row and the answer
     Svc -> Svc: go on to the provider call
 end
@@ -42,7 +50,7 @@ alt no method, switched off, no rule, amount (with the fee) outside min..max
 end
 
 == DB transaction 1 ==
-Svc -> DB: INSERT payments (NEW, payment_key from the request, paymentId = new UUID), COMMIT before the call
+Svc -> DB: INSERT payments (NEW, payment_key from the request, paymentId = new UUID,\nnext_check_at = now + 10 s: later than the 8 s individuals-api waits), COMMIT before the call
 alt a concurrent request with the same paymentKey: uk_payments_payment_key
     Svc -> DB: read the row again → as in "Key first"
 else the database is unavailable
@@ -58,17 +66,18 @@ Ad --> Svc: accepted / rejected / unknown
 
 == DB transaction 2: UPDATE ... WHERE status = 'NEW' ==
 alt accepted: 201 (created) / 200 (the same externalId again)
-    Svc -> DB: PENDING, provider_payment_id
-    Svc --> IA: 201 (created); 200 on a repeat
-else rejected: 4xx, 401 included
+    Svc -> DB: PENDING, provider_payment_id = the provider's id
+    Svc --> IA: 201 (created); 200 on a repeat; the payment with providerPaymentId
+else refused for sure: 4xx (limits, method, 401 included)
     Svc -> DB: FAILED, PROVIDER_REJECTED
     Svc --> IA: 502 (the provider refused) PROVIDER_REJECTED; on 401 an ERROR: a setup error
-else unknown: attempts exhausted, or 400 IDEMPOTENCY_CONFLICT (the operation exists at the provider)
-    Svc -> DB: FAILED, PROVIDER_UNAVAILABLE
-    Svc --> IA: 503 (temporarily unavailable) PROVIDER_UNAVAILABLE; on IDEMPOTENCY_CONFLICT an ERROR
-else the circuit breaker is open / connection refused: the provider was not reached
+else not reached for sure: connection refused or the breaker open on every attempt,\nand the row was created by this request (no earlier call with this key)
     Svc -> DB: FAILED, PROVIDER_UNAVAILABLE
     Svc --> IA: 503 (temporarily unavailable) PROVIDER_UNAVAILABLE
+else unknown: timeout or 5xx after the attempts, an earlier call with this key,\nor 400 IDEMPOTENCY_CONFLICT (an operation with this externalId exists)
+    Svc -> DB: the status stays NEW = "the provider may have created it";\nnext_check_at from the INSERT stays
+    Svc --> IA: 202 (accepted, outcome unknown) the payment with status NEW;\non IDEMPOTENCY_CONFLICT an ERROR
+    note right of Svc: the outcome comes with the webhook,\nor the reconciliation finds it (sequence-payment-reconcile)
 end
 alt 0 rows: the outcome event came first
     Svc -> DB: read the row
@@ -76,6 +85,6 @@ alt 0 rows: the outcome event came first
 end
 Svc -> Svc: payment.created{type, result} + 1
 
-note over Svc, DB: the service dies between transaction 1 and 2: the row stays NEW →\npayment.new.stale > 0 → alert; a repeat with the same paymentKey calls the provider again;\nan outcome event later moves it on: found by paymentKey here and in transaction-service
+note over Svc, DB: the service dies between transaction 1 and 2: the row stays NEW → the reconciliation picks it up;\na repeat with the same paymentKey calls the provider again; an outcome event moves it on:\nfound by paymentKey here and in transaction-service. Money is never returned on an unknown outcome
 note over IA, Provider: never in the log: the merchant secret, the Authorization header
 @enduml

@@ -7,7 +7,7 @@ Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "Orchest
 Container_Ext(keycloak, "Keycloak", "identity provider", "Issues the service token; JWKS (JSON Web Key Set)")
 
 System_Boundary(ps, "payment-service") {
-    Container(app, "payment-service", "Spring Boot MVC, Java 25, port 8090", "Payment methods; creates payments and payouts at the provider; records their outcome")
+    Container(app, "payment-service", "Spring Boot MVC, Java 25, port 8090", "Payment methods; creates payments and payouts at the provider; asks again while the outcome is unknown; records their outcome")
     ContainerDb(db, "payment-postgres", "PostgreSQL 18", "payment_methods, payment_method_rules: where a method is available\npayments: paymentKey ↔ the provider's payment, and its status")
 }
 
