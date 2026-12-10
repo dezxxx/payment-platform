@@ -1,0 +1,59 @@
+@startuml sequence-provider-payment
+title The provider's payment id kept with the transaction (the mapping transaction ↔ provider operation)
+skinparam maxMessageSize 260
+skinparam responseMessageBelowArrow true
+legend top left
+  | Name | What it is | Created by | Where it is stored |
+  | transactionId | our transaction | transaction-service | transactions.uid |
+  | paymentKey | our key of the payment, sent so a repeat finds the same operation | transaction-service at confirm | transactions.payment_key, payments.payment_key |
+  | providerPaymentId | the provider's own id of the operation (the external id) | fake-payment-provider | payments.provider_payment_id, transactions.provider_payment_id |
+  externalId is only a field name in the provider's API: it carries our paymentKey, never the provider's id.
+  The mapping transactionId ↔ paymentKey ↔ providerPaymentId lives in transaction-service, one row of transactions.
+end legend
+
+actor "individuals-api" as Client
+box "transaction-service" #F5F9FF
+    participant "TransactionService" as TS
+    database "DB (shard by user_uid)\ntransactions" as DB
+end box
+
+note over Client
+  individuals-api calls it once, without retries, after payment-service answered
+  with a payment that has providerPaymentId (docs/diagrams/sequence-deposit.puml)
+end note
+
+note across: Every request into transaction-service first passes the service-token check (sequence-service-token):\nBearer token of individuals-api with the realm role SERVICE, otherwise 401 (we do not know who you are) / 403 (known, but not allowed), nothing read or written
+Client -> TS: POST /api/v1/transactions/{transactionId}/provider-payment, X-User-Uid\n{providerPaymentId}
+alt transactionId or providerPaymentId is not a UUID
+    TS --> Client: 400 (bad request) VALIDATION_ERROR
+end
+
+group one DB transaction
+    TS -> DB: UPDATE transactions SET provider_payment_id = :providerPaymentId\nWHERE uid = :transactionId AND user_uid = :userUid\nAND type IN (DEPOSIT, WITHDRAWAL) AND provider_payment_id IS NULL
+    alt 1 row
+        TS -> DB: COMMIT
+        TS --> Client: 200 (success) transactionId, providerPaymentId
+    else 0 rows
+        TS -> DB: SELECT provider_payment_id by transactionId, userUid
+        alt not found (or not this user's), or a transfer
+            TS --> Client: 404 (not found) TRANSACTION_NOT_FOUND
+        else the same id already (a repeat, or the outcome event wrote it first)
+            TS --> Client: 200 (success) transactionId, providerPaymentId
+        else another id
+            TS -> TS: nothing changes; ERROR PROVIDER_PAYMENT_MISMATCH\nwith both ids; inconsistency counter + 1 → alert
+            TS --> Client: 409 (conflict) PROVIDER_PAYMENT_MISMATCH
+        end
+    end
+end
+alt the database is unavailable, a lock timeout
+    TS -> DB: ROLLBACK
+    TS --> Client: 500 (error on our side), nothing changed
+end
+
+note over Client, DB
+  the status is not touched here: a finished transaction gets its mapping too.
+  Any failure of this call leaves the transaction as it is: individuals-api logs WARN with transactionId
+  and still answers the client; the outcome event carries providerPaymentId and fills the empty column.
+  Search by the provider's id: transactions.provider_payment_id (index), one query per shard.
+end note
+@enduml

@@ -1,0 +1,49 @@
+@startuml sequence-outbox-publish
+title Outbox: PaymentStatusUpdated from outbox_events to Kafka, the trace carried across
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+box "webhook-collector-service" #F5F9FF
+    participant "ProviderCallbackService" as Svc
+    participant "OutboxEventPublisher\n@Scheduled every 1 s" as Pub
+    database "webhook-postgres\noutbox_events" as DB
+end box
+queue "Kafka\npayment.status.updated" as Kafka
+participant "payment-service" as Pay
+participant "transaction-service" as TS
+
+== the trace context until the send ==
+Svc -> DB: at receipt, in the same DB transaction as provider_callbacks:\nINSERT outbox_events (…, traceparent = W3C trace context of the receipt request)
+note right of DB: the receipt started a new trace (the provider's trace ends at its scheduler);\nthe row keeps that trace until the send, a restart included
+
+== the send ==
+loop every second
+    group one DB transaction
+        Pub -> DB: SELECT … WHERE sent_at IS NULL ORDER BY created_at LIMIT n\nFOR UPDATE SKIP LOCKED
+        note right of DB: another instance skips the locked rows;\nthe row lock lives until the COMMIT below
+        loop each row, in order
+            Pub -> Pub: producer span as a child of the row's traceparent
+            Pub -> Kafka: send PaymentStatusUpdated, key = paymentKey,\nKafka header traceparent = the producer span (Micrometer observation on KafkaTemplate)
+            alt the broker acknowledged
+                Pub -> DB: UPDATE sent_at = now
+            else no ack (Kafka down, 5 s send timeout)
+                Pub -> Pub: stop the batch; ERROR with the event uid and payment_key
+                note right of Pub: the row keeps sent_at NULL and goes again next second
+            end
+        end
+        Pub -> DB: COMMIT
+    end
+end
+
+Kafka -> Pay: PaymentKafkaConsumer in payment-service, own consumer group:\nits consumer span continues the header traceparent
+Kafka -> TS: TransactionKafkaConsumer in transaction-service, own consumer group:\nits consumer span continues the header traceparent
+note over Pub, TS
+  one trace: receipt → outbox row → send → both consumers. The confirm trace of the same operation is a separate one
+  (it ends at the provider). The two are linked in the logs by the transaction id: transaction-service logs
+  transactionId with paymentKey at confirm and when it finishes the transaction; webhook-service and payment-service log paymentKey.
+  Loki: transactionId → both log lines → the traceId of each trace; paymentKey → the receipt and the publish.
+  A crash after the ack and before the COMMIT: the row is sent again with the same eventId;
+  payment-service and transaction-service find their row by paymentKey and change nothing (status guard).
+  outbox.unsent (gauge) grows while Kafka is down → alert; the provider already has its 200.
+end note
+@enduml

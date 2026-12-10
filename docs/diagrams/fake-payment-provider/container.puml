@@ -15,7 +15,7 @@ System_Boundary(platform, "the platform (merchant)") {
 }
 
 System_Boundary(bank, "fake-payment-provider") {
-    Container(app, "fake-payment-provider", "Spring Boot MVC, Java 25", "Payment gateway simulation: accepts operations, limits, outcome simulator, webhooks until delivered")
+    Container(app, "fake-payment-provider", "Spring Boot MVC, Java 25", "Payment gateway simulation: accepts operations, limits, outcome simulator, signed webhooks, up to 5 attempts")
     ContainerDb(db, "PostgreSQL provider-postgres", "merchants, transactions, payouts, webhooks", "Own database; no balances")
 }
 
@@ -29,7 +29,7 @@ Rel(kafka, transactionService, "PaymentStatusUpdated", "Avro, own group")
 Rel(kafka, paymentService, "PaymentStatusUpdated", "Avro, own group")
 Rel(collector, kafka, "PaymentStatusUpdated (key paymentKey)", "Avro, waits for the broker ack")
 Rel(paymentService, app, "POST /api/v1/transactions, /payouts; externalId = paymentKey", "HTTPS, Basic Auth, client from Nexus")
-Rel(app, collector, "outcome webhook to notificationUrl", "HTTPS, X-Signature (HMAC)")
+Rel(app, collector, "outcome webhook to notificationUrl, up to 5 attempts", "HTTPS, X-Webhook-Timestamp, X-Webhook-Signature (HMAC)")
 Rel(admin, app, "POST /api/v1/merchants", "HTTPS, Basic Auth ADMIN")
 Rel(network, app, "POST /webhook/transaction, /payout", "HTTPS, X-Signature")
 Rel(app, db, "reads and writes", "JDBC, Flyway")

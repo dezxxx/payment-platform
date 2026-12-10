@@ -1,0 +1,42 @@
+@startuml sequence-payment-reconcile
+title Reconciliation: a payment with an unknown outcome (NEW) is asked again with the same key
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+box "payment-service" #F5F9FF
+    participant "PaymentReconciliationScheduler\n@Scheduled every 5 s" as Rec
+    participant "FakePaymentProviderAdapter" as Ad
+    database "payment-postgres\npayments" as DB
+end box
+participant "fake-payment-provider" as Provider
+
+loop every 5 s: only rows whose next_check_at has come
+    group short DB transaction: take rows to check
+        Rec -> DB: SELECT payments WHERE status = 'NEW' AND next_check_at <= now\nAND check_attempts < 4 FOR UPDATE SKIP LOCKED LIMIT n
+        Rec -> DB: UPDATE check_attempts + 1, next_check_at = now + the next pause\n(after check 1 → 20 s, 2 → 40 s, 3 → 80 s): the pause is also the lease
+        Rec -> DB: COMMIT
+    end
+    note right of DB: another instance skips the locked rows and does not see\nthe taken ones until the pause ends; a crash → the row is due again after it
+    loop each row (outside a DB transaction)
+        Rec -> Ad: the same create payment / payout, the same externalId = paymentKey
+        Ad -> Provider: POST /api/v1/transactions or /api/v1/payouts (through the circuit breaker)
+        alt 200 (the operation exists) / 201 (created now: the first call never reached it)
+            Rec -> DB: UPDATE payments SET status = 'PENDING', provider_payment_id\nWHERE payment_key = :key AND status = 'NEW'
+            note right of Rec: the outcome comes with the webhook, as for any payment;\n0 rows: the outcome event came first, nothing to do
+        else refused for sure: 4xx, except 400 IDEMPOTENCY_CONFLICT
+            Rec -> DB: UPDATE … SET status = 'FAILED', PROVIDER_REJECTED WHERE … AND status = 'NEW'
+            Rec -> Rec: ERROR PAYMENT_RECONCILE_REJECTED with paymentKey;\npayment.reconcile{result=rejected} + 1 → alert
+            note right of Rec: transaction-service is not told by this service:\nthe transaction stays PENDING (money reserved, not lost),\nTransactionPendingTooLong alert, support cancels it
+        else unknown again: timeout, 5xx, the breaker open, 400 IDEMPOTENCY_CONFLICT (ERROR)
+            Rec -> Rec: nothing; the row waits for next_check_at
+        end
+    end
+end
+
+note over Rec, Provider
+  5 attempts in all, as the provider retries its webhooks: the first call at creation, then checks after 10, 20, 40, 80 s
+  (about 2.5 minutes). After the 4th check the row stays NEW and is not taken again:
+  payment.new.stale > 0 → alert; support finds the provider operation by externalId = paymentKey.
+  A payment is never marked FAILED and money is never returned while the provider may have created the operation.
+end note
+@enduml

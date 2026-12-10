@@ -53,7 +53,7 @@ loop @Scheduled
         Sim -> DB: SELECT PENDING older than 3 s\nFOR UPDATE SKIP LOCKED
         Sim -> WS: finishTransaction(SUCCESS)
         WS -> DB: UPDATE status = SUCCESS WHERE status = PENDING
-        WS -> DB: INSERT webhooks OUTBOUND\n(payload, delivered = false, next_attempt_at = now)
+        WS -> DB: INSERT webhooks OUTBOUND\n(event_id = new UUID, payload, delivered = false, next_attempt_at = now)
         WS -> DB: COMMIT
     end
 end

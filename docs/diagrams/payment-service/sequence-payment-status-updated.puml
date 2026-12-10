@@ -23,12 +23,12 @@ alt no payment
 else NEW / PENDING, event SUCCESS
     Svc -> DB: SUCCESS; provider_payment_id from the event if still empty
 else NEW / PENDING, event FAILED
-    Svc -> DB: FAILED, failure_reason from the event
+    Svc -> DB: FAILED, failure_reason from the event; provider_payment_id from the event if still empty
 else SUCCESS + SUCCESS, FAILED + FAILED: a repeat
     Svc -> Svc: nothing changes, INFO
 else FAILED + SUCCESS, SUCCESS + FAILED: opposite outcomes
     Svc -> Svc: nothing changes; ERROR PAYMENT_INCONSISTENT with paymentKey and eventId;\npayment.inconsistent + 1 → alert
-    note right of Svc: FAILED + SUCCESS: the outcome was unknown, the payment\nwas marked FAILED,\nbut the provider took the money; support settles it
+    note right of Svc: FAILED + SUCCESS: the provider refused for sure,\nyet reports success; support settles it
 end
 Svc -> DB: COMMIT, the row lock is released
 alt the database is unavailable

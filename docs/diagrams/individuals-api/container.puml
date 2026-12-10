@@ -6,7 +6,7 @@ title individuals-api - container diagram (C4, level 2)
 Person(client, "Client", "Registers, logs in, asks who it is; opens wallets, moves money")
 
 System_Boundary(ia, "individuals-api") {
-    Container(app, "individuals-api", "Spring Boot WebFlux, Java 25", "Orchestrator: registration, login, token refresh, current user; wallets and transactions with user_uid from the token; the deposit and withdrawal saga: transaction, payment, cancel")
+    Container(app, "individuals-api", "Spring Boot WebFlux, Java 25", "Orchestrator: registration, login, token refresh, current user; wallets and transactions with user_uid from the token; the deposit and withdrawal saga: transaction, payment, the provider payment id back to transaction-service, cancel only on a refusal for sure")
 }
 
 Container_Ext(keycloak, "Keycloak", "identity provider", "Accounts, passwords, roles, tokens; signing keys via JWKS")

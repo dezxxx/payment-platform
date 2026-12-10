@@ -16,7 +16,7 @@ HalfOpen --> Open : the trial call failed
 
 legend bottom
   One instance per merchant (its notificationUrl). 4xx is a failed attempt but not a breaker failure.
-  Rows stay in webhooks with delivered = false; nothing is lost while open.
+  Rows stay in webhooks with delivered = false; attempts are not spent while open.
   Metrics resilience4j_circuitbreaker_* → Grafana; an alert when open for 1 min.
 end legend
 @enduml

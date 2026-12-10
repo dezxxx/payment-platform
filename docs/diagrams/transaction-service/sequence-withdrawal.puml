@@ -13,6 +13,7 @@ box "transaction-service" #F5F9FF
 end box
 queue "Kafka\npayment.status.updated" as Kafka
 queue "Kafka\npayment.status.updated.transaction-service.dlt" as Dlt
+note over Kafka: the event TransactionStatusChanged leaves outbox_events\nby TransactionStatusPublisher (sequence-status-changed-publish)
 
 note over Client
   individuals-api checks the client's token, adds X-User-Uid and drives the saga:
@@ -77,6 +78,7 @@ else
                 else
                     TS -> DB: UPDATE wallets balance − (amount + fee)
                     TS -> DB: COMMIT
+                    TS -> TS: INFO confirmed: transactionId, paymentKey (traceId of the confirm trace)
                     TS --> Client: 200 (success) transactionId, PENDING, paymentKey,\namount (what the provider pays out), currencyCode
                 end
             end
@@ -87,13 +89,13 @@ note right of DB: any DB error (incl. a lock timeout) → ROLLBACK, 500 (error o
 note over TS, DB: payment_key is committed before individuals-api calls payment-service:\nthe outcome event always finds the transaction
 
 == async: the payout outcome, one DB transaction ==
-Kafka -> Cons: PaymentStatusUpdated (key paymentKey)\npaymentKey, status SUCCESS / FAILED, reason; own consumer group
+Kafka -> Cons: PaymentStatusUpdated (key paymentKey)\npaymentKey, providerPaymentId, status SUCCESS / FAILED, reason; own consumer group
 Cons -> TS: finish by paymentKey
 TS -> DB: SELECT by payment_key\n(both shards: the event has no userUid)
 alt no transaction with this paymentKey
     TS -> TS: TRANSACTION_NOT_FOUND → exception
 else found
-TS -> DB: UPDATE transactions SET status\nWHERE uid AND user_uid (its shard) AND status = 'PENDING'
+TS -> DB: UPDATE transactions SET status,\nprovider_payment_id = COALESCE(provider_payment_id, :providerPaymentId)\nWHERE uid AND user_uid (its shard) AND status = 'PENDING'
 alt 1 row, SUCCESS
     TS -> TS: done: debited at confirm
 else 1 row, FAILED
@@ -101,14 +103,21 @@ else 1 row, FAILED
 else 0 rows
     TS -> DB: SELECT its status again
     alt the same outcome already (COMPLETED + SUCCESS, FAILED + FAILED)
-        TS -> TS: a repeat → INFO, nothing changes
+        TS -> TS: a repeat → INFO, nothing changes, no second event
     else the opposite outcome (FAILED + SUCCESS: cancelled and refunded,\nbut the provider paid out)
         TS -> TS: nothing changes; ERROR with paymentKey and transactionId,\ninconsistency counter + 1 → alert; the platform lost amount, support settles it
     end
 end
 end
+alt 1 row
+    TS -> DB: INSERT outbox_events (TransactionStatusChanged: eventId, transactionId, userUid,\ntype, status COMPLETED / FAILED, failureReason, occurredAt; traceparent of this consumer span)
+end
+alt the stored provider_payment_id differs from the event
+    TS -> TS: kept as stored; ERROR PROVIDER_PAYMENT_MISMATCH with transactionId,\ninconsistency counter + 1 → alert
+end
 alt ok
-    TS -> DB: COMMIT
+    TS -> DB: COMMIT: the status, the mapping and the event together
+    TS -> TS: INFO finished: transactionId, paymentKey, status (traceId of the outcome trace):\nin Loki one transactionId finds both traces
     TS -> TS: afterCommit, 1 row only:\ntransaction_finished_total{type, status} + 1
     Cons -> Kafka: commit offset
 else not found (TransactionServiceException)

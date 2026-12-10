@@ -1,0 +1,44 @@
+@startuml sequence-status-changed-publish
+title Outbox: TransactionStatusChanged from outbox_events of each shard to Kafka
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+box "transaction-service" #F5F9FF
+    participant "TransactionService" as TS
+    participant "TransactionStatusPublisher\n@Scheduled every 1 s" as Pub
+    database "DB shard_0 / shard_1\ntransactions, outbox_events" as DB
+end box
+queue "Kafka\ntransaction.status.changed" as Kafka
+
+== written with the status ==
+TS -> DB: one DB transaction: UPDATE transactions … WHERE status = 'PENDING' (1 row)\n+ INSERT outbox_events (TransactionStatusChanged, traceparent)\nfrom the outcome event (COMPLETED / FAILED) or the cancel (FAILED, CANCELLED)
+note right of DB: 0 rows (a repeated outcome, a cancel after the outcome) → no outbox row:\none final status = one event
+
+== the send: each shard on its own ==
+loop every second, for shard_0 and shard_1
+    group one DB transaction in this shard
+        Pub -> DB: SELECT … FROM outbox_events WHERE sent_at IS NULL\nORDER BY created_at LIMIT n FOR UPDATE SKIP LOCKED
+        note right of DB: another instance skips the locked rows
+        loop each row, in order
+            Pub -> Kafka: send TransactionStatusChanged (Avro), key = userUid,\nKafka header traceparent = producer span, child of the row's traceparent
+            alt the broker acknowledged
+                Pub -> DB: UPDATE outbox_events SET sent_at = now
+            else no ack (Kafka down, 5 s send timeout)
+                Pub -> Pub: stop the batch of this shard; ERROR with the event uid and transactionId
+                note right of Pub: the row keeps sent_at NULL and goes again next second
+            end
+        end
+        Pub -> DB: COMMIT
+    end
+    alt the shard is down
+        Pub -> Pub: ERROR; the other shard is sent as usual
+    end
+end
+
+note over TS, Kafka
+  key = userUid: all events of one user in one partition, in the order of their COMMIT in the shard
+  (a user lives in one shard). A crash after the ack and before the COMMIT sends the row again
+  with the same eventId: readers deduplicate by eventId.
+  transaction.outbox.unsent{shard} (gauge) grows while Kafka is down → alert. The money is already settled in the shard.
+end note
+@enduml
