@@ -11,6 +11,8 @@ import com.dezxxx.transaction.client.model.CreateWalletRequestDto;
 import com.dezxxx.transaction.client.model.DepositConfirmRequestDto;
 import com.dezxxx.transaction.client.model.DepositInitRequestDto;
 import com.dezxxx.transaction.client.model.ErrorResponseDto;
+import com.dezxxx.transaction.client.model.ProviderPaymentRequestDto;
+import com.dezxxx.transaction.client.model.ProviderPaymentResponseDto;
 import com.dezxxx.transaction.client.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.client.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.client.model.TransactionStatusResponseDto;
@@ -53,7 +55,8 @@ public class TransactionClient {
             ErrorCode.WALLET_NOT_FOUND,
             ErrorCode.WALLET_TYPE_NOT_FOUND,
             ErrorCode.TRANSACTION_NOT_FOUND,
-            ErrorCode.TRANSACTION_NOT_CANCELLABLE);
+            ErrorCode.TRANSACTION_NOT_CANCELLABLE,
+            ErrorCode.PROVIDER_PAYMENT_MISMATCH);
 
     private final WalletsApi walletsApi;
     private final TransactionsApi transactionsApi;
@@ -101,6 +104,12 @@ public class TransactionClient {
         return body(() -> transactionsApi.cancelTransaction(userUid, transactionId));
     }
 
+    public Mono<ProviderPaymentResponseDto> setProviderPayment(UUID userUid, UUID transactionId,
+                                                               UUID providerPaymentId) {
+        return body(() -> transactionsApi.setProviderPayment(userUid, transactionId,
+                Mono.just(new ProviderPaymentRequestDto(providerPaymentId))));
+    }
+
     public Mono<TransactionStatusResponseDto> getTransactionStatus(UUID userUid, UUID transactionId) {
         return body(() -> transactionsApi.getTransactionStatus(userUid, transactionId));
     }
@@ -111,12 +120,15 @@ public class TransactionClient {
     }
 
     private <T> Mono<T> body(Supplier<Mono<ResponseEntity<T>>> call) {
-        return guarded(Mono.defer(call).map(TransactionClient::bodyOf));
+        return guarded(Mono.defer(call)
+                .map(response -> GatewayErrors.bodyOf(response, TRANSACTION_SERVICE)));
     }
 
     // collected here, so a failure turns into an error answer before the controller writes a 200
     private <T> Mono<List<T>> list(Supplier<Mono<ResponseEntity<Flux<T>>>> call) {
-        return guarded(Mono.defer(call).map(TransactionClient::bodyOf).flatMap(Flux::collectList));
+        return guarded(Mono.defer(call)
+                .map(response -> GatewayErrors.bodyOf(response, TRANSACTION_SERVICE))
+                .flatMap(Flux::collectList));
     }
 
     private <T> Mono<T> guarded(Mono<T> call) {
@@ -124,15 +136,6 @@ public class TransactionClient {
                 .transformDeferred(CircuitBreakerOperator.of(breakers.circuitBreaker(TRANSACTION_SERVICE)))
                 .onErrorMap(WebClientResponseException.class, TransactionClient::translate)
                 .transform(GatewayErrors.transportFailures(TRANSACTION_SERVICE, properties.baseUrl()));
-    }
-
-    private static <T> T bodyOf(ResponseEntity<T> response) {
-        T body = response.getBody();
-        if (body == null) {
-            log.error("transaction-service answered {} without a body", response.getStatusCode());
-            throw new ApiException(ErrorCode.INTERNAL_ERROR);
-        }
-        return body;
     }
 
     private static ApiException translate(WebClientResponseException ex) {

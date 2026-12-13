@@ -10,6 +10,7 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties("provider.webhook")
 public record WebhookDeliveryProperties(@Positive int batchSize,
                                         @NotNull Duration lease,
+                                        @Positive int maxAttempts,
                                         @NotNull Duration firstRetryDelay,
                                         @NotNull Duration maxRetryDelay,
                                         @NotNull Duration connectTimeout,

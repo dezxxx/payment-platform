@@ -83,7 +83,7 @@ alt 0 rows: the outcome event came first
     Svc -> DB: read the row
     Svc --> IA: the payment as it is (SUCCESS / FAILED), the event is not overwritten
 end
-Svc -> Svc: payment.created{type, result} + 1
+Svc -> Svc: payment.provider.calls{type, result} + 1
 
 note over Svc, DB: the service dies between transaction 1 and 2: the row stays NEW → the reconciliation picks it up;\na repeat with the same paymentKey calls the provider again; an outcome event moves it on:\nfound by paymentKey here and in transaction-service. Money is never returned on an unknown outcome
 note over IA, Provider: never in the log: the merchant secret, the Authorization header

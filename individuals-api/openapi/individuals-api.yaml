@@ -416,9 +416,11 @@ paths:
       summary: Create the deposit transaction (PENDING) and its payment at the provider; the provider's answer finishes it
       description: |
         A saga: transaction-service creates the transaction, then payment-service
-        creates the payment. When the payment is not created - refused, unknown
-        or payment-service unavailable - the transaction is cancelled and
-        returned as FAILED.
+        creates the payment. A created payment answers PENDING; a payment refused
+        for sure cancels the transaction, returned as FAILED; when the outcome is
+        unknown (no answer, payment-service could not learn the provider's answer)
+        nothing is cancelled and the transaction is returned as PENDING until the
+        provider's notification or the reconciliation finishes it.
       security:
         - bearerAuth: []
       requestBody:
@@ -475,9 +477,9 @@ paths:
       summary: Debit amount + fee, create the withdrawal transaction (PENDING) and its payout at the provider
       description: |
         A saga: transaction-service debits the wallet and creates the transaction,
-        then payment-service creates the payout. When the payout is not created,
-        the transaction is cancelled, amount + fee go back to the wallet, and it
-        is returned as FAILED.
+        then payment-service creates the payout. When the payout is refused for
+        sure, the transaction is cancelled, amount + fee go back to the wallet, and
+        it is returned as FAILED; when the outcome is unknown it stays PENDING.
       security:
         - bearerAuth: []
       requestBody:
@@ -1416,7 +1418,7 @@ components:
         may already be committed: repeat the confirm with the same offerToken, or
         check the transaction's status; it is never charged twice.
 
-        PAYMENT_NOT_COMPENSATED - the payment was not created and the transaction
+        PAYMENT_NOT_COMPENSATED - the payment was refused and the transaction
         could not be cancelled; it stays PENDING until support settles it.
       content:
         application/json:

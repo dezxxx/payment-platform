@@ -79,7 +79,7 @@ else
                     TS --> Client: 400 INSUFFICIENT_FUNDS
                 else
                     TS -> DB: UPDATE source balance − (amount + fee)
-                    TS -> DB: UPDATE target balance + amount;\ndifferent currencies: + targetAmount from the token instead of amount
+                    TS -> DB: UPDATE target balance;\none currency: + amount, two currencies: + targetAmount from the token
                     TS -> DB: UPDATE transactions SET status = 'COMPLETED'
                     TS -> DB: COMMIT
                     TS -> TS: afterCommit: transaction_finished_total{TRANSFER, COMPLETED} + 1

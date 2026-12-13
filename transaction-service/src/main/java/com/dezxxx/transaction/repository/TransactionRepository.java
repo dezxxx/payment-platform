@@ -56,14 +56,24 @@ public interface TransactionRepository extends JpaRepository<TransactionEntity, 
 
     // only a PENDING transaction: 0 rows means the outcome or the cancel came first. The type is compared as text,
     // as in TransactionSpecifications.ofType: ShardingSphere binds the parameter as varchar, and PostgreSQL has
-    // no payment_type = varchar. clearAutomatically: the row read before the update is read again afterwards
+    // no payment_type = varchar. The provider's id only fills an empty column (the cancel passes none).
+    // clearAutomatically: the row read before the update is read again afterwards
     @Modifying(clearAutomatically = true)
     @Query("update TransactionEntity t set t.status = :status, t.failureReason = :failureReason,"
+            + " t.providerPaymentId = coalesce(t.providerPaymentId, :providerPaymentId),"
             + " t.modifiedAt = :modifiedAt where t.uid = :uid and t.userUid = :userUid"
             + " and cast(t.type as String) = :type"
             + " and t.status = com.dezxxx.transaction.entity.transaction.TransactionStatus.PENDING")
-    int finishPending(UUID uid, UUID userUid, String type, TransactionStatus status,
-                      String failureReason, Instant modifiedAt);
+    int finishPending(UUID uid, UUID userUid, String type, TransactionStatus status, String failureReason,
+                      UUID providerPaymentId, Instant modifiedAt);
+
+    // written once, only into an empty column; the status is not touched. A transfer has no payment key and
+    // never reaches the provider, so it never matches. 0 rows: not found, a transfer, or the column is filled
+    @Modifying(clearAutomatically = true)
+    @Query("update TransactionEntity t set t.providerPaymentId = :providerPaymentId"
+            + " where t.uid = :uid and t.userUid = :userUid"
+            + " and t.paymentKey is not null and t.providerPaymentId is null")
+    int setProviderPaymentIfEmpty(UUID uid, UUID userUid, UUID providerPaymentId);
 
     Optional<TransactionEntity> findByPaymentKey(UUID paymentKey);
 

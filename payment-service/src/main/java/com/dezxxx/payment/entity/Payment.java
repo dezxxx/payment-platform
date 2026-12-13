@@ -47,6 +47,10 @@ public class Payment {
 
     private String failureReason;
 
+    private Instant nextCheckAt;
+
+    private int checkAttempts;
+
     private Instant createdAt;
 
     @UpdateTimestamp

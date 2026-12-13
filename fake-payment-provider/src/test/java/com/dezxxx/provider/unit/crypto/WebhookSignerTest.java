@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("WebhookSigner: HMAC-SHA256 of the raw body")
+@DisplayName("WebhookSigner: HMAC-SHA256 of the raw body and of \"timestamp.body\"")
 class WebhookSignerTest {
 
     // the RFC 4231 / Wikipedia reference pair: HMAC-SHA256("key", "The quick brown fox jumps over the lazy dog")
@@ -25,6 +25,21 @@ class WebhookSignerTest {
 
         // then
         assertThat(signature).isEqualTo(SIGNATURE);
+    }
+
+    @Test
+    @DisplayName("given a timestamp and a body, when signing them together, then the HMAC of \"timestamp.body\" bytes: another timestamp gives another signature")
+    void signsTimestampedBody() {
+        // given
+        byte[] timestampedBody = ("1765400000." + new String(BODY, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+
+        // when
+        String signature = signer.signTimestampedBody("key", 1765400000L, BODY);
+
+        // then
+        assertThat(signature).isEqualTo(signer.sign("key", timestampedBody))
+                .isNotEqualTo(signer.signTimestampedBody("key", 1765400001L, BODY))
+                .isNotEqualTo(SIGNATURE);
     }
 
     @Test

@@ -333,7 +333,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 500,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 500,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -377,7 +377,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 500,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 500,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             },
             "description": "The merchant repeats a request after a timeout: the bank recognises it by externalId and creates nothing."
           }
@@ -423,7 +423,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 499.99,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-100\",\n  \"amount\": 499.99,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -466,7 +466,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-101\",\n  \"amount\": 10000,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-101\",\n  \"amount\": 10000,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -511,7 +511,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-102\",\n  \"amount\": 10000.01,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-102\",\n  \"amount\": 10000.01,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -556,7 +556,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-103\",\n  \"amount\": 100000.01,\n  \"currency\": \"USD\",\n  \"method\": \"BANK_TRANSFER\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-103\",\n  \"amount\": 100000.01,\n  \"currency\": \"USD\",\n  \"method\": \"BANK_TRANSFER\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -601,7 +601,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-104\",\n  \"amount\": -5,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-104\",\n  \"amount\": -5,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -646,7 +646,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-105\",\n  \"amount\": 1.001,\n  \"currency\": \"usd\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-105\",\n  \"amount\": 1.001,\n  \"currency\": \"usd\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -736,7 +736,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-107\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CASH\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-107\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CASH\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -768,7 +768,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -812,7 +812,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -856,7 +856,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-108\",\n  \"amount\": 1,\n  \"currency\": \"USD\",\n  \"method\": \"CARD\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -1202,7 +1202,7 @@
             "url": "{{baseUrl}}/api/v1/payouts",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"payout-100\",\n  \"amount\": 1000,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"payout-100\",\n  \"amount\": 1000,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -1246,7 +1246,7 @@
             "url": "{{baseUrl}}/api/v1/payouts",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"payout-100\",\n  \"amount\": 1000,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"payout-100\",\n  \"amount\": 1000,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -1291,7 +1291,7 @@
             "url": "{{baseUrl}}/api/v1/payouts",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"payout-101\",\n  \"amount\": 100000.01,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"payout-101\",\n  \"amount\": 100000.01,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -1336,7 +1336,7 @@
             "url": "{{baseUrl}}/api/v1/payouts",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"payout-102\",\n  \"amount\": -5,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/payout\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"payout-102\",\n  \"amount\": -5,\n  \"currency\": \"USD\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             }
           }
         },
@@ -1513,7 +1513,7 @@
             "url": "{{baseUrl}}/api/v1/transactions",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalId\": \"order-200\",\n  \"amount\": 50,\n  \"currency\": \"USD\",\n  \"method\": \"BANK_TRANSFER\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/webhook/transaction\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
+              "raw": "{\n  \"externalId\": \"order-200\",\n  \"amount\": 50,\n  \"currency\": \"USD\",\n  \"method\": \"BANK_TRANSFER\",\n  \"description\": \"Top up\",\n  \"notificationUrl\": \"{{notificationBase}}/api/v1/webhooks/fake-payment-provider\",\n  \"metadata\": {\n    \"userId\": \"user-1\"\n  }\n}"
             },
             "description": "A bank transfer: the simulator would finish it only after 15 s, so the signed FAILED below comes first."
           }

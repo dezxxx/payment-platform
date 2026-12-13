@@ -4,12 +4,14 @@ info:
   title: fake-payment-provider
   description: |
     Payment gateway simulation: accepts deposits (transactions) and payouts of a merchant, sets their outcome
-    once and reports it by a signed webhook to the merchant's notificationUrl until delivered.
+    once and reports it by a signed webhook to the merchant's notificationUrl, up to 5 attempts.
     No balances: the gateway keeps operations, not money.
 
-    Webhook to the merchant: POST notificationUrl with the body StatusUpdate (id, status, reason, externalId,
-    metadata) and the header X-Signature = lowercase hex of HMAC-SHA256(raw body, the merchant's webhook secret).
-    The merchant answers 2xx when it took the webhook; any other answer or no answer means a retry.
+    Webhook to the merchant: POST notificationUrl with the body WebhookNotification and two headers:
+    X-Webhook-Timestamp = the send time in seconds since the epoch, X-Webhook-Signature = lowercase hex of
+    HMAC-SHA256("timestamp.body" over the raw body bytes, the merchant's webhook secret).
+    The merchant answers 2xx when it took the webhook; any other answer or no answer means a retry:
+    up to 5 attempts, pauses of 10, 20, 40 and 80 s. Every attempt of one webhook carries the same eventId.
 
     Error codes in ErrorResponse.error: VALIDATION_ERROR, LIMIT_EXCEEDED, IDEMPOTENCY_CONFLICT, UNAUTHORIZED,
     FORBIDDEN, NOT_FOUND.
@@ -391,7 +393,7 @@ components:
 
     Metadata:
       type: object
-      description: Merchant's labels, returned in the webhook; up to 20 keys
+      description: Merchant's labels; up to 20 keys
       maxProperties: 20
       additionalProperties:
         type: string
@@ -450,7 +452,7 @@ components:
           type: string
           maxLength: 2048
           pattern: '^https?://\S+$'
-          example: http://webhook-service:8089/webhook/transaction
+          example: http://webhook-service:8089/api/v1/webhooks/fake-payment-provider
         metadata:
           $ref: '#/components/schemas/Metadata'
 
@@ -505,7 +507,7 @@ components:
           type: string
           maxLength: 2048
           pattern: '^https?://\S+$'
-          example: http://webhook-service:8089/webhook/payout
+          example: http://webhook-service:8089/api/v1/webhooks/fake-payment-provider
         metadata:
           $ref: '#/components/schemas/Metadata'
 
@@ -537,9 +539,7 @@ components:
 
     StatusUpdate:
       type: object
-      description: |
-        Outcome of an operation. Incoming from the payment network: id, status, reason.
-        Outgoing to the merchant's notificationUrl: also externalId and metadata of the operation.
+      description: Outcome of an operation, incoming from the payment network
       required: [id, status]
       properties:
         id:
@@ -553,10 +553,38 @@ components:
           type: string
           maxLength: 255
           description: Why it failed, or other details
+
+    WebhookNotification:
+      type: object
+      description: Outcome of one operation, outgoing to the merchant's notificationUrl
+      required: [eventId, type, id, externalId, status, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: Id of this webhook, the same in every attempt; the merchant recognises a repeat by it
+        type:
+          type: string
+          enum: [PAYMENT, PAYOUT]
+          description: PAYMENT for a deposit, PAYOUT for a payout
+        id:
+          type: string
+          format: uuid
+          description: Operation id given by the gateway
         externalId:
           type: string
-        metadata:
-          $ref: '#/components/schemas/Metadata'
+          description: The merchant's id of the operation, given at creation
+        status:
+          type: string
+          enum: [SUCCESS, FAILED]
+        reason:
+          type: string
+          maxLength: 255
+          description: Why it failed, or other details
+        occurredAt:
+          type: string
+          format: date-time
+          description: When the outcome was set
 
     ErrorResponse:
       type: object

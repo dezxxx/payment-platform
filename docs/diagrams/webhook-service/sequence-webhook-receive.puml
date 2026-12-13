@@ -12,7 +12,7 @@ legend top left
 end legend
 
 participant "fake-payment-provider" as Provider
-box "webhook-collector-service" #F5F9FF
+box "webhook-service" #F5F9FF
     participant "WebhookSignatureFilter" as Sec
     participant "SignatureVerifier" as Ver
     participant "ProviderCallbackRestControllerV1\n(hand-written, one endpoint)" as WC

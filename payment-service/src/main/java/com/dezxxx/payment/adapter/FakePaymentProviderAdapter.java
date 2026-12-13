@@ -14,8 +14,11 @@ import com.dezxxx.provider.client.model.TransactionDto;
 import com.dezxxx.provider.client.model.TransactionRequestDto;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import java.net.ConnectException;
+import java.net.http.HttpConnectTimeoutException;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -29,6 +32,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 
 // the only class that knows the provider's classes; the merchant secret and the Authorization header are never logged
 @Slf4j
@@ -56,7 +60,7 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
     public ProviderResult createPayment(ProviderPaymentRequest request) {
         TransactionRequestDto body = new TransactionRequestDto(request.amount(), request.currencyCode(),
                 TransactionRequestDto.MethodEnum.fromValue(request.providerMethod()),
-                request.paymentKey().toString(), properties.notification().transactionUrl());
+                request.paymentKey().toString(), properties.notification().url());
         return call(request.paymentKey(),
                 () -> providerPaymentIdOf(transactionsApi.createTransaction(body), TransactionDto::getId));
     }
@@ -64,38 +68,67 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
     @Override
     public ProviderResult createPayout(ProviderPaymentRequest request) {
         PayoutRequestDto body = new PayoutRequestDto(request.amount(), request.currencyCode(),
-                request.paymentKey().toString(), properties.notification().payoutUrl());
+                request.paymentKey().toString(), properties.notification().url());
         return call(request.paymentKey(),
                 () -> providerPaymentIdOf(payoutsApi.createPayout(body), PayoutDto::getId));
     }
 
     // every attempt goes through the breaker and carries the same externalId, so a repeat never creates a second
-    // operation at the provider
+    // operation at the provider. One attempt that reached the provider makes the whole call UNKNOWN, not UNREACHED
     private ProviderResult call(UUID paymentKey, Supplier<UUID> providerCall) {
         AtomicInteger attempts = new AtomicInteger();
+        AtomicBoolean reached = new AtomicBoolean();
         try {
             UUID providerPaymentId = providerRetryTemplate.invoke(() -> {
                 if (attempts.getAndIncrement() > 0) {
                     metrics.providerRetried();
                 }
-                return providerCircuitBreaker.executeSupplier(providerCall);
+                return attempt(providerCall, reached);
             });
             return ProviderResult.accepted(providerPaymentId);
         } catch (HttpClientErrorException ex) {
             return refusal(paymentKey, ex);
-        } catch (CallNotPermittedException ex) {
-            warn(paymentKey, ProviderResult.Outcome.UNKNOWN, NO_RESPONSE)
-                    .log("The payment was not sent: the circuit breaker towards the provider is open");
-            return ProviderResult.unknown();
-        } catch (HttpServerErrorException ex) {
-            warn(paymentKey, ProviderResult.Outcome.UNKNOWN, ex.getStatusCode().value())
-                    .log("The provider answered 5xx on every attempt ({})", attempts.get());
-            return ProviderResult.unknown();
-        } catch (ResourceAccessException ex) {
-            warn(paymentKey, ProviderResult.Outcome.UNKNOWN, NO_RESPONSE)
-                    .log("The provider gave no answer on every attempt ({}): {}", attempts.get(), ex.toString());
-            return ProviderResult.unknown();
+        } catch (CallNotPermittedException | HttpServerErrorException | ResourceAccessException ex) {
+            return noResult(paymentKey, reached.get(), attempts.get(), ex);
+        } catch (RestClientException ex) {
+            // any other client error came with an answer (a body we cannot read, a redirect): the request was sent
+            return noResult(paymentKey, true, attempts.get(), ex);
         }
+    }
+
+    private UUID attempt(Supplier<UUID> providerCall, AtomicBoolean reached) {
+        try {
+            return providerCircuitBreaker.executeSupplier(providerCall);
+        } catch (HttpServerErrorException ex) {
+            reached.set(true);
+            throw ex;
+        } catch (ResourceAccessException ex) {
+            if (!isConnectionNotMade(ex)) {
+                reached.set(true);
+            }
+            throw ex;
+        }
+    }
+
+    private ProviderResult noResult(UUID paymentKey, boolean reached, int attempts, RuntimeException ex) {
+        ProviderResult result = reached ? ProviderResult.unknown() : ProviderResult.unreached();
+        int responseCode = ex instanceof HttpServerErrorException serverError
+                ? serverError.getStatusCode().value()
+                : NO_RESPONSE;
+        warn(paymentKey, result.outcome(), responseCode)
+                .log("No result from the provider after {} attempts: {}", attempts, ex.toString());
+        return result;
+    }
+
+    // refused or timed out while connecting: the request was never sent. A read timeout is not here: the provider
+    // got the request and may have created the operation
+    private static boolean isConnectionNotMade(Throwable ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConnectException || cause instanceof HttpConnectTimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // a 4xx ends the payment, except IDEMPOTENCY_CONFLICT: the provider already holds this externalId with other

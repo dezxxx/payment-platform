@@ -35,6 +35,7 @@ public class PaymentMapper {
                 .amount(payment.getAmount())
                 .currencyCode(payment.getCurrencyCode())
                 .paymentMethodId(payment.getPaymentMethodUid())
+                .providerPaymentId(payment.getProviderPaymentId())
                 .failureReason(payment.getFailureReason())
                 .createdAt(utc(payment.getCreatedAt()))
                 .updatedAt(utc(payment.getUpdatedAt()));

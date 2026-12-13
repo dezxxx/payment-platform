@@ -40,7 +40,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"transaction-service\"}[1m]))",
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"transaction-service\", uri!~\"/actuator.*\"}[1m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -72,7 +72,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"transaction-service\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"transaction-service\", uri!~\"/actuator.*\"}[5m])))",
           "legendFormat": "{{method}} {{uri}}"
         }
       ]
@@ -418,6 +418,70 @@
       ]
     },
     {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Status events not yet in Kafka, by shard",
+      "description": "Rows of outbox_events with sent_at empty. Grows while Kafka or the shard is down and drains after; a line that only grows means the publisher stopped.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "transaction_outbox_unsent{job=\"transaction-service\"}",
+          "legendFormat": "{{shard}}"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "Another provider id reported, per 5 minutes, by type",
+      "description": "A transaction keeps one provider operation and another id came (PROVIDER_PAYMENT_MISMATCH). Nothing changes; support compares both ids from the ERROR log.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (type) (increase(transaction_provider_payment_mismatch_total{job=\"transaction-service\"}[5m]))",
+          "legendFormat": "{{type}}"
+        }
+      ]
+    },
+    {
       "id": 13,
       "type": "stat",
       "title": "Deposits confirmed",
@@ -430,7 +494,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 48
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -487,7 +551,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 48
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -544,7 +608,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 48
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -601,7 +665,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 48
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -654,7 +718,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 52
+        "y": 60
       },
       "panels": []
     },
@@ -671,7 +735,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 53
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -708,7 +772,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 53
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -745,7 +809,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -759,7 +823,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (shard, relname) (pg_stat_user_tables_n_live_tup{job=\"transaction-shards\", relname=~\"wallets|transactions\"})",
+          "expr": "sum by (shard, relname) (pg_stat_user_tables_n_live_tup{job=\"transaction-shards\", relname=~\"wallets|transactions|outbox_events\"})",
           "legendFormat": "{{shard}} {{relname}}"
         }
       ]
@@ -777,7 +841,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 61
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -809,7 +873,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -841,7 +905,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -878,7 +942,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 77
+        "y": 85
       },
       "fieldConfig": {
         "defaults": {
@@ -910,7 +974,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 77
+        "y": 85
       },
       "fieldConfig": {
         "defaults": {
@@ -942,7 +1006,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 93
       },
       "options": {
         "showTime": true,
@@ -969,7 +1033,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 94
+        "y": 102
       },
       "options": {
         "showTime": true,

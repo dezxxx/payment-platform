@@ -24,6 +24,15 @@ public class WebhookSigner {
         }
     }
 
+    // the receiver checks the timestamp window, so a captured webhook cannot be replayed later
+    public String signTimestampedBody(String secret, long timestamp, byte[] body) {
+        byte[] prefix = (timestamp + ".").getBytes(StandardCharsets.UTF_8);
+        byte[] signed = new byte[prefix.length + body.length];
+        System.arraycopy(prefix, 0, signed, 0, prefix.length);
+        System.arraycopy(body, 0, signed, prefix.length, body.length);
+        return sign(secret, signed);
+    }
+
     public boolean matches(String secret, byte[] body, String signature) {
         if (signature == null) {
             return false;

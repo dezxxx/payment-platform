@@ -63,18 +63,23 @@ payment:
     retry:
       max-attempts: 2
       delay: 300ms
-  # where the bank sends the outcome: webhook-collector-service, as the bank reaches it
+  # where the bank sends the outcome of a deposit and of a payout: webhook-service, as the bank reaches it
   notification:
-    transaction-url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/webhook/transaction
-    payout-url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/webhook/payout
+    url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/api/v1/webhooks/fake-payment-provider
+  # an unknown outcome (no answer, 5xx, open breaker): the same create again with the same externalId;
+  # 5 attempts as the bank's webhook: the first call, then checks after 10, 20, 40, 80 s
+  reconciliation:
+    interval: 5s
+    batch-size: 50
+    first-check-delay: 10s
+    max-checks: 4
   kafka:
     dead-letter-topic: payment.status.updated.payment-service.dlt
     # the pause grows from the first delay; a payment that is not found goes to the dead letters at once
     retry-attempts: 3
     retry-first-delay: 1s
   metrics:
-    # the normal path leaves NEW within seconds; an older row means the service died before the bank's answer
-    new-stale-after: 1m
+    # payment.new.stale counts NEW rows whose checks are used up: the outcome goes to support
     # how often the gauge reads the database; a scrape itself never queries it
     refresh-interval: 15s
 
@@ -104,6 +109,9 @@ management:
   observations:
     annotations:
       enabled: true
+    enable:
+      # a run of a scheduler every second would be a trace of its own
+      tasks.scheduled: false
   tracing:
     sampling:
       # every request is traced - fine locally, not for production

@@ -8,7 +8,6 @@ import com.dezxxx.event.PaymentStatusUpdated;
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.config.KafkaConfig;
 import com.dezxxx.transaction.integration.support.IntegrationTest;
-import io.micrometer.core.instrument.Counter;
 import java.math.BigDecimal;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -152,6 +151,24 @@ class TransactionKafkaIT extends IntegrationTest {
                 .tag("topic", "payment.status.updated").counter().count()).isGreaterThanOrEqualTo(1));
     }
 
+    @Test
+    @DisplayName("given a PENDING deposit without the provider id, when SUCCESS arrives with it, then COMPLETED and provider_payment_id written in the same DB transaction")
+    void outcomeFillsProviderPaymentId() throws Exception {
+        // given
+        UUID user = UUID.randomUUID();
+        UUID wallet = createWallet(user);
+        TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
+        UUID providerPaymentId = UUID.randomUUID();
+
+        // when
+        paymentStatusUpdated(confirmed.getPaymentKey().toString(), confirmed.getPaymentKey(), PaymentOutcome.SUCCESS,
+                null, providerPaymentId);
+
+        // then
+        awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
+        assertThat(storedProviderPaymentId(confirmed.getTransactionId(), user)).isEqualTo(providerPaymentId);
+    }
+
     private void awaitStatus(UUID transactionId, UUID user, String status) {
         await().atMost(KAFKA_WAIT).until(() -> status.equals(storedStatus(transactionId, user)));
     }
@@ -162,9 +179,7 @@ class TransactionKafkaIT extends IntegrationTest {
                 .stream().findFirst().orElse(null);
     }
 
-    // 0 before the first inconsistency of this type registers the counter
     private double inconsistent(String type) {
-        Counter counter = meterRegistry.find("transaction.inconsistent").tag("type", type).counter();
-        return counter == null ? 0 : counter.count();
+        return meterRegistry.get("transaction.inconsistent").tag("type", type).counter().count();
     }
 }

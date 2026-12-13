@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
 
 @Configuration
-@EnableConfigurationProperties(KafkaSendProperties.class)
+@EnableConfigurationProperties(KafkaTopicProperties.class)
 public class KafkaConfig {
 
     // Avro 1.12 builds from a schema only the classes it trusts, the serializer too; the event package joins its defaults
@@ -22,7 +22,7 @@ public class KafkaConfig {
 
     // the topic belongs to its publisher; payment-service and transaction-service read it in their own groups
     @Bean
-    public NewTopic paymentStatusUpdated(KafkaSendProperties properties) {
+    public NewTopic paymentStatusUpdated(KafkaTopicProperties properties) {
         return TopicBuilder.name(EventTopics.PAYMENT_STATUS_UPDATED)
                 .partitions(properties.partitions())
                 .replicas(1)

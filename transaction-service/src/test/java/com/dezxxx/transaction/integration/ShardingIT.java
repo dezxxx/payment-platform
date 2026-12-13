@@ -21,8 +21,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 @DisplayName("Shards, Flyway and the requestId claim")
 class ShardingIT extends IntegrationTest {
 
-    private static final String CLAIM = "INSERT INTO transactions (uid, user_uid, wallet_uid, amount, type, status, request_id)"
-            + " VALUES (?, ?, ?, 100.00, 'DEPOSIT', 'PENDING', ?)"
+    private static final String CLAIM = "INSERT INTO transactions (uid, user_uid, wallet_uid, amount, type, status, request_id,"
+            + " payment_key) VALUES (?, ?, ?, 100.00, 'DEPOSIT', 'PENDING', ?, ?)"
             + " ON CONFLICT (user_uid, request_id) DO NOTHING RETURNING uid";
 
     @Autowired
@@ -124,6 +124,7 @@ class ShardingIT extends IntegrationTest {
             statement.setObject(2, user);
             statement.setObject(3, wallet);
             statement.setObject(4, requestId);
+            statement.setObject(5, UUID.randomUUID());
             try (ResultSet returned = statement.executeQuery()) {
                 return returned.next();
             }

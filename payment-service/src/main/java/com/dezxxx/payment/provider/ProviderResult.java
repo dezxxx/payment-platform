@@ -7,7 +7,9 @@ public record ProviderResult(Outcome outcome, UUID providerPaymentId) {
     public enum Outcome {
         ACCEPTED,
         REJECTED,
-        // the provider was not reached or did not answer: it may still have created the operation
+        // no attempt reached the provider (connection refused, connect timeout, the breaker open): nothing was created
+        UNREACHED,
+        // a request reached the provider but no result came back: it may have created the operation
         UNKNOWN
     }
 
@@ -17,6 +19,10 @@ public record ProviderResult(Outcome outcome, UUID providerPaymentId) {
 
     public static ProviderResult rejected() {
         return new ProviderResult(Outcome.REJECTED, null);
+    }
+
+    public static ProviderResult unreached() {
+        return new ProviderResult(Outcome.UNREACHED, null);
     }
 
     public static ProviderResult unknown() {

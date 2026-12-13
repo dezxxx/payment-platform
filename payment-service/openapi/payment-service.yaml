@@ -95,6 +95,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Payment"
+        "202":
+          description: >-
+            The outcome at the provider is unknown (timeout or 5xx after the attempts, an earlier call with this
+            key); the payment stays NEW and is checked again with the same key. Never a reason to cancel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -233,6 +241,10 @@ components:
         paymentMethodId:
           type: string
           format: uuid
+        providerPaymentId:
+          type: string
+          format: uuid
+          description: The provider's id of the operation; empty while the provider has not accepted it
         failureReason:
           type: string
           example: PROVIDER_REJECTED
@@ -330,8 +342,8 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     ProviderUnavailable:
       description: >-
-        PROVIDER_UNAVAILABLE - the provider was not reached or its outcome is unknown and the attempts are over;
-        the payment is FAILED here, an outcome event may still come
+        PROVIDER_UNAVAILABLE - the provider was not reached for sure (no connection or the breaker open on every
+        attempt) and no earlier call was made with this key; the payment is FAILED
       content:
         application/problem+json:
           schema:

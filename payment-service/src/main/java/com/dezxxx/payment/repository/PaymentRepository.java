@@ -3,6 +3,7 @@ package com.dezxxx.payment.repository;
 import com.dezxxx.payment.entity.Payment;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -20,12 +21,14 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     @Transactional
     @Modifying
     @Query(value = """
-            INSERT INTO payments (payment_key, user_uid, type, status, amount, currency_code, payment_method_uid)
-            VALUES (:paymentKey, :userUid, :type, 'NEW', :amount, :currencyCode, CAST(:paymentMethodUid AS uuid))
+            INSERT INTO payments (payment_key, user_uid, type, status, amount, currency_code, payment_method_uid,
+                                  next_check_at)
+            VALUES (:paymentKey, :userUid, :type, 'NEW', :amount, :currencyCode, CAST(:paymentMethodUid AS uuid),
+                    :nextCheckAt)
             ON CONFLICT (payment_key) DO NOTHING
             """, nativeQuery = true)
     int insertNew(UUID paymentKey, UUID userUid, String type, BigDecimal amount, String currencyCode,
-                  String paymentMethodUid);
+                  String paymentMethodUid, Instant nextCheckAt);
 
     // 0 rows: the outcome event came first and is not overwritten
     @Transactional
@@ -51,8 +54,26 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     @Query(value = "SELECT * FROM payments WHERE payment_key = :paymentKey FOR NO KEY UPDATE", nativeQuery = true)
     Optional<Payment> findByPaymentKeyForUpdate(UUID paymentKey);
 
-    // the status is a literal, not a parameter: a cached plan can always use the partial index idx_payments_new
-    @Query(value = "SELECT count(*) FROM payments WHERE status = 'NEW' AND created_at < :createdBefore",
+    // the caller holds a DB transaction: the rows stay locked until it moves next_check_at, then another instance
+    // does not see them until that time. The status is a literal: a cached plan can always use idx_payments_new
+    @Query(value = """
+            SELECT * FROM payments
+            WHERE status = 'NEW' AND next_check_at <= :now AND check_attempts < :maxChecks
+            ORDER BY next_check_at
+            LIMIT :limit
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<Payment> lockDueChecks(Instant now, int maxChecks, int limit);
+
+    @Modifying
+    @Query(value = """
+            UPDATE payments SET check_attempts = check_attempts + 1, next_check_at = :nextCheckAt
+            WHERE payment_id = :paymentId
+            """, nativeQuery = true)
+    void recordCheck(UUID paymentId, Instant nextCheckAt);
+
+    // the outcome is unknown and every check is used up: support settles it with the provider
+    @Query(value = "SELECT count(*) FROM payments WHERE status = 'NEW' AND check_attempts >= :maxChecks",
             nativeQuery = true)
-    long countNewCreatedBefore(Instant createdBefore);
+    long countNewChecksUsedUp(int maxChecks);
 }

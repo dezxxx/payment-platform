@@ -5,7 +5,7 @@ title event-contracts — container diagram (C4, level 2)
 
 Container(lib, "event-contracts", "jar in Nexus, Avro", "PaymentStatusUpdated, topic names")
 
-Container_Ext(collector, "webhook-collector-service", "Spring Boot MVC", "Publishes outcomes")
+Container_Ext(collector, "webhook-service", "Spring Boot MVC", "Publishes outcomes")
 Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Finishes transactions")
 Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Finishes payments")
 

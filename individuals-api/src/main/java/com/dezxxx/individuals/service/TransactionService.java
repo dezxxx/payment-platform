@@ -15,7 +15,7 @@ import com.dezxxx.individuals.mapper.TransactionMapper;
 import com.dezxxx.individuals.metrics.AuthMetrics;
 import com.dezxxx.individuals.util.CurrentUser;
 import com.dezxxx.payment.client.model.PaymentMethodDto;
-import com.dezxxx.payment.client.model.PaymentStatusDto;
+import com.dezxxx.payment.client.model.PaymentDto;
 import com.dezxxx.payment.client.model.PaymentTypeDto;
 import com.dezxxx.transaction.client.model.DepositConfirmRequestDto;
 import com.dezxxx.transaction.client.model.TransactionStatusDto;
@@ -62,8 +62,8 @@ public class TransactionService {
 
     public Mono<TransactionConfirmResponseDto> confirmDeposit(Jwt jwt, DepositConfirmRequestDto request) {
         return CurrentUser.userUid(jwt)
-                .flatMap(userUid -> transactionClient.confirmDeposit(userUid, request)
-                        .flatMap(confirmed -> createPaymentOrCancel(userUid, confirmed, PaymentTypeDto.DEPOSIT)));
+                .flatMap(userUid -> finishEvenIfClientLeaves(transactionClient.confirmDeposit(userUid, request)
+                        .flatMap(confirmed -> createPaymentOrCancel(userUid, confirmed, PaymentTypeDto.DEPOSIT))));
     }
 
     public Mono<TransactionInitResponseDto> initWithdrawal(Jwt jwt, WithdrawalInitRequestDto request) {
@@ -74,8 +74,8 @@ public class TransactionService {
 
     public Mono<TransactionConfirmResponseDto> confirmWithdrawal(Jwt jwt, WithdrawalConfirmRequestDto request) {
         return CurrentUser.userUid(jwt)
-                .flatMap(userUid -> transactionClient.confirmWithdrawal(userUid, request)
-                        .flatMap(confirmed -> createPaymentOrCancel(userUid, confirmed, PaymentTypeDto.WITHDRAWAL)));
+                .flatMap(userUid -> finishEvenIfClientLeaves(transactionClient.confirmWithdrawal(userUid, request)
+                        .flatMap(confirmed -> createPaymentOrCancel(userUid, confirmed, PaymentTypeDto.WITHDRAWAL))));
     }
 
     public Mono<TransactionInitResponseDto> initTransfer(Jwt jwt, TransferInitUserRequestDto request) {
@@ -118,57 +118,82 @@ public class TransactionService {
                 });
     }
 
-    // the saga after the transaction exists: the payment is created, or the transaction is cancelled once.
-    // A finished transaction (a repeated confirm) is returned as it is; a client gone mid-way cancels too
+    // the saga after the transaction exists. A finished transaction (a repeated confirm) is returned as it is;
+    // a created payment gets its provider id kept, a refused one cancels the transaction, an unknown outcome leaves
+    // it PENDING
     private Mono<TransactionConfirmResponseDto> createPaymentOrCancel(
             UUID userUid, com.dezxxx.transaction.client.model.TransactionConfirmResponseDto confirmed,
             PaymentTypeDto type) {
-        log.info("Confirmed {} {} of {}: {}", type, confirmed.getTransactionId(), userUid, confirmed.getStatus());
+        log.info("Confirmed {} {} of {}: {}, payment_key {}", type, confirmed.getTransactionId(), userUid,
+                confirmed.getStatus(), confirmed.getPaymentKey());
         if (confirmed.getStatus() != TransactionStatusDto.PENDING) {
             return Mono.just(transactionMapper.toTransactionConfirmResponse(confirmed));
         }
-        return paymentClient.createPayment(transactionMapper.toCreatePaymentRequest(userUid, confirmed, type))
-                .map(payment -> payment.getStatus() != PaymentStatusDto.FAILED)
+        UUID transactionId = confirmed.getTransactionId();
+        UUID paymentKey = confirmed.getPaymentKey();
+        return paymentClient
+                .createPayment(transactionMapper.toCreatePaymentRequest(userUid, confirmed, type))
+                .flatMap(result -> switch (result.outcome()) {
+                    case CREATED -> keepProviderPayment(userUid, transactionId, result.payment())
+                            .thenReturn(transactionMapper.toTransactionConfirmResponse(confirmed));
+                    case REFUSED -> cancel(userUid, transactionId, paymentKey);
+                    case OUTCOME_UNKNOWN -> {
+                        log.warn("The payment {} of transaction {} may exist, the transaction stays PENDING until the "
+                                + "webhook or the reconciliation", paymentKey, transactionId);
+                        yield Mono.just(transactionMapper.toTransactionConfirmResponse(confirmed));
+                    }
+                });
+    }
+
+    // a closed connection cancels the subscription and would stop the saga half way, with the money reserved:
+    // cache() keeps the work running without its subscriber, the context carries the request's trace into it
+    private static <T> Mono<T> finishEvenIfClientLeaves(Mono<T> saga) {
+        return Mono.deferContextual(context -> saga.contextWrite(context).cache());
+    }
+
+    // once, no retries: the outcome event fills an empty column too, so a failure here is only logged
+    private Mono<Void> keepProviderPayment(UUID userUid, UUID transactionId, PaymentDto payment) {
+        return Mono.justOrEmpty(payment.getProviderPaymentId())
+                .flatMap(providerPaymentId -> transactionClient.setProviderPayment(userUid, transactionId,
+                        providerPaymentId))
+                .then()
                 .onErrorResume(ex -> {
-                    log.warn("The payment of transaction {} was not created: {}", confirmed.getTransactionId(),
-                            ex.getMessage());
-                    return Mono.just(false);
-                })
-                .flatMap(created -> created
-                        ? Mono.just(transactionMapper.toTransactionConfirmResponse(confirmed))
-                        : cancel(userUid, confirmed.getTransactionId()))
-                .doOnCancel(() -> cancelAfterDisconnect(userUid, confirmed.getTransactionId()));
+                    if (ex instanceof ApiException apiException
+                            && apiException.getErrorCode() == ErrorCode.PROVIDER_PAYMENT_MISMATCH) {
+                        log.error("PROVIDER_PAYMENT_MISMATCH: transaction {} keeps another id than {} of payment {}",
+                                transactionId, payment.getProviderPaymentId(), payment.getPaymentKey());
+                    } else {
+                        log.warn("The provider's id {} was not kept with transaction {}: {}",
+                                payment.getProviderPaymentId(), transactionId, ex.getMessage());
+                    }
+                    return Mono.empty();
+                });
     }
 
     // once, no retries: a repeated confirm or the alert on a long PENDING covers a lost cancel
-    private Mono<TransactionConfirmResponseDto> cancel(UUID userUid, UUID transactionId) {
+    private Mono<TransactionConfirmResponseDto> cancel(UUID userUid, UUID transactionId, UUID paymentKey) {
         return transactionClient.cancelTransaction(userUid, transactionId)
                 .map(cancelled -> {
-                    log.warn("Transaction {} of {} cancelled: its payment was not created", transactionId, userUid);
+                    log.warn("Transaction {} of {} cancelled, payment_key {}", transactionId, userUid, paymentKey);
                     metrics.compensationDone();
                     return transactionMapper.toTransactionConfirmResponse(cancelled);
                 })
-                .onErrorResume(ex -> notCancelled(ex, userUid, transactionId));
+                .onErrorResume(ex -> notCancelled(ex, userUid, transactionId, paymentKey));
     }
 
     // TRANSACTION_NOT_CANCELLABLE: the outcome event came first, the transaction is returned as it is
-    private Mono<TransactionConfirmResponseDto> notCancelled(Throwable ex, UUID userUid, UUID transactionId) {
+    private Mono<TransactionConfirmResponseDto> notCancelled(Throwable ex, UUID userUid, UUID transactionId,
+                                                             UUID paymentKey) {
         if (ex instanceof ApiException apiException
                 && apiException.getErrorCode() == ErrorCode.TRANSACTION_NOT_CANCELLABLE) {
             log.info("Transaction {} got its outcome before the cancel", transactionId);
             return transactionClient.getTransactionStatus(userUid, transactionId)
                     .map(transactionMapper::toTransactionConfirmResponse);
         }
-        log.error("PAYMENT_NOT_COMPENSATED: transaction {} of {} stays PENDING, its payment was not created",
-                transactionId, userUid, ex);
+        log.error("PAYMENT_NOT_COMPENSATED: transaction {} of {} stays PENDING, payment_key {}: {}",
+                transactionId, userUid, paymentKey, ex.getMessage(), ex);
         metrics.compensationFailed();
         return Mono.error(new ApiException(ErrorCode.PAYMENT_NOT_COMPENSATED));
-    }
-
-    // the request is gone, so the cancel runs on its own subscription; its failure is already logged and counted
-    private void cancelAfterDisconnect(UUID userUid, UUID transactionId) {
-        log.warn("The client left during the confirm of transaction {}; cancelling it", transactionId);
-        cancel(userUid, transactionId).onErrorComplete().subscribe();
     }
 
     private static boolean isMethodAvailableFor(List<PaymentMethodDto> methods, UUID paymentMethodId, BigDecimal total) {

@@ -40,7 +40,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"payment-service\"}[1m]))",
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"payment-service\", uri!~\"/actuator.*\"}[1m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -72,7 +72,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"payment-service\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"payment-service\", uri!~\"/actuator.*\"}[5m])))",
           "legendFormat": "{{method}} {{uri}}"
         }
       ]
@@ -104,7 +104,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (type, result) (increase(payment_created_total{job=\"payment-service\"}[1m]))",
+          "expr": "sum by (type, result) (increase(payment_provider_calls_total{job=\"payment-service\"}[1m]))",
           "legendFormat": "{{type}} {{result}}"
         }
       ]
@@ -144,7 +144,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Provider calls repeated, per minute",
+      "title": "Provider calls repeated and checks of unknown outcomes, per minute",
       "description": "A call without a result (no connection, 5xx, timeout) is sent again with the same externalId.",
       "datasource": {
         "type": "prometheus",
@@ -170,6 +170,11 @@
           "refId": "A",
           "expr": "sum(increase(payment_provider_retry_total{job=\"payment-service\"}[1m]))",
           "legendFormat": "repeats"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (increase(payment_reconcile_total{job=\"payment-service\"}[1m]))",
+          "legendFormat": "check {{result}}"
         }
       ]
     },
@@ -208,7 +213,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Payments stuck in NEW",
+      "title": "Payments NEW after every check",
       "description": "NEW after the threshold: the service died between writing the payment and the provider answer. The outcome event or a repeat with the same paymentKey moves it on.",
       "datasource": {
         "type": "prometheus",
@@ -391,7 +396,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(payment_created_total{job=\"payment-service\"}) or vector(0)",
+          "expr": "sum(payment_provider_calls_total{job=\"payment-service\"}) or vector(0)",
           "instant": true
         }
       ]

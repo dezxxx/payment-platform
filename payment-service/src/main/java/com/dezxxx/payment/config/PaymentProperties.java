@@ -13,6 +13,7 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties("payment")
 public record PaymentProperties(@Valid @NotNull Provider provider,
                                 @Valid @NotNull Notification notification,
+                                @Valid @NotNull Reconciliation reconciliation,
                                 @Valid @NotNull Kafka kafka,
                                 @Valid @NotNull Metrics metrics) {
 
@@ -27,7 +28,13 @@ public record PaymentProperties(@Valid @NotNull Provider provider,
     public record Retry(@Positive int maxAttempts, @NotNull Duration delay) {
     }
 
-    public record Notification(@NotBlank String transactionUrl, @NotBlank String payoutUrl) {
+    public record Notification(@NotBlank String url) {
+    }
+
+    public record Reconciliation(@NotNull Duration interval,
+                                 @Positive int batchSize,
+                                 @NotNull Duration firstCheckDelay,
+                                 @Positive int maxChecks) {
     }
 
     public record Kafka(@NotBlank String deadLetterTopic,
@@ -35,6 +42,6 @@ public record PaymentProperties(@Valid @NotNull Provider provider,
                         @NotNull Duration retryFirstDelay) {
     }
 
-    public record Metrics(@NotNull Duration newStaleAfter, @NotNull Duration refreshInterval) {
+    public record Metrics(@NotNull Duration refreshInterval) {
     }
 }

@@ -6,7 +6,7 @@ title fake-payment-provider — component diagram (C4, level 3)
 Person_Ext(admin, "Bank admin", "Registers merchants")
 Container_Boundary(platform, "the platform (merchant)") {
     Component_Ext(bankAdapter, "payment-service provider adapter", "", "Creates payments and payouts")
-    Component_Ext(collector, "webhook-collector-service", "", "Receives the notifications")
+    Component_Ext(collector, "webhook-service", "", "Receives the notifications")
 }
 System_Ext(network, "External payment network (simulated)", "Manual outcome of an operation: Postman, tests")
 ContainerDb_Ext(db, "PostgreSQL provider-postgres", "own database", "merchants, transactions, payouts, webhooks")

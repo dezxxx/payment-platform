@@ -11,7 +11,7 @@ Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Wal
 Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated")
 System_Boundary(platform, "the platform (merchant)") {
     Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates payments and payouts at the provider")
-    Container_Ext(collector, "webhook-collector-service", "Spring Boot MVC", "Receives the notifications, publishes the outcome")
+    Container_Ext(collector, "webhook-service", "Spring Boot MVC", "Receives the notifications, publishes the outcome")
 }
 
 System_Boundary(bank, "fake-payment-provider") {

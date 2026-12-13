@@ -116,6 +116,10 @@ public abstract class IntegrationTest {
         registry.add("payment.provider.read-timeout", () -> "1s");
         registry.add("payment.provider.retry.delay", () -> "0ms");
         registry.add("payment.kafka.retry-first-delay", () -> "100ms");
+        // the reconciliation looks often, but a row is due only when a test makes it due
+        registry.add("payment.reconciliation.interval", () -> "200ms");
+        registry.add("payment.reconciliation.first-check-delay", () -> "1h");
+        registry.add("payment.metrics.refresh-interval", () -> "200ms");
         registry.add("resilience4j.circuitbreaker.instances.provider.minimum-number-of-calls", () -> "1000");
         registry.add("resilience4j.circuitbreaker.instances.provider.sliding-window-size", () -> "1000");
     }
@@ -192,11 +196,18 @@ public abstract class IntegrationTest {
         return jdbc.queryForObject("SELECT count(*) FROM payments WHERE payment_key = ?", Integer.class, paymentKey);
     }
 
-    // a row the service left NEW: it died between the row and the provider's answer
+    // a row the service left NEW: it died between the row and the provider's answer; its first check is far ahead
     protected void insertNew(UUID paymentKey, UUID userUid, String type, String amount, UUID paymentMethodUid) {
         jdbc.update("INSERT INTO payments (payment_key, user_uid, type, status, amount, currency_code,"
-                        + " payment_method_uid) VALUES (?, ?, ?, 'NEW', ?, 'UAH', ?)",
+                        + " payment_method_uid, next_check_at)"
+                        + " VALUES (?, ?, ?, 'NEW', ?, 'UAH', ?, now() + interval '1 hour')",
                 paymentKey, userUid, type, new BigDecimal(amount), paymentMethodUid);
+    }
+
+    // the reconciliation takes the row on its next run
+    protected void makeDueForCheck(UUID paymentKey, int checksDone) {
+        jdbc.update("UPDATE payments SET next_check_at = now(), check_attempts = ? WHERE payment_key = ?",
+                checksDone, paymentKey);
     }
 
     // 0 before the first increment registers the counter

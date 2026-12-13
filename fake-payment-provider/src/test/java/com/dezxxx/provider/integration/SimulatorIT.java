@@ -37,7 +37,7 @@ class SimulatorIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a card deposit older than 3 s, when the simulator runs, then SUCCESS, one OUTBOUND webhook to the notificationUrl and one finished counter")
+    @DisplayName("given a card deposit older than 3 s, when the simulator runs, then SUCCESS, one OUTBOUND webhook to the notificationUrl with the event id in the body and one finished counter")
     void finishesDueCardDeposit() {
         // given
         UUID id = createDeposit(depositRequest("order-100", "500.00", MethodEnum.CARD).metadata(Map.of("userId", "user-1")));
@@ -52,7 +52,8 @@ class SimulatorIT extends IntegrationTest {
         Map<String, Object> webhook = jdbc.queryForMap("SELECT direction, event_type, notification_url, delivered,"
                 + " attempts, next_attempt_at IS NOT NULL AS due, payload ->> 'id' AS operation,"
                 + " payload ->> 'status' AS status, payload ->> 'externalId' AS external_id,"
-                + " payload -> 'metadata' ->> 'userId' AS user_id FROM webhooks");
+                + " payload ->> 'type' AS type, payload ->> 'eventId' = event_id::text AS same_event_id,"
+                + " payload ->> 'occurredAt' IS NOT NULL AS has_occurred_at FROM webhooks");
         assertThat(webhook.get("direction")).isEqualTo("OUTBOUND");
         assertThat(webhook.get("event_type")).isEqualTo("TRANSACTION");
         assertThat(webhook.get("notification_url")).isEqualTo(FAKE_WEBHOOK_RECEIVER.url("/webhook/transaction"));
@@ -62,7 +63,9 @@ class SimulatorIT extends IntegrationTest {
         assertThat(webhook.get("operation")).isEqualTo(id.toString());
         assertThat(webhook.get("status")).isEqualTo("SUCCESS");
         assertThat(webhook.get("external_id")).isEqualTo("order-100");
-        assertThat(webhook.get("user_id")).isEqualTo("user-1");
+        assertThat(webhook.get("type")).isEqualTo("PAYMENT");
+        assertThat(webhook.get("same_event_id")).isEqualTo(true);
+        assertThat(webhook.get("has_occurred_at")).isEqualTo(true);
         assertThat(counterValue("provider.operations.finished", "type", "TRANSACTION", "status", "SUCCESS"))
                 .isEqualTo(finishedBefore + 1);
     }

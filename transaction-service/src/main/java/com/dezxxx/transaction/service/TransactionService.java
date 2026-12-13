@@ -4,14 +4,17 @@ import com.dezxxx.transaction.api.model.*;
 import com.dezxxx.transaction.config.FeeProperties;
 import com.dezxxx.transaction.config.OfferTokenProperties;
 import com.dezxxx.transaction.config.TransferProperties;
+import com.dezxxx.transaction.entity.outbox.OutboxEventEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
 import com.dezxxx.transaction.entity.wallet.WalletEntity;
 import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
+import com.dezxxx.transaction.kafka.TransactionStatusChangedPayload;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
+import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.repository.TransactionSpecifications;
 import com.dezxxx.transaction.token.OfferTerms;
@@ -32,6 +35,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -60,10 +64,14 @@ public class TransactionService {
 
     private static final String CANCELLED = "CANCELLED";
 
+    private static final String TRANSACTION_STATUS_CHANGED = "TransactionStatusChanged";
+
     // newest first; uid breaks the ties of one created_at, so pages never overlap
     private static final Sort NEWEST_FIRST = Sort.by(Sort.Order.desc("createdAt"), Sort.Order.asc("uid"));
 
     private final TransactionRepository transactionRepository;
+    private final OutboxEventRepository outboxEventRepository;
+    private final ObjectMapper objectMapper;
     private final WalletService walletService;
     private final FeeProperties feeProperties;
     private final TransferProperties transferProperties;
@@ -221,7 +229,7 @@ public class TransactionService {
         TransactionEntity transaction = transactionRepository.findByUidAndUserUid(transactionId, userUid)
                 .orElseThrow(() -> new TransactionServiceException(ErrorCode.TRANSACTION_NOT_FOUND));
         if (transaction.getType() == TransactionPaymentType.TRANSFER
-                || !finishPending(transaction, TransactionStatus.FAILED, CANCELLED)) {
+                || !finishPending(transaction, TransactionStatus.FAILED, CANCELLED, null)) {
             log.info("Transaction {} of user {} is a {} no longer PENDING, it cannot be cancelled", transactionId,
                     userUid, transaction.getType());
             throw new TransactionServiceException(ErrorCode.TRANSACTION_NOT_CANCELLABLE);
@@ -234,11 +242,13 @@ public class TransactionService {
     // The opposite outcome after a cancel (the provider took or paid the money) changes nothing: support settles it
     @Transactional
     @Observed(name = OPERATIONS, contextualName = "transactionService.finishPayment", lowCardinalityKeyValues = {"operation", "finishPayment"})
-    public void finishPayment(UUID paymentKey, TransactionStatus outcome, String failureReason) {
+    public void finishPayment(UUID paymentKey, TransactionStatus outcome, String failureReason,
+                              UUID providerPaymentId) {
         TransactionEntity transaction = transactionRepository.findByPaymentKey(paymentKey)
                 .orElseThrow(() -> new TransactionServiceException(ErrorCode.TRANSACTION_NOT_FOUND,
                         "No transaction with payment key " + paymentKey));
-        if (finishPending(transaction, outcome, failureReason)) {
+        reportOtherProviderPayment(transaction, providerPaymentId);
+        if (finishPending(transaction, outcome, failureReason, providerPaymentId)) {
             log.info("Transaction {} of user {} is {}", transaction.getUid(), transaction.getUserUid(), outcome);
             return;
         }
@@ -253,16 +263,66 @@ public class TransactionService {
         transactionMetrics.inconsistent(transaction.getType());
     }
 
-    // false: the row has left PENDING already
-    private boolean finishPending(TransactionEntity transaction, TransactionStatus status, String failureReason) {
+    // the mapping transaction ↔ provider operation, written once: the status is not touched, so a finished
+    // transaction gets it too. The outcome event fills an empty column as well
+    @Transactional
+    @Observed(name = OPERATIONS, contextualName = "transactionService.setProviderPayment", lowCardinalityKeyValues = {"operation", "setProviderPayment"})
+    public ProviderPaymentResponseDto setProviderPayment(UUID userUid, UUID transactionId, UUID providerPaymentId) {
+        if (transactionRepository.setProviderPaymentIfEmpty(transactionId, userUid, providerPaymentId) == 1) {
+            log.info("Transaction {} of user {} keeps the provider's id {}", transactionId, userUid,
+                    providerPaymentId);
+            return transactionMapper.toProviderPaymentResponse(transactionId, providerPaymentId);
+        }
+        TransactionEntity transaction = transactionRepository.findByUidAndUserUid(transactionId, userUid)
+                .filter(found -> found.getType() != TransactionPaymentType.TRANSFER)
+                .orElseThrow(() -> new TransactionServiceException(ErrorCode.TRANSACTION_NOT_FOUND));
+        if (reportOtherProviderPayment(transaction, providerPaymentId)) {
+            throw new TransactionServiceException(ErrorCode.PROVIDER_PAYMENT_MISMATCH);
+        }
+        return transactionMapper.toProviderPaymentResponse(transactionId, providerPaymentId);
+    }
+
+    // false: the row has left PENDING already. One final status = one TransactionStatusChanged, written in the
+    // same DB transaction as the status and the money
+    private boolean finishPending(TransactionEntity transaction, TransactionStatus status, String failureReason,
+                                  UUID providerPaymentId) {
+        Instant finishedAt = Instant.now(clock);
         int updated = transactionRepository.finishPending(transaction.getUid(), transaction.getUserUid(),
-                transaction.getType().name(), status, failureReason, Instant.now(clock));
+                transaction.getType().name(), status, failureReason, providerPaymentId, finishedAt);
         if (updated == 0) {
             return false;
         }
         moveMoney(transaction, status);
+        queueStatusChanged(transaction, status, failureReason, finishedAt);
         transactionMetrics.finishedAfterCommit(transaction.getType(), status);
         return true;
+    }
+
+    // the stored id is kept as it is; a different one is a provider or support error, never overwritten
+    private boolean reportOtherProviderPayment(TransactionEntity transaction, UUID providerPaymentId) {
+        UUID stored = transaction.getProviderPaymentId();
+        if (stored == null || providerPaymentId == null || stored.equals(providerPaymentId)) {
+            return false;
+        }
+        log.error("PROVIDER_PAYMENT_MISMATCH: transaction {} of user {} keeps the provider's id {}, {} was reported",
+                transaction.getUid(), transaction.getUserUid(), stored, providerPaymentId);
+        transactionMetrics.providerPaymentMismatch(transaction.getType());
+        return true;
+    }
+
+    private void queueStatusChanged(TransactionEntity transaction, TransactionStatus status, String failureReason,
+                                    Instant occurredAt) {
+        TransactionStatusChangedPayload payload = new TransactionStatusChangedPayload(transaction.getUid(),
+                transaction.getUserUid(), transaction.getType().name(), status.name(), failureReason, occurredAt);
+        OutboxEventEntity event = new OutboxEventEntity();
+        event.setUid(UUID.randomUUID());
+        event.setCreatedAt(occurredAt);
+        event.setTransactionUid(transaction.getUid());
+        event.setUserUid(transaction.getUserUid());
+        event.setEventType(TRANSACTION_STATUS_CHANGED);
+        event.setPayload(objectMapper.writeValueAsString(payload));
+        event.setTraceparent(traceparent());
+        outboxEventRepository.save(event);
     }
 
     private TransactionStatus currentStatus(TransactionEntity transaction) {

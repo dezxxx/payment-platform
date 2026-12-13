@@ -72,7 +72,7 @@ class OperationOutcomeServiceTest {
     }
 
     @Test
-    @DisplayName("given a PENDING deposit, when finishing it with SUCCESS, then one OUTBOUND webhook to its notificationUrl, due now, with the outcome, externalId and metadata, and the counter after commit")
+    @DisplayName("given a PENDING deposit, when finishing it with SUCCESS, then one OUTBOUND webhook to its notificationUrl, due now, with its event id, type, outcome and externalId in the body, and the counter after commit")
     void queuesOutboundWhenStatusChanges() {
         // given
         Transaction transaction = pendingTransaction();
@@ -90,8 +90,10 @@ class OperationOutcomeServiceTest {
         assertThat(webhook.getMerchant()).isSameAs(merchant);
         assertThat(webhook.getNotificationUrl()).isEqualTo(URL);
         assertThat(webhook.getNextAttemptAt()).isBetween(before, Instant.now().plus(1, ChronoUnit.SECONDS));
-        assertThat(webhook.getPayload()).contains("\"id\":\"" + UID + "\"", "\"status\":\"SUCCESS\"",
-                "\"externalId\":\"order-100\"", "\"userId\":\"u-1\"");
+        assertThat(webhook.getEventId()).isNotNull();
+        assertThat(webhook.getPayload()).contains("\"eventId\":\"" + webhook.getEventId() + "\"",
+                "\"type\":\"PAYMENT\"", "\"id\":\"" + UID + "\"", "\"status\":\"SUCCESS\"",
+                "\"externalId\":\"order-100\"", "\"occurredAt\"");
         verify(metrics).operationFinishedAfterCommit(WebhookEventType.TRANSACTION, OperationStatus.SUCCESS);
     }
 
@@ -145,8 +147,10 @@ class OperationOutcomeServiceTest {
         service.applyIncomingPayout(new StatusUpdateDto(UID, StatusUpdateDto.StatusEnum.SUCCESS));
 
         // then
-        assertThat(savedWebhooks(2)).extracting(Webhook::getEventType)
+        List<Webhook> saved = savedWebhooks(2);
+        assertThat(saved).extracting(Webhook::getEventType)
                 .containsExactly(WebhookEventType.PAYOUT, WebhookEventType.PAYOUT);
+        assertThat(saved.get(1).getPayload()).contains("\"type\":\"PAYOUT\"");
         verify(metrics).operationFinishedAfterCommit(WebhookEventType.PAYOUT, OperationStatus.SUCCESS);
     }
 

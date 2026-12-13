@@ -34,10 +34,14 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      # an outbox row counts as sent only when every in-sync replica has the event
+      acks: all
+      properties:
+        enable.idempotence: true
     consumer:
       group-id: transaction-service
       auto-offset-reset: earliest
-      # the provider answers in Kafka transactions: never an answer of an aborted one
+      # a message of an aborted Kafka transaction is never read
       isolation-level: read_committed
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       # a message that cannot be read does not stop the partition: the error handler sends it to the DLT
@@ -79,6 +83,12 @@ transaction:
     # max.poll.interval.ms (5 min) or Kafka gives the partitions to another consumer
     retry-interval: 30s
     retry-attempts: 20
+  # TransactionStatusChanged from outbox_events of each shard to transaction.status.changed
+  outbox:
+    publish-interval: 1s
+    batch-size: 100
+    # a row counts as sent only after Kafka confirmed it within this time
+    send-timeout: 5s
   metrics:
     # how often the PENDING gauges read the shards; a scrape itself never queries the database
     refresh-interval: 15s
@@ -96,6 +106,9 @@ management:
   observations:
     annotations:
       enabled: true
+    enable:
+      # a run of a scheduler every second would be a trace of its own
+      tasks.scheduled: false
   tracing:
     sampling:
       # every request is traced - fine locally, not for production

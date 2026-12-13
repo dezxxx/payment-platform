@@ -39,7 +39,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Messages from {{ $labels.topic }} went to {{ $labels.topic }}-dlt"
+          summary: "Messages from {{ $labels.topic }} went to {{ $labels.topic }}.transaction-service.dlt"
           description: "{{ $value | humanize }} messages in the last 5 minutes: the consumer gave up on them after the retries, or at once for an unknown transaction."
 
       # the payment ended opposite to the transaction: a WITHDRAWAL paid out after its cancel is money the
@@ -61,6 +61,25 @@ groups:
         annotations:
           summary: "transaction-service lags behind the provider's answers"
           description: "Up to {{ $value | humanize }} answers are waiting in one partition."
+
+      # final statuses stay in outbox_events: the readers of transaction.status.changed do not learn them
+      - alert: TransactionOutboxNotDrained
+        expr: transaction_outbox_unsent{job="transaction-service"} != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Shard {{ $labels.shard }} keeps unsent status events"
+          description: "{{ $value | humanize }} rows in outbox_events for 2 minutes (-1: the shard cannot be counted): Kafka or the shard is unavailable, see the ERROR log of TransactionStatusPublisher."
+
+      # a transaction keeps one provider operation and another id came: the stored one stays
+      - alert: TransactionProviderPaymentMismatch
+        expr: sum by (type) (increase(transaction_provider_payment_mismatch_total{job="transaction-service"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Another provider id reported for a {{ $labels.type }}"
+          description: "{{ $value | humanize }} in the last 5 minutes (PROVIDER_PAYMENT_MISMATCH): compare both ids from the ERROR log with the provider."
 
   - name: currency-rate-service
     rules:
@@ -106,23 +125,33 @@ groups:
 
   - name: webhook-service
     rules:
-      # Kafka did not take the outcome: the provider got 503 and repeats the notification
-      - alert: OutcomeNotPublished
-        expr: sum by (operation) (increase(webhook_outcomes_not_published_total{job="webhook-service"}[5m])) > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "{{ $labels.operation }} outcomes were not published to Kafka"
-          description: "{{ $value | humanize }} notifications in the last 5 minutes were answered 503: the provider repeats them, the payment stays PENDING until Kafka takes one."
-
-      # someone without the bank's secret calls /webhook/*, or the secrets differ
+      # someone without the provider's secret calls /api/v1/webhooks/*, the secrets differ, or the clocks drift apart
       - alert: WebhookSignatureRejected
-        expr: sum(increase(webhook_rejected_total{job="webhook-service", reason="signature"}[5m])) > 0
+        expr: sum by (cause) (increase(webhook_rejected_total{job="webhook-service", cause=~"signature|timestamp"}[5m])) > 0
         labels:
           severity: warning
         annotations:
-          summary: "Webhooks with a wrong signature"
+          summary: "Webhooks refused: {{ $labels.cause }}"
           description: "{{ $value | humanize }} webhooks in the last 5 minutes were refused with 401."
+
+      # a signed notification we could not read: the payment waits for the provider's status check
+      - alert: WebhookUnknownCallback
+        expr: sum(increase(webhook_received_total{job="webhook-service", result="unknown"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Signed webhooks were not understood"
+          description: "{{ $value | humanize }} notifications in the last 5 minutes went to unknown_callbacks: read the cause and the payload there."
+
+      # Kafka does not take the events: the outcome waits in outbox_events, the payments stay PENDING
+      - alert: OutboxNotDrained
+        expr: max(outbox_unsent{job="webhook-service"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "webhook-service cannot send its outbox to Kafka"
+          description: "{{ $value | humanize }} events have waited in outbox_events for over 2 minutes."
 
   - name: payment-service
     rules:
@@ -143,8 +172,17 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Payments are stuck in NEW"
-          description: "{{ $value | humanize }} payments are still NEW: the provider may hold them; the outcome event or a repeat with the same paymentKey moves them on."
+          summary: "Payments are NEW after every check"
+          description: "{{ $value | humanize }} payments have an unknown outcome after 5 attempts: support finds the provider operation by externalId = paymentKey."
+
+      # a check found the provider refused a payment whose transaction is still PENDING: support cancels it
+      - alert: PaymentReconcileRejected
+        expr: sum(increase(payment_reconcile_total{job="payment-service", result="rejected"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The provider refused a payment on a check"
+          description: "{{ $value | humanize }} payments in the last 5 minutes became FAILED on a check (PAYMENT_RECONCILE_REJECTED): cancel their transactions, the paymentKey is in the ERROR log."
 
       # no call goes to the provider: every new payment is refused at once
       - alert: ProviderCircuitBreakerOpen

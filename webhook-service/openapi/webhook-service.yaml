@@ -1,0 +1,132 @@
+openapi: 3.0.3
+
+info:
+  title: webhook-service
+  description: >-
+    Receives signed outcome webhooks of payment providers, stores each one with its event in one DB transaction
+    and publishes the event to payment.status.updated from the outbox. Description only: no server interface
+    and no client are generated; the controller is hand-written and takes the raw body bytes.
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://localhost:8089
+    description: Local
+  - url: http://webhook-service:8089
+    description: Docker network
+
+tags:
+  - name: webhooks
+    description: Outcome webhooks of payment providers
+
+paths:
+
+  /api/v1/webhooks/{provider}:
+    post:
+      tags: [webhooks]
+      operationId: receiveWebhook
+      summary: Take an outcome webhook of a provider
+      description: >-
+        No token: the body is signed. The checks run before the body is parsed, in this order: the provider is
+        known, the size, the headers, the timestamp window, the signature over "timestamp.body" of the raw bytes.
+        A body with a valid signature that cannot be understood is kept in unknown_callbacks and answered 200.
+        A repeat of an eventId is answered 200 without a second record or event.
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          description: Provider name; selects the signature secret
+          schema:
+            type: string
+            example: fake-payment-provider
+        - name: X-Webhook-Timestamp
+          in: header
+          required: true
+          description: Send time, seconds since the epoch
+          schema:
+            type: string
+            example: "1796980902"
+        - name: X-Webhook-Signature
+          in: header
+          required: true
+          description: Lowercase hex of HMAC-SHA256("timestamp.body", the provider's webhook secret)
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../../fake-payment-provider/openapi/fake-payment-provider.yaml#/components/schemas/WebhookNotification"
+      responses:
+        "200":
+          description: Taken, recognised as a repeat, or kept as not understood; empty body
+        "401":
+          description: SIGNATURE_INVALID (a header is missing, the timestamp is not a number, the signature differs) or TIMESTAMP_OUT_OF_RANGE
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: PROVIDER_NOT_FOUND, no settings for the provider name
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: PAYLOAD_TOO_LARGE, the body is over 64 KB
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: SERVICE_UNAVAILABLE, the record could not be stored; the provider sends the webhook again
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  schemas:
+
+    ErrorResponse:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status, detail, instance, timestamp, error, traceId, details]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://example.org/problems/signature-invalid
+        title:
+          type: string
+          example: Unauthorized
+        status:
+          type: integer
+          format: int32
+          example: 401
+        detail:
+          type: string
+          example: The webhook signature is missing or does not match
+        instance:
+          type: string
+          example: /api/v1/webhooks/fake-payment-provider
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-11T10:15:30Z"
+        error:
+          type: string
+          example: SIGNATURE_INVALID
+        traceId:
+          type: string
+          example: 4bf92f3577b34da6a3ce929d0e0e4736
+        details:
+          type: array
+          items:
+            type: string
+          example: []

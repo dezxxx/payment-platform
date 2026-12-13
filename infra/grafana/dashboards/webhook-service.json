@@ -16,7 +16,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Webhooks received per minute, by path and status",
+      "title": "Webhooks per minute, by provider path and status",
       "description": "200: the outcome is in Kafka; 400: invalid body; 401: wrong signature; 503: Kafka did not confirm, the bank sends again.",
       "datasource": {
         "type": "prometheus",
@@ -40,7 +40,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (uri, status) (increase(http_server_requests_seconds_count{job=\"webhook-service\", uri=~\"/webhook/.*|UNKNOWN\"}[1m]))",
+          "expr": "sum by (uri, status) (increase(http_server_requests_seconds_count{job=\"webhook-service\", uri=~\"/api/v1/webhooks/.*|UNKNOWN\"}[1m]))",
           "legendFormat": "{{uri}} {{status}}"
         }
       ]
@@ -48,7 +48,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Outcomes published per second, by topic",
+      "title": "Events sent to Kafka per second, by topic",
       "description": "Events sent to Kafka and confirmed by it.",
       "datasource": {
         "type": "prometheus",
@@ -80,7 +80,7 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Outcomes published per minute, by operation and status",
+      "title": "Notifications stored per minute, by result",
       "description": "A signed notification of the provider that became PaymentStatusUpdated in Kafka; DEPOSIT from /webhook/transaction, WITHDRAWAL from /webhook/payout.",
       "datasource": {
         "type": "prometheus",
@@ -104,15 +104,15 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (operation, status) (increase(webhook_outcomes_published_total{job=\"webhook-service\"}[1m]))",
-          "legendFormat": "{{operation}} {{status}}"
+          "expr": "sum by (provider, result) (increase(webhook_received_total{job=\"webhook-service\"}[1m]))",
+          "legendFormat": "{{provider}} {{result}}"
         }
       ]
     },
     {
       "id": 14,
       "type": "timeseries",
-      "title": "Outcomes not published, per 5 minutes",
+      "title": "Unsent outbox events",
       "description": "Kafka did not confirm the event: the provider got 503 and repeats the notification.",
       "datasource": {
         "type": "prometheus",
@@ -136,8 +136,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (operation) (increase(webhook_outcomes_not_published_total{job=\"webhook-service\"}[5m]))",
-          "legendFormat": "{{operation}}"
+          "expr": "max(outbox_unsent{job=\"webhook-service\"})",
+          "legendFormat": "unsent"
         }
       ]
     },
@@ -181,7 +181,7 @@
     {
       "id": 15,
       "type": "stat",
-      "title": "Outcomes published",
+      "title": "Notifications accepted",
       "description": "Since the start.",
       "datasource": {
         "type": "prometheus",
@@ -226,7 +226,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(webhook_outcomes_published_total{job=\"webhook-service\"}) or vector(0)",
+          "expr": "sum(webhook_received_total{job=\"webhook-service\", result=\"accepted\"}) or vector(0)",
           "instant": true
         }
       ]
@@ -234,7 +234,7 @@
     {
       "id": 9,
       "type": "stat",
-      "title": "Webhooks rejected",
+      "title": "Webhooks rejected (1 h)",
       "description": "Wrong signature or body too large, last hour.",
       "datasource": {
         "type": "prometheus",
@@ -291,7 +291,7 @@
     {
       "id": 16,
       "type": "stat",
-      "title": "Not published",
+      "title": "Not understood",
       "description": "Notifications answered 503; each one is repeated by the provider.",
       "datasource": {
         "type": "prometheus",
@@ -340,7 +340,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(webhook_outcomes_not_published_total{job=\"webhook-service\"}) or vector(0)",
+          "expr": "sum(webhook_received_total{job=\"webhook-service\", result=\"unknown\"}) or vector(0)",
           "instant": true
         }
       ]
@@ -397,7 +397,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(ALERTS{alertstate=\"firing\", alertname=~\"OutcomeNotPublished|WebhookSignatureRejected\"}) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\", alertname=~\"WebhookSignatureRejected|WebhookUnknownCallback|OutboxNotDrained\"}) or vector(0)",
           "instant": true
         }
       ]

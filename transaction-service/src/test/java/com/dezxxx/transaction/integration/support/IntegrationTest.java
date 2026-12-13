@@ -181,16 +181,31 @@ public abstract class IntegrationTest {
     // another Kafka key puts the event into the partition of that key: a marker behind an earlier event
     protected void paymentStatusUpdated(String kafkaKey, UUID paymentKey, PaymentOutcome outcome, String reason)
             throws Exception {
+        paymentStatusUpdated(kafkaKey, paymentKey, outcome, reason, null);
+    }
+
+    protected void paymentStatusUpdated(String kafkaKey, UUID paymentKey, PaymentOutcome outcome, String reason,
+                                        UUID providerPaymentId) throws Exception {
         PaymentStatusUpdated event = PaymentStatusUpdated.newBuilder()
                 .setEventId(UUID.randomUUID())
                 .setPaymentKey(paymentKey)
-                .setProviderPaymentId(null)
+                .setProviderPaymentId(providerPaymentId)
                 .setStatus(outcome)
                 .setReason(reason)
                 .setOccurredAt(Instant.now())
                 .build();
         kafkaTemplate.send(EventTopics.PAYMENT_STATUS_UPDATED, kafkaKey, event)
                 .get(KAFKA_WAIT.toSeconds(), TimeUnit.SECONDS);
+    }
+
+    protected RestTestClient.ResponseSpec providerPayment(UUID user, UUID transactionId, UUID providerPaymentId) {
+        return post(user, "/api/v1/transactions/" + transactionId + "/provider-payment",
+                Map.of("providerPaymentId", providerPaymentId.toString()));
+    }
+
+    protected UUID storedProviderPaymentId(UUID transactionId, UUID user) {
+        return jdbc.queryForObject("SELECT provider_payment_id FROM transactions WHERE uid = ? AND user_uid = ?",
+                UUID.class, transactionId, user);
     }
 
     protected TransactionConfirmResponseDto ok(RestTestClient.ResponseSpec confirm) {

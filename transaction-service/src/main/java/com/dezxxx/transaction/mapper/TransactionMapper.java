@@ -1,5 +1,6 @@
 package com.dezxxx.transaction.mapper;
 
+import com.dezxxx.transaction.api.model.ProviderPaymentResponseDto;
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.api.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.api.model.TransactionStatusDto;
@@ -44,6 +45,12 @@ public class TransactionMapper {
         return toInitResponse(amount, fee, currencyCode, expiresAt, offerToken)
                 .rate(rate)
                 .targetAmount(targetAmount);
+    }
+
+    public ProviderPaymentResponseDto toProviderPaymentResponse(UUID transactionId, UUID providerPaymentId) {
+        return new ProviderPaymentResponseDto()
+                .transactionId(transactionId)
+                .providerPaymentId(providerPaymentId);
     }
 
     public TransactionConfirmResponseDto toConfirmResponse(UUID transactionId, TransactionStatus status) {

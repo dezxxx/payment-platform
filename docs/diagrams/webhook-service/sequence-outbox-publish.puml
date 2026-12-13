@@ -3,7 +3,7 @@ title Outbox: PaymentStatusUpdated from outbox_events to Kafka, the trace carrie
 skinparam maxMessageSize 280
 skinparam responseMessageBelowArrow true
 
-box "webhook-collector-service" #F5F9FF
+box "webhook-service" #F5F9FF
     participant "ProviderCallbackService" as Svc
     participant "OutboxEventPublisher\n@Scheduled every 1 s" as Pub
     database "webhook-postgres\noutbox_events" as DB

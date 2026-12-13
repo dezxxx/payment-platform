@@ -31,7 +31,7 @@ class PaymentProviderIT extends IntegrationTest {
         // given
         UUID paymentKey = UUID.randomUUID();
         UUID providerPaymentId = UUID.randomUUID();
-        double acceptedBefore = counted("payment.created", "type", "DEPOSIT", "result", "accepted");
+        double acceptedBefore = counted("payment.provider.calls", "type", "DEPOSIT", "result", "accepted");
         providerAnswers(TRANSACTIONS, created(providerPaymentId, paymentKey));
 
         // when
@@ -50,12 +50,13 @@ class PaymentProviderIT extends IntegrationTest {
         assertThat(calls).hasSize(1);
         assertThat(calls.getFirst().getHeader("Authorization")).isEqualTo(merchantBasicAuth());
         assertThat(calls.getFirst().getBodyAsString()).contains("\"externalId\":\"" + paymentKey + "\"",
-                "\"amount\":1010.00", "\"currency\":\"UAH\"", "\"method\":\"CARD\"", "/webhook/transaction");
-        assertThat(counted("payment.created", "type", "DEPOSIT", "result", "accepted")).isEqualTo(acceptedBefore + 1);
+                "\"amount\":1010.00", "\"currency\":\"UAH\"", "\"method\":\"CARD\"",
+                "/api/v1/webhooks/fake-payment-provider");
+        assertThat(counted("payment.provider.calls", "type", "DEPOSIT", "result", "accepted")).isEqualTo(acceptedBefore + 1);
     }
 
     @Test
-    @DisplayName("given the provider accepts, when creating a withdrawal, then 201 and a payout without a method, with the payout notification address")
+    @DisplayName("given the provider accepts, when creating a withdrawal, then 201 and a payout without a method, with the notification address of webhook-service")
     void withdrawalAccepted() {
         // given
         UUID paymentKey = UUID.randomUUID();
@@ -67,7 +68,8 @@ class PaymentProviderIT extends IntegrationTest {
         // then
         List<LoggedRequest> calls = providerCalls(PAYOUTS, paymentKey);
         assertThat(calls).hasSize(1);
-        assertThat(calls.getFirst().getBodyAsString()).doesNotContain("\"method\"").contains("/webhook/payout");
+        assertThat(calls.getFirst().getBodyAsString()).doesNotContain("\"method\"")
+                .contains("/api/v1/webhooks/fake-payment-provider");
         assertThat(providerCalls(TRANSACTIONS, paymentKey)).isEmpty();
     }
 
@@ -106,7 +108,7 @@ class PaymentProviderIT extends IntegrationTest {
     void providerRefuses() {
         // given
         UUID paymentKey = UUID.randomUUID();
-        double rejectedBefore = counted("payment.created", "type", "DEPOSIT", "result", "rejected");
+        double rejectedBefore = counted("payment.provider.calls", "type", "DEPOSIT", "result", "rejected");
         providerAnswers(TRANSACTIONS, refused(400, "LIMIT_EXCEEDED"));
 
         // when, then
@@ -117,7 +119,7 @@ class PaymentProviderIT extends IntegrationTest {
         assertThat(paymentRow(paymentKey)).containsEntry("status", "FAILED")
                 .containsEntry("failure_reason", "PROVIDER_REJECTED");
         assertThat(providerCalls(TRANSACTIONS, paymentKey)).hasSize(1);
-        assertThat(counted("payment.created", "type", "DEPOSIT", "result", "rejected")).isEqualTo(rejectedBefore + 1);
+        assertThat(counted("payment.provider.calls", "type", "DEPOSIT", "result", "rejected")).isEqualTo(rejectedBefore + 1);
     }
 
     @Test
@@ -142,7 +144,7 @@ class PaymentProviderIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the provider does not answer in time, when creating a deposit, then 503 PROVIDER_UNAVAILABLE, the row FAILED, two calls")
+    @DisplayName("given the provider does not answer in time, when creating a deposit, then 202 with the payment NEW, two calls, the first check planned: a timeout is not a refusal")
     void providerSilent() {
         // given
         UUID paymentKey = UUID.randomUUID();
@@ -151,11 +153,13 @@ class PaymentProviderIT extends IntegrationTest {
 
         // when, then
         create(deposit(paymentKey, "500.00"))
-                .expectStatus().isEqualTo(HttpStatus.SERVICE_UNAVAILABLE)
+                .expectStatus().isEqualTo(HttpStatus.ACCEPTED)
                 .expectBody()
-                .jsonPath("$.error").isEqualTo("PROVIDER_UNAVAILABLE");
-        assertThat(paymentRow(paymentKey)).containsEntry("status", "FAILED")
-                .containsEntry("failure_reason", "PROVIDER_UNAVAILABLE");
+                .jsonPath("$.status").isEqualTo("NEW");
+        assertThat(paymentRow(paymentKey)).containsEntry("status", "NEW")
+                .containsEntry("failure_reason", null);
+        assertThat(jdbc.queryForObject("SELECT next_check_at > now() FROM payments WHERE payment_key = ?",
+                Boolean.class, paymentKey)).isTrue();
         assertThat(providerCalls(TRANSACTIONS, paymentKey)).hasSize(2);
     }
 

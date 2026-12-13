@@ -9,6 +9,7 @@ import com.dezxxx.transaction.metrics.TransactionMetrics;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -67,6 +68,18 @@ class TransactionMetricsTest {
     }
 
     @Test
+    @DisplayName("given nothing counted yet, when the service has just started, then the counters of the alerts are there with 0")
+    void alertCountersStartAtZero() {
+        // then
+        assertThat(deadLetters("payment.status.updated")).isZero();
+        for (String type : List.of("DEPOSIT", "WITHDRAWAL")) {
+            assertThat(registry.get("transaction.inconsistent").tag("type", type).counter().count()).isZero();
+            assertThat(registry.get("transaction.provider.payment.mismatch").tag("type", type).counter().count())
+                    .isZero();
+        }
+    }
+
+    @Test
     @DisplayName("given dead letters from two topics, when counted, then one series per topic")
     void countsDeadLettersPerTopic() {
         // when
@@ -121,6 +134,30 @@ class TransactionMetricsTest {
 
         // then
         assertThat(registry.find("transaction.finished").counter()).isNull();
+    }
+
+    @Test
+    @DisplayName("given counts of two shards, when the publisher reports them, then transaction.outbox.unsent per shard holds the latest")
+    void keepsUnsentPerShard() {
+        // when
+        metrics.outboxUnsent("ds_0", 3);
+        metrics.outboxUnsent("ds_1", 0);
+        metrics.outboxUnsent("ds_0", 1);
+
+        // then
+        assertThat(registry.get("transaction.outbox.unsent").tag("shard", "ds_0").gauge().value()).isEqualTo(1);
+        assertThat(registry.get("transaction.outbox.unsent").tag("shard", "ds_1").gauge().value()).isZero();
+    }
+
+    @Test
+    @DisplayName("given another provider id reported, when counting, then transaction.provider.payment.mismatch by type")
+    void countsProviderPaymentMismatch() {
+        // when
+        metrics.providerPaymentMismatch(TransactionPaymentType.WITHDRAWAL);
+
+        // then
+        assertThat(registry.get("transaction.provider.payment.mismatch").tag("type", "WITHDRAWAL").counter().count())
+                .isEqualTo(1);
     }
 
     @AfterEach

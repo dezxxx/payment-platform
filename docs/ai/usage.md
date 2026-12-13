@@ -41,6 +41,16 @@ The platform is built with Claude Code in agent mode. The setup:
 - The README test counts were left stale after tests were added and removed; they are recounted from the build reports
   before a commit.
 
+### Module 7 - webhook-service, unknown payment outcome, transaction status events
+- Russian notes were left in the English CONTEXT of webhook-service; the file is checked for Cyrillic before handing
+  over.
+- The transaction-service outbox send timeout was set to 10 s while the approved diagram says 5 s.
+- The webhook-service container diagram named the stand port 8087; compose publishes 8089.
+- A Postman request expected `VALIDATION_ERROR` for a body field that is not a UUID; the service answers
+  `MALFORMED_REQUEST` because the body is not read at all.
+- A test line called a helper that does not exist; it was replaced by the partition-marker wait the other Kafka tests
+  use.
+
 ## Problems met and how they were solved
 
 Short: problem → solution.
@@ -68,10 +78,10 @@ Short: problem → solution.
 - **The database committed but the Kafka event was lost (or the reverse)** → transactional outbox: the event is a row
   written in the same transaction.
 - **A repeated Kafka event applies money twice** → `UPDATE … WHERE status = 'PENDING'`: a repeat changes 0 rows.
-- **An event of another type (`DepositCompleted` with a withdrawal's id)** → `and type = :type` in the same UPDATE,
-  `TRANSACTION_TYPE_MISMATCH` → DLT.
+- **An outcome applied to the wrong transaction** → the event carries our `paymentKey`, the row is found by it and its
+  type is read from the row; an unknown key → DLT.
 - **A shard is down, but the gateway's answer is a fact** → retries with a pause, then the DLT, never dropped.
-- **The deposit fee never reached the gateway** → `total` in `DepositRequested`; money tests with a non-zero fee.
+- **The deposit fee never reached the gateway** → the confirm answers `amount + fee` and the payment is created for it; money tests with a non-zero fee.
 
 ### currency-rate-service
 - **Two instances update the rates at once** → ShedLock (a lock row in the database).
@@ -91,6 +101,7 @@ Short: problem → solution.
   with retries.
 
 ### webhook-service (the gateway adapter)
+The first version called the gateway as well as receiving its webhooks; the calls later moved to payment-service.
 - **Exactly-once Kafka→Kafka is impossible with HTTP in the middle** → at-least-once plus idempotency at every step:
   the offset after the gateway answered, the gateway by `externalId`, 200 only after the Kafka ack, the consumer by
   `PENDING`.
@@ -132,6 +143,26 @@ Short: problem → solution.
   DLT per reader; the topic is created by its publisher.
 - **The webhook endpoint is public, the merchant's keys are not** → webhook-service holds only the webhook secret and
   calls nobody; the provider is called by payment-service.
+
+### Module 7
+- **The provider's answer is lost, the payment may exist** → three outcomes instead of two: payment-service answers 202
+  and keeps the payment NEW, individuals-api cancels nothing; payment-service asks the provider again by `paymentKey`
+  after 10/20/40/80 s (`next_check_at`, `FOR UPDATE SKIP LOCKED`), the NEW rows with every check used up are a
+  gauge with an alert. Only a provider not reached at all (no connection, the breaker open) on a new row is FAILED.
+- **The webhook answered 200 only after Kafka took the event** → an inbox and an outbox in one database transaction of
+  webhook-service: 200 after the COMMIT, a repeated `eventId` stores nothing (`ON CONFLICT DO NOTHING`), a publisher
+  sends the outbox rows and marks them after the broker ack.
+- **A replayed signed webhook** → the signature covers `timestamp.body`, a timestamp outside ±5 minutes is 401.
+- **A signed body nobody understands** → `unknown_callbacks` and 200, so the provider stops repeating; a counter and an
+  alert bring it to support.
+- **Which provider operation belongs to which transaction** → `transactions.provider_payment_id`, written once by
+  individuals-api after the payment is created and by the outcome event if still empty; another id is 409 and an ERROR,
+  never an overwrite.
+- **Other services need the final status of a transaction** → `TransactionStatusChanged` written to `outbox_events` in
+  the same shard transaction as the status and the money, published per shard through the ShardingSphere storage-unit
+  pools (`SKIP LOCKED` needs one physical database), keyed by `userUid`.
+- **An outbox row with JSONB through ShardingSphere** → JPA with `@JdbcTypeCode(SqlTypes.JSON)` and `Persistable`:
+  ShardingSphere's parser breaks `CAST(? AS jsonb)` in native SQL.
 
 ### Observability and tests
 - **A failure seen only through complaints** → counters per outcome, alerts on the DLT, breakers, undelivered webhooks.

@@ -19,7 +19,7 @@ import org.springframework.util.backoff.FixedBackOff;
 
 @Configuration
 @EnableScheduling
-@EnableConfigurationProperties(KafkaEventProperties.class)
+@EnableConfigurationProperties({KafkaEventProperties.class, OutboxProperties.class})
 public class KafkaConfig {
 
     // the dead letters of this consumer group; payment-service reads the same topic and keeps its own
@@ -31,6 +31,13 @@ public class KafkaConfig {
         String outcomePackage = PaymentStatusUpdated.class.getPackageName();
         ClassSecurityValidator.setGlobal(ClassSecurityValidator.composite(ClassSecurityValidator.getGlobal(),
                 type -> type.getPackageName().equals(outcomePackage)));
+    }
+
+    // the final statuses of deposits and withdrawals: this service publishes them, so it creates the topic
+    @Bean
+    public NewTopic transactionStatusChanged(KafkaEventProperties properties) {
+        return TopicBuilder.name(EventTopics.TRANSACTION_STATUS_CHANGED).partitions(properties.partitions()).replicas(1)
+                .build();
     }
 
     // the outcome topic itself belongs to its publisher

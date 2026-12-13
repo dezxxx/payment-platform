@@ -1,0 +1,15 @@
+{
+  "type": "record",
+  "name": "TransactionStatusChanged",
+  "namespace": "com.dezxxx.event",
+  "doc": "The final status of a deposit or a withdrawal; topic transaction.status.changed, key userUid",
+  "fields": [
+    {"name": "eventId", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "transactionId", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "userUid", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "type", "type": {"type": "enum", "name": "TransactionType", "symbols": ["DEPOSIT", "WITHDRAWAL"]}},
+    {"name": "status", "type": {"type": "enum", "name": "TransactionFinalStatus", "symbols": ["COMPLETED", "FAILED"]}},
+    {"name": "failureReason", "type": ["null", "string"], "default": null},
+    {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+  ]
+}

@@ -17,6 +17,7 @@ import com.dezxxx.payment.api.model.CreatePaymentRequestDto;
 import com.dezxxx.payment.api.model.PaymentMethodDto;
 import com.dezxxx.payment.api.model.PaymentStatusDto;
 import com.dezxxx.payment.api.model.PaymentTypeDto;
+import com.dezxxx.payment.config.PaymentProperties;
 import com.dezxxx.payment.entity.Payment;
 import com.dezxxx.payment.entity.PaymentMethod;
 import com.dezxxx.payment.entity.PaymentMethodRule;
@@ -33,6 +34,7 @@ import com.dezxxx.payment.repository.PaymentRepository;
 import com.dezxxx.payment.service.PaymentCreationResult;
 import com.dezxxx.payment.service.PaymentService;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -41,6 +43,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -53,6 +56,14 @@ class PaymentServiceTest {
     private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d92");
     private static final UUID CARD_UID = UUID.fromString("00000000-0000-0000-0000-000000000002");
     private static final UUID BANK_TRANSFER_UID = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
+    private static final PaymentProperties PROPERTIES = new PaymentProperties(
+            new PaymentProperties.Provider("http://provider", "m_shop", "sk", Duration.ofSeconds(1),
+                    Duration.ofSeconds(2), new PaymentProperties.Retry(2, Duration.ZERO)),
+            new PaymentProperties.Notification("http://collector/api/v1/webhooks/fake-payment-provider"),
+            new PaymentProperties.Reconciliation(Duration.ofSeconds(5), 50, Duration.ofSeconds(10), 4),
+            new PaymentProperties.Kafka("payment.status.updated.payment-service.dlt", 3, Duration.ofSeconds(1)),
+            new PaymentProperties.Metrics(Duration.ofSeconds(15)));
 
     @Mock
     private PaymentRepository paymentRepository;
@@ -71,7 +82,7 @@ class PaymentServiceTest {
     @BeforeEach
     void setUp() {
         paymentService = new PaymentService(paymentRepository, paymentMethodRepository, paymentProviderPort,
-                new PaymentMapper(), metrics);
+                new PaymentMapper(), metrics, PROPERTIES);
     }
 
     @Test
@@ -136,7 +147,7 @@ class PaymentServiceTest {
         assertThatThrownBy(() -> paymentService.create(deposit("6000.00")))
                 .isInstanceOf(PaymentServiceException.class)
                 .extracting("errorCode").isEqualTo(ErrorCode.PAYMENT_METHOD_NOT_APPLICABLE);
-        verify(paymentRepository, never()).insertNew(any(), any(), anyString(), any(), anyString(), any());
+        verify(paymentRepository, never()).insertNew(any(), any(), anyString(), any(), anyString(), any(), any());
         verifyNoInteractions(paymentProviderPort);
     }
 
@@ -157,7 +168,7 @@ class PaymentServiceTest {
     }
 
     @Test
-    @DisplayName("given a PENDING payment with this key, when the same request comes again, then the stored payment, created = false, no provider call and no rule check")
+    @DisplayName("given a PENDING payment with this key, when the same request comes again, then the stored payment as EXISTING, no provider call and no rule check")
     void repeatReturnsStoredPayment() {
         // given
         when(paymentRepository.findByPaymentKey(PAYMENT_KEY))
@@ -167,7 +178,7 @@ class PaymentServiceTest {
         PaymentCreationResult result = paymentService.create(deposit("500.00"));
 
         // then
-        assertThat(result.created()).isFalse();
+        assertThat(result.kind()).isEqualTo(PaymentCreationResult.Kind.EXISTING);
         assertThat(result.payment().getStatus()).isEqualTo(PaymentStatusDto.PENDING);
         verifyNoInteractions(paymentProviderPort, paymentMethodRepository);
     }
@@ -212,7 +223,7 @@ class PaymentServiceTest {
         PaymentCreationResult result = paymentService.create(deposit("500"));
 
         // then
-        assertThat(result.created()).isFalse();
+        assertThat(result.kind()).isEqualTo(PaymentCreationResult.Kind.EXISTING);
     }
 
     @Test
@@ -311,7 +322,7 @@ class PaymentServiceTest {
         // given
         when(paymentRepository.findByPaymentKey(PAYMENT_KEY))
                 .thenReturn(Optional.empty(), Optional.of(withdrawalPayment()));
-        when(paymentRepository.insertNew(any(), any(), anyString(), any(), anyString(), any())).thenReturn(1);
+        when(paymentRepository.insertNew(any(), any(), anyString(), any(), anyString(), any(), any())).thenReturn(1);
         when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.rejected());
         when(paymentRepository.markFailed(PAYMENT_KEY, ErrorCode.PROVIDER_REJECTED.name())).thenReturn(1);
 
@@ -321,6 +332,122 @@ class PaymentServiceTest {
                 .extracting("errorCode").isEqualTo(ErrorCode.PROVIDER_REJECTED);
         verify(metrics).created(PaymentType.WITHDRAWAL, ProviderResult.Outcome.REJECTED);
         verifyNoInteractions(paymentMethodRepository);
+    }
+
+    @Test
+    @DisplayName("given a new withdrawal and no attempt reached the provider, when creating it, then FAILED PROVIDER_UNAVAILABLE and 503: nothing was created there")
+    void unreachedNewWithdrawalFails() {
+        // given
+        when(paymentRepository.findByPaymentKey(PAYMENT_KEY))
+                .thenReturn(Optional.empty(), Optional.of(withdrawalPayment()));
+        when(paymentRepository.insertNew(any(), any(), anyString(), any(), anyString(), any(), any())).thenReturn(1);
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.unreached());
+        when(paymentRepository.markFailed(PAYMENT_KEY, ErrorCode.PROVIDER_UNAVAILABLE.name())).thenReturn(1);
+
+        // when, then
+        assertThatThrownBy(() -> paymentService.create(withdrawal()))
+                .isInstanceOf(PaymentServiceException.class)
+                .extracting("errorCode").isEqualTo(ErrorCode.PROVIDER_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("given a new withdrawal and the provider gave no result, when creating it, then OUTCOME_UNKNOWN with the payment NEW, nothing marked, the first check 10 s ahead")
+    void unknownOutcomeLeavesNew() {
+        // given
+        when(paymentRepository.findByPaymentKey(PAYMENT_KEY))
+                .thenReturn(Optional.empty(), Optional.of(withdrawalPayment()));
+        when(paymentRepository.insertNew(any(), any(), anyString(), any(), anyString(), any(), any())).thenReturn(1);
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.unknown());
+        Instant before = Instant.now();
+
+        // when
+        PaymentCreationResult result = paymentService.create(withdrawal());
+
+        // then
+        assertThat(result.kind()).isEqualTo(PaymentCreationResult.Kind.OUTCOME_UNKNOWN);
+        assertThat(result.payment().getStatus()).isEqualTo(PaymentStatusDto.NEW);
+        verify(paymentRepository, never()).markFailed(any(), any());
+        ArgumentCaptor<Instant> firstCheckAt = ArgumentCaptor.forClass(Instant.class);
+        verify(paymentRepository).insertNew(any(), any(), anyString(), any(), anyString(), any(), firstCheckAt.capture());
+        assertThat(firstCheckAt.getValue()).isAfterOrEqualTo(before.plusSeconds(10));
+    }
+
+    @Test
+    @DisplayName("given a NEW row from an earlier call, when the repeat reaches nobody, then OUTCOME_UNKNOWN, not FAILED: the earlier call may have reached the provider")
+    void unreachedRepeatStaysUnknown() {
+        // given
+        Payment stored = withdrawalPayment();
+        when(paymentRepository.findByPaymentKey(PAYMENT_KEY)).thenReturn(Optional.of(stored));
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.unreached());
+
+        // when
+        PaymentCreationResult result = paymentService.create(withdrawal());
+
+        // then
+        assertThat(result.kind()).isEqualTo(PaymentCreationResult.Kind.OUTCOME_UNKNOWN);
+        verify(paymentRepository, never()).markFailed(any(), any());
+    }
+
+    @Test
+    @DisplayName("given a NEW payment on a check, when the provider answers 200, then PENDING with its id and payment.reconcile{accepted}")
+    void recheckAccepted() {
+        // given
+        Payment stored = withdrawalPayment();
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.accepted(PROVIDER_PAYMENT_ID));
+        when(paymentRepository.markPending(PAYMENT_KEY, PROVIDER_PAYMENT_ID.toString())).thenReturn(1);
+
+        // when
+        paymentService.recheckAtProvider(stored);
+
+        // then
+        verify(paymentRepository).markPending(PAYMENT_KEY, PROVIDER_PAYMENT_ID.toString());
+        verify(metrics).reconciled(PaymentType.WITHDRAWAL, ProviderResult.Outcome.ACCEPTED);
+    }
+
+    @Test
+    @DisplayName("given a NEW payment on a check, when the provider refuses it, then FAILED PROVIDER_REJECTED and payment.reconcile{rejected}")
+    void recheckRejected() {
+        // given
+        Payment stored = withdrawalPayment();
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.rejected());
+        when(paymentRepository.markFailed(PAYMENT_KEY, ErrorCode.PROVIDER_REJECTED.name())).thenReturn(1);
+
+        // when
+        paymentService.recheckAtProvider(stored);
+
+        // then
+        verify(paymentRepository).markFailed(PAYMENT_KEY, ErrorCode.PROVIDER_REJECTED.name());
+        verify(metrics).reconciled(PaymentType.WITHDRAWAL, ProviderResult.Outcome.REJECTED);
+    }
+
+    @Test
+    @DisplayName("given a payment the webhook finished during the check, when the provider refuses it, then nothing is counted: the row did not change")
+    void recheckAfterWebhookCountsNothing() {
+        // given
+        Payment stored = withdrawalPayment();
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.rejected());
+        when(paymentRepository.markFailed(PAYMENT_KEY, ErrorCode.PROVIDER_REJECTED.name())).thenReturn(0);
+
+        // when
+        paymentService.recheckAtProvider(stored);
+
+        // then
+        verify(metrics, never()).reconciled(any(), any());
+    }
+
+    @Test
+    @DisplayName("given a NEW payment on a check, when the outcome is unknown again, then nothing is written")
+    void recheckUnknownWritesNothing() {
+        // given
+        Payment stored = withdrawalPayment();
+        when(paymentProviderPort.createPayout(any())).thenReturn(ProviderResult.unknown());
+
+        // when
+        paymentService.recheckAtProvider(stored);
+
+        // then
+        verify(paymentRepository, never()).markPending(any(), any());
+        verify(paymentRepository, never()).markFailed(any(), any());
     }
 
     private static PaymentMethod method(UUID uid, String code) {

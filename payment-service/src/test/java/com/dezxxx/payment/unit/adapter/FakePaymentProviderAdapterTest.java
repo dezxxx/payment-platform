@@ -22,6 +22,7 @@ import com.dezxxx.provider.client.model.TransactionDto;
 import com.dezxxx.provider.client.model.TransactionRequestDto;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.math.BigDecimal;
+import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -41,6 +42,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("FakePaymentProviderAdapter: how a provider answer becomes accepted, rejected or unknown")
@@ -48,8 +50,7 @@ class FakePaymentProviderAdapterTest {
 
     private static final UUID PAYMENT_KEY = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
     private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d92");
-    private static final String TRANSACTION_URL = "http://collector/webhook/transaction";
-    private static final String PAYOUT_URL = "http://collector/webhook/payout";
+    private static final String NOTIFICATION_URL = "http://collector/api/v1/webhooks/fake-payment-provider";
 
     @Mock
     private TransactionsApi transactionsApi;
@@ -69,9 +70,10 @@ class FakePaymentProviderAdapterTest {
         PaymentProperties properties = new PaymentProperties(
                 new PaymentProperties.Provider("http://provider", "m_shop", "sk", Duration.ofSeconds(1),
                         Duration.ofSeconds(2), new PaymentProperties.Retry(2, Duration.ZERO)),
-                new PaymentProperties.Notification(TRANSACTION_URL, PAYOUT_URL),
+                new PaymentProperties.Notification(NOTIFICATION_URL),
+                new PaymentProperties.Reconciliation(Duration.ofSeconds(5), 50, Duration.ofSeconds(10), 4),
                 new PaymentProperties.Kafka("payment.status.updated.payment-service.dlt", 3, Duration.ofSeconds(1)),
-                new PaymentProperties.Metrics(Duration.ofMinutes(1), Duration.ofSeconds(15)));
+                new PaymentProperties.Metrics(Duration.ofSeconds(15)));
         // the same policy as the bean, with no pause between the attempts
         RetryTemplate retryTemplate = new RetryTemplate(RetryPolicy.builder()
                 .includes(HttpServerErrorException.class, ResourceAccessException.class)
@@ -101,7 +103,7 @@ class FakePaymentProviderAdapterTest {
         assertThat(sent.getValue().getExternalId()).isEqualTo(PAYMENT_KEY.toString());
         assertThat(sent.getValue().getMethod()).isEqualTo(TransactionRequestDto.MethodEnum.CARD);
         assertThat(sent.getValue().getAmount()).isEqualByComparingTo("1010.00");
-        assertThat(sent.getValue().getNotificationUrl()).isEqualTo(TRANSACTION_URL);
+        assertThat(sent.getValue().getNotificationUrl()).isEqualTo(NOTIFICATION_URL);
         verify(metrics, never()).providerRetried();
     }
 
@@ -134,7 +136,7 @@ class FakePaymentProviderAdapterTest {
         ArgumentCaptor<PayoutRequestDto> sent = ArgumentCaptor.forClass(PayoutRequestDto.class);
         verify(payoutsApi).createPayout(sent.capture());
         assertThat(sent.getValue().getExternalId()).isEqualTo(PAYMENT_KEY.toString());
-        assertThat(sent.getValue().getNotificationUrl()).isEqualTo(PAYOUT_URL);
+        assertThat(sent.getValue().getNotificationUrl()).isEqualTo(NOTIFICATION_URL);
         verifyNoInteractions(transactionsApi);
     }
 
@@ -235,8 +237,23 @@ class FakePaymentProviderAdapterTest {
     }
 
     @Test
-    @DisplayName("given the circuit breaker is open, when creating a payment, then unknown and the provider is not called")
-    void openBreakerIsUnknown() {
+    @DisplayName("given the provider answers with a body that cannot be read, when creating a payment, then unknown after one call: the request reached the provider")
+    void unreadableAnswerIsUnknown() {
+        // given
+        when(transactionsApi.createTransaction(any()))
+                .thenThrow(new RestClientException("Error while extracting response"));
+
+        // when
+        ProviderResult result = adapter.createPayment(deposit());
+
+        // then
+        assertThat(result).isEqualTo(ProviderResult.unknown());
+        verify(transactionsApi, times(1)).createTransaction(any());
+    }
+
+    @Test
+    @DisplayName("given the circuit breaker is open, when creating a payment, then unreached and the provider is not called")
+    void openBreakerIsUnreached() {
         // given
         providerCircuitBreaker.transitionToOpenState();
 
@@ -244,8 +261,38 @@ class FakePaymentProviderAdapterTest {
         ProviderResult result = adapter.createPayment(deposit());
 
         // then
-        assertThat(result).isEqualTo(ProviderResult.unknown());
+        assertThat(result).isEqualTo(ProviderResult.unreached());
         verifyNoInteractions(transactionsApi);
+    }
+
+    @Test
+    @DisplayName("given the provider refuses the connection every time, when creating a payment, then unreached after two calls: the request was never sent")
+    void connectionRefusedIsUnreached() {
+        // given
+        when(transactionsApi.createTransaction(any()))
+                .thenThrow(new ResourceAccessException("I/O error", new ConnectException("Connection refused")));
+
+        // when
+        ProviderResult result = adapter.createPayment(deposit());
+
+        // then
+        assertThat(result).isEqualTo(ProviderResult.unreached());
+        verify(transactionsApi, times(2)).createTransaction(any());
+    }
+
+    @Test
+    @DisplayName("given a read timeout and then a refused connection, when creating a payment, then unknown: the first request may have created the operation")
+    void timeoutThenRefusedIsUnknown() {
+        // given
+        when(transactionsApi.createTransaction(any()))
+                .thenThrow(new ResourceAccessException("I/O error", new SocketTimeoutException("Read timed out")))
+                .thenThrow(new ResourceAccessException("I/O error", new ConnectException("Connection refused")));
+
+        // when
+        ProviderResult result = adapter.createPayment(deposit());
+
+        // then
+        assertThat(result).isEqualTo(ProviderResult.unknown());
     }
 
     private static ProviderPaymentRequest deposit() {

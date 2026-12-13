@@ -59,6 +59,9 @@ public enum ErrorCode {
     // the client never gets it
     TRANSACTION_NOT_CANCELLABLE(HttpStatus.CONFLICT, "The transaction is already finished"),
 
+    // transaction-service keeps another provider id for the transaction; the saga logs it, the client never gets it
+    PROVIDER_PAYMENT_MISMATCH(HttpStatus.CONFLICT, "The transaction keeps another id of the provider"),
+
     PAYMENT_NOT_COMPENSATED(HttpStatus.SERVICE_UNAVAILABLE,
             "The payment was not created and the transaction could not be cancelled"),
 

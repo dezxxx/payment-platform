@@ -18,7 +18,7 @@ System_Boundary(ts, "transaction-service") {
 Container_Ext(kafka, "Kafka", "Apache Kafka 4, KRaft, one broker", "payment.status.updated: the outcome of a payment; transaction.status.changed: the final status of a transaction")
 Container_Ext(schemaRegistry, "Schema Registry", "Confluent", "Avro schemas of the events, compatibility checks")
 Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates the payment at the provider by paymentKey; transaction-service never calls it")
-Container_Ext(webhookService, "webhook-collector-service", "Spring Boot MVC", "Receives the provider notifications, publishes payment.status.updated")
+Container_Ext(webhookService, "webhook-service", "Spring Boot MVC", "Receives the provider notifications, publishes payment.status.updated")
 
 Container_Ext(nexus, "Nexus", "Maven repository", "Holds transaction-service-client and event-contracts")
 Container_Ext(prometheus, "Prometheus", "metrics", "Scrapes /actuator/prometheus")

@@ -31,7 +31,11 @@ public class PaymentRestControllerV1 implements PaymentsApi {
     public ResponseEntity<PaymentDto> createPayment(CreatePaymentRequestDto createPaymentRequestDto) {
         requireFieldsOfType(createPaymentRequestDto);
         PaymentCreationResult result = paymentService.create(createPaymentRequestDto);
-        HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
+        HttpStatus status = switch (result.kind()) {
+            case CREATED -> HttpStatus.CREATED;
+            case EXISTING -> HttpStatus.OK;
+            case OUTCOME_UNKNOWN -> HttpStatus.ACCEPTED;
+        };
         return ResponseEntity.status(status).body(result.payment());
     }
 

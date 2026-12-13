@@ -53,12 +53,12 @@ keeps hourly exchange rates for transfers between currencies.
 
 | Service | Port | What it does | Storage |
 |---|---|---|---|
-| `individuals-api` | 8081 | Reactive orchestrator. Calls Keycloak, person-service, transaction-service, payment-service and currency-rate-service, owns no domain data; a circuit breaker on each platform service; cancels the transaction when its payment is not created | — |
+| `individuals-api` | 8081 | Reactive orchestrator. Calls Keycloak, person-service, transaction-service, payment-service and currency-rate-service, owns no domain data; a circuit breaker on each platform service; cancels the transaction when its payment is refused, leaves it PENDING when the outcome is unknown, keeps the provider's id with it | — |
 | `person-service` | 8082 | The individual aggregate: individual, user, address. Soft delete, audit history, compensation of a failed registration | PostgreSQL, Envers history schema `person_history` |
-| `transaction-service` | 8084 | Wallets and transactions: deposit, withdrawal, transfer, status, search, cancel. Creates the payment key of a deposit or withdrawal, applies the payment outcome from Kafka idempotently | PostgreSQL, two shards by `user_uid` |
-| `payment-service` | 8090 | Payments: the payment methods by currency and country, a payment or payout at the gateway created once per payment key, its status finished by the outcome event; the only service that calls the gateway | PostgreSQL |
+| `transaction-service` | 8084 | Wallets and transactions: deposit, withdrawal, transfer, status, search, cancel. Creates the payment key of a deposit or withdrawal, keeps the provider's id of the operation, applies the payment outcome from Kafka idempotently, publishes each final status to `transaction.status.changed` through an outbox | PostgreSQL, two shards by `user_uid` |
+| `payment-service` | 8090 | Payments: the payment methods by currency and country, a payment or payout at the gateway created once per payment key, its status finished by the outcome event; a payment whose outcome is unknown is checked at the gateway again; the only service that calls the gateway | PostgreSQL |
 | `fake-payment-provider` | 8086 | The payment gateway imitation, an external system with its own API: merchants with Basic Auth, deposits and payouts accepted as `PENDING`, refused over the limit of the payment method, finished with `SUCCESS` after the method's delay or with `FAILED` from the payment network; the outcome goes to the merchant as a signed webhook, repeated until delivered | PostgreSQL |
-| `webhook-service` | 8089 | Receives the gateway's signed webhooks and publishes each outcome to Kafka (`payment.status.updated`), answering 200 only after Kafka took it; keeps a journal of every webhook; calls nobody | PostgreSQL |
+| `webhook-service` | 8089 | Receives the gateway's signed webhooks (HMAC over timestamp and body), stores each one with its event in one database transaction and answers 200; publishes the events from its outbox to Kafka (`payment.status.updated`); a body it does not understand is kept for support; calls nobody | PostgreSQL |
 | `currency-rate-service` | 8088 | Exchange rates. Takes the rates from Open Exchange Rates once an hour (ShedLock: one instance at a time), computes every pair of the active currencies through USD, answers the rate of a pair valid now or at a given moment; called only by individuals-api | PostgreSQL |
 
 **Identifiers.** `user_uid` is issued by person-service and is the only user
@@ -154,8 +154,8 @@ Over the limit: **400** `LIMIT_EXCEEDED`; a repeated `externalId` with other ter
 `IDEMPOTENCY_CONFLICT`; an invalid request, a zero or negative amount: **400** `VALIDATION_ERROR`;
 no or wrong credentials: **401**; a wrong role: **403**. Every outcome is sent to the operation's
 `notificationUrl`, signed with HMAC-SHA256 of the body by the merchant's `webhookSecret`
-(`X-Signature`, hex), and repeated with a growing pause (1 s, 2 s, 4 s … at most 5 minutes) until
-the merchant answers 2xx. Incoming `/webhook/*` bodies are signed the same way with
+(`X-Signature`, hex), and repeated until the merchant answers 2xx: at most 5 attempts, with pauses of
+10, 20, 40 and 80 seconds between them. Incoming `/webhook/*` bodies are signed the same way with
 `PROVIDER_NETWORK_SECRET`.
 
 ## Running it
@@ -256,11 +256,11 @@ The full port map is in §4 of `CONTEXT.md`.
 |---|---|---|---|
 | `postman/individuals-api.postman_collection.json` | 89 | 215 | a warm-up of every service first (the first call after a start is slow), two users through every endpoint, wallets and money through the gateway (a deposit over the card limit refused by it), transfers between currencies at the live rate from USD and from UAH (two rates, the 1.00 USD minimum through UAH → USD), every failure, Swagger, metrics; run it on a fresh stack (`make reset-db`) |
 | `postman/person-service.postman_collection.json` | 31 | 124 | all six operations, every RFC 9457 failure, soft delete, compensation; a fresh email on each run |
-| `postman/transaction-service.postman_collection.json` | 88 | 219 | wallets, a deposit completed and one declined by the provider, withdrawal, transfer, status, every search filter, every error; fresh users on each run |
+| `postman/transaction-service.postman_collection.json` | 94 | 232 | wallets, a deposit completed and one refused over the card limit and cancelled, withdrawal, transfer, status, every search filter, every error; fresh users on each run |
 | `postman/currency-rate-service.postman_collection.json` | 24 | 51 | live rates and how they relate (reverse pair, cross rate through USD), currencies, providers, every RFC 9457 failure, metrics, a direct call without the service token refused |
 | `postman/payment-service.postman_collection.json` | 36 | 88 | the payment methods by country (the country's rule wins), a deposit and a withdrawal created for real transactions of transaction-service, a repeat with the same key, the key with another amount, the outcome through the gateway and webhook-service, a refused payment and the cancel of its transaction, every failure, a direct call without the service token refused |
 | `postman/fake-payment-provider.postman_collection.json` | 43 | 96 | two fresh merchants on each run, deposits and payouts with every refusal (limit, negative amount, conflict, 401, 403), own and foreign operations, lists, the simulator's `SUCCESS`, the network's signed `FAILED`, metrics |
-| `postman/webhook-service.postman_collection.json` | 14 | 42 | the platform's merchant registered at the gateway once (skipped when `webhookSecret` is set), every refused webhook: another secret, no signature, a body changed after signing, over 64 KB, a closed path, a signed body that is not our webhook; the refusals counted in metrics |
+| `postman/webhook-service.postman_collection.json` | 16 | 44 | the platform's merchant registered at the gateway once (skipped when `webhookSecret` is set), every refused notification: another secret, no signature, a body changed after signing, signed 10 minutes ago, over 64 KB, an unknown provider, a closed path; signed notifications that are not understood, kept for support; the metrics of both |
 
 A status poll repeats its request until the payment provider answers, so a run may count more.
 
@@ -277,13 +277,13 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 
 | Service | Tests | Unit | Integration |
 |---|---|---|---|
-| individuals-api | 203 | 133 | 70, real Keycloak and PostgreSQL |
-| person-service | 65 | 38 | 27, real PostgreSQL; 97% of lines |
-| transaction-service | 238 | 121 | 117, two real PostgreSQL shards and Kafka |
+| individuals-api | 220 | 145 | 75, real Keycloak and PostgreSQL |
+| person-service | 65 | 38 | 27, real PostgreSQL |
+| transaction-service | 260 | 133 | 127, two real PostgreSQL shards and Kafka |
 | currency-rate-service | 57 | 27 | 30, real PostgreSQL, a stub of the rate provider |
-| fake-payment-provider | 127 | 49 | 78, real PostgreSQL; 95% of lines |
-| payment-service | 49 | 26 | 23, real Kafka and PostgreSQL, the gateway faked over HTTP |
-| webhook-service | 37 | 24 | 13, real Kafka and PostgreSQL |
+| fake-payment-provider | 128 | 50 | 78, real PostgreSQL |
+| payment-service | 65 | 38 | 27, real Kafka and PostgreSQL, the gateway faked over HTTP |
+| webhook-service | 35 | 23 | 12, real Kafka and PostgreSQL |
 
 individuals-api, person-service, currency-rate-service, fake-payment-provider, payment-service and webhook-service fail the build below 80% line coverage.
 
@@ -298,7 +298,7 @@ payment-platform/
 ├── fake-payment-provider/  the payment gateway imitation; publishes fake-payment-provider-client
 ├── payment-service/        payment methods and payments at the gateway; publishes payment-service-client
 ├── webhook-service/        the gateway's webhooks → Kafka events
-├── event-contracts/        the shared Avro events (PaymentStatusUpdated)
+├── event-contracts/        the shared Avro events (PaymentStatusUpdated, TransactionStatusChanged)
 ├── infra/                  Prometheus, Tempo, Loki, Alloy, Grafana provisioning
 ├── docs/                   C4 diagrams (diagrams/), AI usage (ai/), the problems map (quests/)
 ├── postman/                Postman collections

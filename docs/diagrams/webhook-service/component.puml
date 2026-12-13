@@ -1,12 +1,12 @@
 @startuml component
 !include <C4/C4_Component>
 
-title webhook-collector-service — component diagram (C4, level 3)
+title webhook-service — component diagram (C4, level 3)
 
 Container_Ext(provider, "fake-payment-provider", "Spring Boot MVC", "Payment gateway")
 Container_Ext(kafka, "Kafka", "event broker, Avro", "payment.status.updated")
 
-Container_Boundary(ws, "webhook-collector-service") {
+Container_Boundary(ws, "webhook-service") {
     Component(security, "WebhookSignatureFilter", "Spring Security filter", "/api/v1/webhooks/{provider}: provider known (404), body ≤ 64 KB (413), headers, time, signature (401); keeps the read bytes for the controller")
     Component(verifier, "SignatureVerifier", "HMAC-SHA256, Clock", "the string timestamp.body over the raw bytes, secret of the provider from .env, MessageDigest.isEqual, window ±5 min; valid or the cause")
     Component(controller, "ProviderCallbackRestControllerV1", "hand-written REST, one endpoint", "POST /api/v1/webhooks/{provider}, body as byte[]; no generated interface; 200 with an empty body")

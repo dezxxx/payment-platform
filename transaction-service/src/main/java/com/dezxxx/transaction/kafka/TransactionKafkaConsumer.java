@@ -21,9 +21,10 @@ public class TransactionKafkaConsumer {
     public void onPaymentStatusUpdated(PaymentStatusUpdated event) {
         log.info("PaymentStatusUpdated {} for payment key {}: {}", event.getEventId(), event.getPaymentKey(),
                 event.getStatus());
-        TransactionStatus outcome = event.getStatus() == PaymentOutcome.SUCCESS
-                ? TransactionStatus.COMPLETED
-                : TransactionStatus.FAILED;
-        transactionService.finishPayment(event.getPaymentKey(), outcome, event.getReason());
+        boolean succeeded = event.getStatus() == PaymentOutcome.SUCCESS;
+        TransactionStatus outcome = succeeded ? TransactionStatus.COMPLETED : TransactionStatus.FAILED;
+        String failureReason = succeeded ? null : event.getReason();
+        transactionService.finishPayment(event.getPaymentKey(), outcome, failureReason,
+                event.getProviderPaymentId());
     }
 }

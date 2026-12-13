@@ -334,7 +334,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"currency-rate-service\"}[1m]))",
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"currency-rate-service\", uri!~\"/actuator.*\"}[1m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -366,7 +366,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"currency-rate-service\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"currency-rate-service\", uri!~\"/actuator.*\"}[5m])))",
           "legendFormat": "{{method}} {{uri}}"
         }
       ]

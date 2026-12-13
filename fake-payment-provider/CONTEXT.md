@@ -1,7 +1,17 @@
 # CONTEXT - fake-payment-provider
 
-Shared rules, ports and how the platform is started: [`CONTEXT.md`](../CONTEXT.md).
-The C4 diagrams of this service: [`docs/diagrams/fake-payment-provider/`](../docs/diagrams/fake-payment-provider/) - container, component, tables and one sequence per flow.
+**Read the root [`CONTEXT.md`](../CONTEXT.md) first.** It holds what every service shares: the platform and its money
+flows (§1), the architectural rules (§3), ports (§4), build and run (§6, §7), values that must agree between files (§8).
+This file holds only fake-payment-provider.
+It is a foreign system: the platform's rules on tokens (7) and on the error body (10) do not apply to it.
+
+| Linked with | How | Details |
+|---|---|---|
+| payment-service | it calls this gateway with Basic Auth: payments and payouts | [`payment-service/CONTEXT.md`](../payment-service/CONTEXT.md) §3 |
+| webhook-service | this gateway calls it: signed notifications on the `notificationUrl` of the payment | [`webhook-service/CONTEXT.md`](../webhook-service/CONTEXT.md) §3 |
+| every other service, Kafka, Keycloak | no link | root, rule 8 of §3 |
+
+Diagrams: `docs/diagrams/fake-payment-provider/` - container, component, tables and one sequence per flow.
 
 ---
 
@@ -17,7 +27,7 @@ What it imitates, and nothing more:
 2. refuse at once: **400** over the method limit, an invalid request, a conflicting repeat; **401** without valid credentials;
 3. after the delay of the payment method, set **`SUCCESS`** (the simulator of the payment network);
 4. take an outcome from the payment network on `/webhook/*` (signed), which is how **`FAILED`** happens;
-5. send the outcome to the merchant as a signed webhook on its `notificationUrl` and repeat until it is delivered;
+5. send the outcome to the merchant as a signed webhook on its `notificationUrl`, up to 5 attempts;
 6. show the merchant its own operations.
 
 **No balances, no accounts, no currency bookkeeping.** Money exists only in the platform's wallets; the gateway only
@@ -33,7 +43,7 @@ Each translates the gateway's format in one place (an Anti-Corruption Layer per 
 Rejected:
 - accepting the gateway's webhook in transaction-service - a domain service holding money would be open to the outside;
 - transaction-service or individuals-api calling the gateway - the gateway's secrets and the change of provider would
-  spread over services that hold money or orchestrate (root CONTEXT, module 6 boundary).
+  spread over services that hold money or orchestrate (root CONTEXT, rule 8 of §3).
 
 ## 2. Build, package, ports
 
@@ -48,7 +58,7 @@ Rejected:
 
 Packages: `rest` (controllers), `service` (business flow), `simulator` (the payment network), `scheduler` (webhook
 delivery), `security` (signature filter), `crypto` (HMAC and AES-GCM), `repository`, `entity`, `mapper`, `metrics`,
-`config` (properties records), `exception`.
+`config` (properties records), `exception`, `util` (the notification address check).
 
 ## 3. API
 
@@ -78,11 +88,14 @@ Requests:
   `VALIDATION_ERROR` "notificationUrl is not a valid URL: …" and nothing is stored. `http://[` passes the pattern and
   would fail only at the delivery.
 - `StatusUpdate` (incoming): `id` (the operation's uid), `status` (`SUCCESS` or `FAILED`; `PENDING` is refused),
-  `reason` (optional), `metadata` (optional).
+  `reason` (optional).
 
 Answers carry `id` (uid), `merchantId` (the login), `externalId`, the terms, `status`, `createdAt`, `updatedAt`.
-The outgoing webhook to the merchant is `StatusUpdate` plus `externalId` and `metadata`, so the receiver builds its
-event without a database of its own (`metadata.userId` gives the platform its shard).
+The outgoing webhook to the merchant is `WebhookNotification`: `eventId` (the same in every attempt, the receiver
+recognises a repeat by it), `type` (`PAYMENT` for a deposit, `PAYOUT`), `id`, `externalId` (the merchant's key, the
+platform finds its operation by it), `status`, `reason`, `occurredAt`. Headers `X-Webhook-Timestamp` (epoch seconds of
+the send) and `X-Webhook-Signature` (hex HMAC-SHA256 of `"timestamp.body"`); the receiver refuses a timestamp outside
+its window, so a captured webhook cannot be replayed later.
 
 **Errors**: one body `ErrorResponse {error, message}`.
 
@@ -98,7 +111,7 @@ event without a database of its own (`metadata.userId` gives the platform its sh
 | `INTERNAL_ERROR` | 500 | anything else; logged at ERROR with the stack trace |
 
 One 400 for every refused request, the reason is in `error`. Rejected: 422 for the limit - `error` already tells the
-cases apart, and the gateway's own spec knows only 400, 401 and 404.
+cases apart, and the gateway's own spec knows only 400, 401, 403 and 404.
 
 ## 4. Merchants and authentication
 
@@ -197,7 +210,8 @@ partial index `idx_*_pending ... WHERE status = 'PENDING'` word for word, otherw
 **`OperationOutcomeService`** sets the outcome for both callers - the simulator and the incoming webhook of the network:
 
 1. `finishPending(id, status, PENDING)`: `UPDATE ... SET status = :status WHERE id = :id AND status = 'PENDING'`;
-2. 1 row changed → an OUTBOUND row in `webhooks` (payload = the outgoing `StatusUpdate`, `next_attempt_at = now()`)
+2. 1 row changed → an OUTBOUND row in `webhooks` (`event_id` = a new UUID set in code, payload = the
+   `WebhookNotification` built from that row, so the body carries the same `eventId`; `next_attempt_at = now()`)
    in **the same** database transaction, and the counter after commit;
 3. 0 rows → the operation already has its outcome: nothing changes, nothing is sent.
 
@@ -215,12 +229,14 @@ Outbox style: the row is written with the status, HTTP happens outside any datab
 
 **`WebhookDeliveryScheduler.deliverDueWebhooks`**, every second:
 
-1. **claim** in a short transaction: `lockDueOutbound(50)` -
-   `direction = 'OUTBOUND' AND delivered = false AND next_attempt_at <= now() ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED`
+1. **claim** in a short transaction: `lockDueOutbound(50, 5)` -
+   `direction = 'OUTBOUND' AND delivered = false AND attempts < 5 AND next_attempt_at <= now() ORDER BY next_attempt_at
+   FOR UPDATE SKIP LOCKED`
    - and set `next_attempt_at = now + 30 s` (the **lease**): other instances skip these rows, and a crash before the
    result makes them due again after 30 s;
-2. **sign**: HMAC-SHA256 of the exact stored payload bytes with the merchant's decrypted `webhookSecret`, lowercase hex
-   in `X-Signature`;
+2. **sign**: `timestamp` = now in epoch seconds, taken anew for every attempt; HMAC-SHA256 of `"timestamp."` + the
+   exact stored payload bytes with the merchant's decrypted `webhookSecret`, lowercase hex in `X-Webhook-Signature`,
+   the timestamp in `X-Webhook-Timestamp`. The body and `eventId` are the same in every attempt;
 3. **breaker** per merchant (named after its login): open → nothing is sent, nothing is marked, the row waits out its lease;
 4. **POST** to `notificationUrl` (`RestClient`, connect 2 s, read 5 s);
 5. **result** in its own short update: 2xx → `markDelivered` (`delivered = true`, `delivered_at`, `attempts + 1`);
@@ -230,10 +246,11 @@ Outbox style: the row is written with the status, HTTP happens outside any datab
    stored address that does not parse fails in `uri()`, and an exception leaving the loop would stop the rest of the
    batch every 30 s.
 
-**Backoff** 1 s, 2 s, 4 s ... doubling, at most **5 minutes**. **Repeated until delivered**, not "3 times": after the
-last of 3 attempts the outcome would stay in the gateway and the platform's operation would hang in `PENDING`. The row
-in the database keeps it from being lost, the breaker keeps a dead receiver from being hammered, the gauge of the oldest
-undelivered webhook raises the alarm.
+**Backoff** 10 s, 20 s, 40 s, 80 s: attempts at 0, 10, 30, 70 and 150 s, so a receiver down for half a minute still
+gets it. **At most 5 attempts** (`max-attempts`): after the 5th failure the row stays `delivered = false`, the claim no
+longer takes it, an ERROR log names the webhook, and the gauge of the oldest undelivered webhook keeps growing and raises
+the alert. The operation of the platform waits in `PENDING`; support settles it. Rejected: repeating forever - a dead
+receiver gets hammered for days and the alert is the same.
 
 **Breaker** `webhook-delivery`: window 10 calls, at least 5, opens at 50 % failures, open 30 s, then 1 trial call.
 
@@ -268,6 +285,7 @@ transactions  id, uid UNIQUE, merchant_id FK, external_id, amount, currency, met
               UNIQUE (merchant_id, external_id); CHECK amount > 0, currency ^[A-Z]{3}$, method, status
 payouts       the same without method and description
 webhooks      id, merchant_id FK, direction (INBOUND | OUTBOUND), event_type (TRANSACTION | PAYOUT), entity_id,
+              event_id UUID UNIQUE (the notification's eventId, the same in every attempt),
               payload JSONB, notification_url, delivered, attempts >= 0, next_attempt_at, last_error VARCHAR(500),
               created_at, delivered_at
               CHECK direction = 'INBOUND' OR (notification_url and next_attempt_at are set)
@@ -296,7 +314,7 @@ missing, so a deposit without labels stores `{}`; `hasSameTerms` treats `{}` and
 | `provider.methods.{CARD,BANK_TRANSFER}.limit / delay` | - | 10000 / 3s, 100000 / 15s |
 | `provider.simulator.interval / batch-size` | - | 1s / 100 |
 | `provider.webhook.delivery-interval / batch-size / lease` | - | 1s / 50 / 30s |
-| `provider.webhook.first-retry-delay / max-retry-delay` | - | 1s / 5m |
+| `provider.webhook.max-attempts / first-retry-delay / max-retry-delay` | - | 5 / 10s / 80s |
 | `provider.webhook.connect-timeout / read-timeout` | - | 2s / 5s |
 | `provider.metrics.refresh-interval` | - | 15s |
 | `spring.task.scheduling.pool.size` | - | 3: simulator, delivery and metrics each get a thread, a slow merchant does not hold up the simulator |
@@ -335,7 +353,7 @@ Integration - one class per interaction, against the whole application (`@Spring
 | `PayoutRestIT` | the same for payouts, a repeat over the current limit, addresses `ftp://`, `http://[`, no host, amounts 0 / -5 / 1.001 |
 | `SimulatorIT` | finished after the delay and once, not before; two simulators in parallel on 10 operations → 10 webhooks |
 | `IncomingWebhookIT` | signed FAILED, late outcome, the same outcome twice, wrong / changed / missing signature, body over 64 KB |
-| `WebhookDeliveryIT` | the merchant gets the stored payload signed with its secret; 500, 302 / 307 (not delivered, the redirect not followed), a broken stored address does not stop the batch, backoff, its cap, a dead address, the breaker, the gauge |
+| `WebhookDeliveryIT` | the merchant gets the stored payload with its `eventId`, the timestamp and the signature of `"timestamp.body"`; 500 (the retry sends the same body), 302 / 307 (not delivered, the redirect not followed), a broken stored address does not stop the batch, backoff 10 s and 80 s, no sixth attempt after five failures, a dead address, the breaker, the gauge |
 | `DatabaseConstraintsIT` | every CHECK, UNIQUE and FK of `V001` |
 | `QueryPlanIT` | `EXPLAIN` of the simulator, delivery and list queries uses their indexes |
 
@@ -345,7 +363,7 @@ across the test classes, and a container stopped after one class would leave the
 scheduled intervals are set to 1000 days, so a scheduler never races a test; the tests call them.
 
 Postman: `postman/fake-payment-provider.postman_collection.json` - fresh merchants on every run, every endpoint and
-error, the simulator, the signed network outcome. Requests by hand from the IDE: `http/`.
+error, the simulator, the signed network outcome.
 
 ## 13. Local work
 
@@ -354,11 +372,3 @@ error, the simulator, the signed network outcome. Requests by hand from the IDE:
 - `make provider-reset-db` - wipe the gateway database (merchants, operations, webhooks) and start it empty; Flyway
   creates the tables on the next start. The platform's merchant must be registered again, unless the stand keeps the
   local seed (section 4).
-
-## 14. State
-
-Done: the whole gateway - contract, `V001`, security, operations, simulator, incoming and outgoing webhooks, metrics,
-unit and integration tests, Postman collection.
-
-The platform's side is built: payment-service calls the gateway, webhook-service receives its webhooks; the Grafana
-panel and the alert on the oldest undelivered webhook are in place.

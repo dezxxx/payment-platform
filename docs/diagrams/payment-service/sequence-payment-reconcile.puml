@@ -5,6 +5,7 @@ skinparam responseMessageBelowArrow true
 
 box "payment-service" #F5F9FF
     participant "PaymentReconciliationScheduler\n@Scheduled every 5 s" as Rec
+    participant "PaymentService" as Svc
     participant "FakePaymentProviderAdapter" as Ad
     database "payment-postgres\npayments" as DB
 end box
@@ -18,17 +19,18 @@ loop every 5 s: only rows whose next_check_at has come
     end
     note right of DB: another instance skips the locked rows and does not see\nthe taken ones until the pause ends; a crash → the row is due again after it
     loop each row (outside a DB transaction)
-        Rec -> Ad: the same create payment / payout, the same externalId = paymentKey
+        Rec -> Svc: recheckAtProvider(payment)
+        Svc -> Ad: the same create payment / payout, the same externalId = paymentKey
         Ad -> Provider: POST /api/v1/transactions or /api/v1/payouts (through the circuit breaker)
         alt 200 (the operation exists) / 201 (created now: the first call never reached it)
-            Rec -> DB: UPDATE payments SET status = 'PENDING', provider_payment_id\nWHERE payment_key = :key AND status = 'NEW'
-            note right of Rec: the outcome comes with the webhook, as for any payment;\n0 rows: the outcome event came first, nothing to do
+            Svc -> DB: UPDATE payments SET status = 'PENDING', provider_payment_id\nWHERE payment_key = :key AND status = 'NEW'
+            note right of Svc: the outcome comes with the webhook, as for any payment;\n0 rows: the outcome event came first, nothing to do
         else refused for sure: 4xx, except 400 IDEMPOTENCY_CONFLICT
-            Rec -> DB: UPDATE … SET status = 'FAILED', PROVIDER_REJECTED WHERE … AND status = 'NEW'
-            Rec -> Rec: ERROR PAYMENT_RECONCILE_REJECTED with paymentKey;\npayment.reconcile{result=rejected} + 1 → alert
-            note right of Rec: transaction-service is not told by this service:\nthe transaction stays PENDING (money reserved, not lost),\nTransactionPendingTooLong alert, support cancels it
+            Svc -> DB: UPDATE … SET status = 'FAILED', PROVIDER_REJECTED WHERE … AND status = 'NEW'
+            Svc -> Svc: ERROR PAYMENT_RECONCILE_REJECTED with paymentKey;\npayment.reconcile{result=rejected} + 1 → alert
+            note right of Svc: transaction-service is not told by this service:\nthe transaction stays PENDING (money reserved, not lost),\nTransactionPendingTooLong alert, support cancels it
         else unknown again: timeout, 5xx, the breaker open, 400 IDEMPOTENCY_CONFLICT (ERROR)
-            Rec -> Rec: nothing; the row waits for next_check_at
+            Svc -> Svc: nothing; the row waits for next_check_at
         end
     end
 end

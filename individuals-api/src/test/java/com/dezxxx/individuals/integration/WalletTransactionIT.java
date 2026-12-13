@@ -188,8 +188,8 @@ class WalletTransactionIT extends IntegrationTest {
         // when
         confirmWithdrawal().expectStatus().isOk();
 
-        // then
-        Received sent = onlyCall();
+        // then: the confirm goes first, the provider's id is kept after it
+        Received sent = TRANSACTION_SERVICE.received().getFirst();
         assertThat(sent.uri()).isEqualTo(WITHDRAWAL_CONFIRM);
         assertThat(sent.userUid()).isEqualTo(PERSON_SERVICE.userUid().toString());
         assertThat(sent.body()).isEqualTo("{\"offerToken\":\"" + OFFER_TOKEN + "\"}");

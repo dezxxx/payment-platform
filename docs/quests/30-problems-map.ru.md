@@ -583,7 +583,7 @@ WHERE uid = :uid AND user_uid = :userUid
 |---|---|---|
 | 1 строку | первый ответ | двигаем деньги: пополнение → зачислить `amount`; неудачный вывод → вернуть `amount + fee` |
 | 0 строк, статус уже финальный, тип тот же | **повтор** | ничего, INFO в лог |
-| 0 строк, другой тип | чужой ответ (4.9) | `TRANSACTION_TYPE_MISMATCH` → DLT |
+| 0 строк, а статус противоположный | ответ противоречит уже завершённой транзакции | `TRANSACTION_INCONSISTENT`: ERROR, счётчик, алерт |
 | 0 строк, строки нет | неизвестная транзакция | `TRANSACTION_NOT_FOUND` → DLT |
 
 Если два одинаковых ответа идут **одновременно**: первый `UPDATE` ставит блокировку строки, второй ждёт. После
@@ -597,12 +597,15 @@ COMMIT первого второй перепроверяет `WHERE` на св�
 - Порядок важен: сначала `UPDATE`, **потом** движение денег, и всё в одной транзакции. Если упадёт зачисление,
   откатится и смена статуса, сообщение придёт снова.
 
-**Где в коде.** `TransactionService.finalizeTransaction`, `TransactionKafkaConsumer`. (13)
+**Где в коде.** `TransactionService.finishPayment`, `TransactionKafkaConsumer`. (13)
 
 **Вопрос.** «Как сделать consumer идемпотентным?» — Условный переход состояния одной командой (`WHERE status =
 'PENDING'`): 0 строк = уже обработано. Или inbox-таблица, если естественного состояния нет.
 
 ### 4.9. Ответ чужого типа
+
+> Так было в модуле 3. С модуля 6 событие одно (`PaymentStatusUpdated`), транзакция находится по `paymentKey`, а тип
+> берётся из её строки, поэтому чужого типа быть не может и `TRANSACTION_TYPE_MISMATCH` больше нет.
 
 **Ситуация.** В `deposit-completed` пришло событие с id **вывода** (ошибка банка или ручная переотправка не в тот
 topic).
@@ -627,6 +630,8 @@ topic).
 неизвестная транзакция, нечитаемое сообщение), идут в DLT сразу, чтобы не держать партицию. (13, 14)
 
 ### 4.11. Комиссия пополнения не доходила до банка
+
+> С модуля 6 сумму с комиссией возвращает confirm, и платёж создаётся сразу на неё; события `DepositRequested` нет.
 
 **Проблема.** В `DepositRequested` была только `amount`: комиссия считалась и хранилась, но с карты не
 списывалась. Пряталось, пока комиссия пополнения была 0.
@@ -933,7 +938,7 @@ ON CONFLICT (transaction_id) DO UPDATE SET
 - **Повторов не было** → spring-kafka не спрашивал `setBackOffFunction`, работала пауза по умолчанию
   `FixedBackOff(0, 1)`; настроили явно. (26 §8)
 - **Чужой вебхук или подменённое тело** → HMAC (подпись) по **сырым байтам** в фильтре Spring Security до разбора
-  DTO, лимит тела 64 KB. Каждый вебхук пишется строкой в `provider_webhooks`, даже с неверной подписью. (24, 26)
+  DTO, лимит тела 64 KB. Понятое уведомление пишется строкой в `provider_callbacks`, непонятое - в `unknown_callbacks`; с неверной подписью не сохраняется: WARN в логе и счётчик. (24, 26)
 - **Kafka лежит, а вебхук висит минуту** → `max.block.ms: 5000`, `send-timeout`, ответ 503 (временно недоступно):
   банк повторит. (26 §8)
 
@@ -949,13 +954,13 @@ payment-service → провайдер → webhook-service → событие �
 
 | Где | Имя одного и того же значения |
 |---|---|
-| `transactions`, `payments`, `provider_webhooks` | `payment_key` |
+| `transactions`, `payments`, `provider_callbacks` | `payment_key` |
 | ответ confirm, запрос в payment-service, событие `PaymentStatusUpdated` | `paymentKey` |
 | запрос к провайдеру и его уведомление (имя поля в API провайдера) | `externalId` |
 
 Имя меняется ровно в двух местах:
 - туда: `payment-service` `FakePaymentProviderAdapter.createPayment` / `createPayout` — `paymentKey` → `externalId`;
-- обратно: `webhook-service` `FakePaymentProviderMapper.paymentKeyOf` — `externalId` → `paymentKey`.
+- обратно: `webhook-service` `FakePaymentProviderAdapter` — `externalId` → `paymentKey`.
 
 **Ситуация.** individuals-api не получил ответа на `POST /api/v1/payments` и повторил. Или два запроса пришли
 одновременно.
@@ -1037,12 +1042,13 @@ transaction-service. Две системы, общей транзакции не
 4. cancel сам упал → ERROR `PAYMENT_NOT_COMPENSATED`, счётчик, клиенту **503** `PAYMENT_NOT_COMPENSATED`.
    Транзакция остаётся `PENDING` — её видно по алерту на долгий `PENDING`, повтор confirm вернёт ту же транзакцию.
 5. Клиент оборвал соединение посреди confirm → в Reactor это отмена подписки, а не ошибка: `onErrorResume` не
-   сработает. Поэтому `doOnCancel` запускает cancel на отдельной подписке.
+   сработает. Поэтому весь confirm идёт под `Mono.cache()`: работа не зависит от подписки клиента и доходит до конца -
+   платёж создан или транзакция отменена.
 
 **Почему не повторять cancel.** Откат отката бесконечен. Один раз, а дальше видимость: лог с ключом, счётчик, алерт.
 
 **Где в коде.** `individuals-api` `TransactionService.createPaymentOrCancel`, `cancel`, `notCancelled`,
-`cancelAfterDisconnect`.
+`finishEvenIfClientLeaves`.
 
 **Вопрос на собеседовании.** «Что если компенсация не удалась?» — Её не повторяют бесконечно: операция помечается
 (лог с ключом, код ошибки, счётчик, алерт), дальше разбирает поддержка. Код делает так, чтобы сбой не был тихим.

@@ -6,8 +6,10 @@ import jakarta.validation.ConstraintViolationException;
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.TypeMismatchException;
@@ -31,6 +33,10 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 @RestControllerAdvice
 @RequiredArgsConstructor
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+    // the provider's refusal is its answer, not our failure; PaymentService logs it with the payment_key
+    private static final Set<ErrorCode> PROVIDER_REFUSALS =
+            EnumSet.of(ErrorCode.PROVIDER_REJECTED, ErrorCode.PROVIDER_UNAVAILABLE);
 
     private static final String PROBLEM_TYPE_BASE = "https://example.org/problems/";
 
@@ -97,7 +103,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private ProblemDetail problem(Exception ex, ErrorCode code, String detail,
                                   List<String> details, WebRequest request) {
         String path = path(request);
-        if (code.getStatus().is5xxServerError()) {
+        if (code.getStatus().is5xxServerError() && !PROVIDER_REFUSALS.contains(code)) {
             log.error("{} -> {} {}", path, code.getStatus().value(), code, ex);
         } else {
             log.warn("{} -> {} {}: {}", path, code.getStatus().value(), code, detail);

@@ -351,6 +351,48 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /api/v1/transactions/{transactionId}/provider-payment:
+    post:
+      tags: [transactions]
+      operationId: setProviderPayment
+      summary: Keep the provider's id of the operation with a deposit or a withdrawal
+      description: >-
+        Written once, only into an empty column; the status is not touched. The same id again - 200. Another id -
+        409 PROVIDER_PAYMENT_MISMATCH, nothing changes. The outcome event fills an empty column as well.
+      parameters:
+        - $ref: "#/components/parameters/UserUidHeader"
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderPaymentRequest"
+      responses:
+        "200":
+          description: The provider's id is kept with the transaction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderPaymentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ProviderPaymentMismatch"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /api/v1/transactions/{transactionId}/status:
     get:
       tags: [transactions]
@@ -642,6 +684,26 @@ components:
           type: string
           minLength: 1
 
+    ProviderPaymentRequest:
+      type: object
+      required: [providerPaymentId]
+      properties:
+        providerPaymentId:
+          type: string
+          format: uuid
+          description: The provider's own id of the operation, from the answer of payment-service
+
+    ProviderPaymentResponse:
+      type: object
+      required: [transactionId, providerPaymentId]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        providerPaymentId:
+          type: string
+          format: uuid
+
     TransactionConfirmResponse:
       type: object
       description: A deposit and a withdrawal carry the payment fields; a transfer has none
@@ -818,6 +880,12 @@ components:
                 error: INSUFFICIENT_FUNDS
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
                 details: []
+    ProviderPaymentMismatch:
+      description: PROVIDER_PAYMENT_MISMATCH - the transaction already keeps another id of the provider
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     NotCancellable:
       description: TRANSACTION_NOT_CANCELLABLE - the transaction is already finished
       content:

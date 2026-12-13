@@ -27,6 +27,7 @@ import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
+import com.dezxxx.transaction.repository.OutboxEventRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -54,6 +55,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("TransactionService: deposit")
@@ -343,7 +345,9 @@ class TransactionServiceTest {
     }
 
     private TransactionService service(FeeProperties fees) {
-        return new TransactionService(transactionRepository, walletService, fees,
+        return new TransactionService(transactionRepository,
+                mock(OutboxEventRepository.class), JsonMapper.builder().build(),
+                walletService, fees,
                 new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner, offerTokenValidator,
                 OFFER, transactionMetrics, CLOCK);
     }

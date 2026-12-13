@@ -8,7 +8,7 @@ box "fake-payment-provider" #F5F9FF
     participant "WebhookSigner\n+ WebhookSecretEncryptor" as Sig
     database "DB" as DB
 end box
-participant "webhook-collector-service" as WH
+participant "webhook-service" as WH
 
 note over Del, DB: the row is written with the outcome: webhooks OUTBOUND, event_id = new UUID,\npayload {eventId, type PAYMENT / PAYOUT, id, externalId, status, reason, occurredAt}
 

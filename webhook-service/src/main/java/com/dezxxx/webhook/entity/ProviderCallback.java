@@ -14,33 +14,31 @@ import org.hibernate.annotations.CreationTimestamp;
 @Getter
 @Setter
 @Entity
-@Table(name = "provider_webhooks")
-public class ProviderWebhook {
+@Table(name = "provider_callbacks")
+public class ProviderCallback {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID uid;
 
-    private String path;
+    private String provider;
 
-    private String body;
+    private UUID providerEventId;
 
-    private String signature;
+    private String type;
 
-    private boolean signatureValid;
+    private UUID providerPaymentId;
 
     private UUID paymentKey;
 
-    private UUID providerOperationId;
+    private String status;
 
-    private String outcome;
+    private String reason;
 
-    private Integer responseStatus;
+    private Instant occurredAt;
 
-    private String error;
+    private String payload;
 
     @CreationTimestamp
     private Instant receivedAt;
-
-    private Instant answeredAt;
 }
