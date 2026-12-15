@@ -21,23 +21,23 @@ import org.springframework.jdbc.core.JdbcTemplate;
 @DisplayName("Shards, Flyway and the requestId claim")
 class ShardingIT extends IntegrationTest {
 
-    private static final String CLAIM = "INSERT INTO transactions (uid, user_uid, wallet_uid, amount, type, status, request_id,"
-            + " payment_key) VALUES (?, ?, ?, 100.00, 'DEPOSIT', 'PENDING', ?, ?)"
+    private static final String CLAIM = "INSERT INTO transactions (uid, user_uid, wallet_uid, amount, type, status, request_id)"
+            + " VALUES (?, ?, ?, 100.00, 'DEPOSIT', 'PENDING', ?)"
             + " ON CONFLICT (user_uid, request_id) DO NOTHING RETURNING uid";
 
     @Autowired
     private DataSource dataSource;
 
     @Test
-    @DisplayName("given the service started, when reading Flyway history of each shard, then V001 to V003 are applied on both")
+    @DisplayName("given the service started, when reading Flyway history of each shard, then V001 to V004 are applied on both")
     void migratesEveryShard() {
         // when
         List<String> shard0 = versions(shard(SHARD_0));
         List<String> shard1 = versions(shard(SHARD_1));
 
         // then
-        assertThat(shard0).containsExactly("001", "002", "003");
-        assertThat(shard1).containsExactly("001", "002", "003");
+        assertThat(shard0).containsExactly("001", "002", "003", "004");
+        assertThat(shard1).containsExactly("001", "002", "003", "004");
     }
 
     @Test
@@ -124,7 +124,6 @@ class ShardingIT extends IntegrationTest {
             statement.setObject(2, user);
             statement.setObject(3, wallet);
             statement.setObject(4, requestId);
-            statement.setObject(5, UUID.randomUUID());
             try (ResultSet returned = statement.executeQuery()) {
                 return returned.next();
             }

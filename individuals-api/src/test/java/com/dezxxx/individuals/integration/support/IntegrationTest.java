@@ -103,6 +103,8 @@ public abstract class IntegrationTest {
         registry.add("individuals.currency-rate-service.response-timeout", () -> CURRENCY_RATE_SERVICE_TIMEOUT);
         registry.add("individuals.payment-service.base-url", PAYMENT_SERVICE::baseUrl);
         registry.add("individuals.payment-service.response-timeout", () -> PAYMENT_SERVICE_TIMEOUT);
+        // the recovery runs when a test calls it
+        registry.add("individuals.payment-recovery.interval", () -> "1h");
         registry.add("management.opentelemetry.tracing.export.otlp.endpoint", OTLP_COLLECTOR::tracesEndpoint);
     }
 

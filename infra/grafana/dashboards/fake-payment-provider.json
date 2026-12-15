@@ -35,7 +35,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -67,7 +113,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )[23]\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )4\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )5\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -81,7 +173,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Webhook delivery attempts per minute",
-      "description": "delivered: the merchant answered 2xx; failed: retried with a growing pause up to 5 minutes.",
+      "description": "delivered: the merchant answered 2xx; failed: sent again after 10, 20, 40 and 80 s, 5 attempts in all.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -99,7 +191,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -113,7 +251,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Oldest undelivered webhook",
-      "description": "How long the platform has not known about a finished payment; 0 when everything is delivered.",
+      "description": "How long the platform has not known about a finished payment; 0 when everything is delivered. Red line: the alert ProviderWebhookUndelivered, 5 minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -128,7 +266,31 @@
         "defaults": {
           "unit": "s",
           "custom": {
-            "fillOpacity": 10
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "gradientMode": "scheme"
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 120
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
           }
         },
         "overrides": []
@@ -163,7 +325,83 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )closed$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )half_open$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(open|forced_open)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ refused calls\\/s$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(disabled|metrics_only)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -195,7 +433,42 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )used$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )max$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -214,7 +487,7 @@
       "id": 7,
       "type": "stat",
       "title": "Oldest undelivered now",
-      "description": "Seconds; red after 2 minutes.",
+      "description": "Seconds; orange after 2 minutes, red after 5, when the alert ProviderWebhookUndelivered fires.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -239,8 +512,12 @@
                 "value": null
               },
               {
-                "color": "red",
+                "color": "orange",
                 "value": 120
+              },
+              {
+                "color": "red",
+                "value": 300
               }
             ]
           }
@@ -294,10 +571,6 @@
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1000000000000
               }
             ]
           }
@@ -354,7 +627,7 @@
               },
               {
                 "color": "red",
-                "value": 1000000000000
+                "value": 1
               }
             ]
           }

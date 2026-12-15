@@ -50,9 +50,7 @@ public class TransactionEntity {
 
     private UUID paymentMethodId;
 
-    private UUID paymentKey;
-
-    private UUID providerPaymentId;
+    private UUID externalId;
 
     private String failureReason;
 

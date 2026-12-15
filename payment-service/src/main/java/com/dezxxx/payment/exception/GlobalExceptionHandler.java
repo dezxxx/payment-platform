@@ -34,7 +34,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 @RequiredArgsConstructor
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
-    // the provider's refusal is its answer, not our failure; PaymentService logs it with the payment_key
+    // the provider's refusal is its answer, not our failure; PaymentService logs it with the transaction_uid
     private static final Set<ErrorCode> PROVIDER_REFUSALS =
             EnumSet.of(ErrorCode.PROVIDER_REJECTED, ErrorCode.PROVIDER_UNAVAILABLE);
 

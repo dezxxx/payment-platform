@@ -23,6 +23,7 @@ import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
 import com.dezxxx.transaction.repository.OutboxEventRepository;
+import com.dezxxx.transaction.repository.PendingTransactionRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -59,9 +60,8 @@ class TransactionServiceFinalizeTest {
 
     private static final BigDecimal FEE = new BigDecimal("1.00");
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
-    private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a");
+    private static final UUID EXTERNAL_ID = UUID.fromString("1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a");
 
     @Mock
     private TransactionRepository transactionRepository;
@@ -91,13 +91,16 @@ class TransactionServiceFinalizeTest {
     private TransactionMetrics transactionMetrics;
 
     @Mock
+    private PendingTransactionRepository pendingTransactionRepository;
+
+    @Mock
     private OutboxEventRepository outboxEventRepository;
 
     private TransactionService transactionService;
 
     @BeforeEach
     void setUp() {
-        transactionService = new TransactionService(transactionRepository, outboxEventRepository,
+        transactionService = new TransactionService(transactionRepository, pendingTransactionRepository, outboxEventRepository,
                 JsonMapper.builder().build(),
                 walletService,
                 new FeeProperties(BigDecimal.ZERO, new BigDecimal("0.01"), new BigDecimal("0.005")),
@@ -113,7 +116,7 @@ class TransactionServiceFinalizeTest {
         givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 1);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, null);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null, null);
 
         // then
         verify(walletService).credit(WALLET_UID, USER_UID, AMOUNT);
@@ -128,7 +131,7 @@ class TransactionServiceFinalizeTest {
         givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "Bank refused", 1);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.FAILED, "Bank refused", null);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.FAILED, "Bank refused", null);
 
         // then
         verifyNoInteractions(walletService);
@@ -143,7 +146,7 @@ class TransactionServiceFinalizeTest {
         givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.FAILED, "Bank refused", 1);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.FAILED, "Bank refused", null);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.FAILED, "Bank refused", null);
 
         // then
         verify(walletService).credit(WALLET_UID, USER_UID, new BigDecimal("101.00"));
@@ -158,7 +161,7 @@ class TransactionServiceFinalizeTest {
         givenFinished(TransactionPaymentType.WITHDRAWAL, TransactionStatus.COMPLETED, null, 1);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, null);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null, null);
 
         // then
         verifyNoInteractions(walletService);
@@ -175,7 +178,7 @@ class TransactionServiceFinalizeTest {
         givenStatusNow(TransactionStatus.COMPLETED);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, null);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null, null);
 
         // then
         verifyNoInteractions(walletService);
@@ -191,7 +194,7 @@ class TransactionServiceFinalizeTest {
         givenStatusNow(TransactionStatus.FAILED);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, null);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null, null);
 
         // then
         verifyNoInteractions(walletService);
@@ -200,13 +203,13 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given an unknown payment key, when its outcome comes, then TRANSACTION_NOT_FOUND, which the error handler sends to the DLT")
-    void unknownPaymentKeyThrows() {
+    @DisplayName("given an unknown transaction, when its outcome comes, then TRANSACTION_NOT_FOUND, which the error handler sends to the DLT")
+    void unknownTransactionThrows() {
         // given
-        when(transactionRepository.findByPaymentKey(PAYMENT_KEY)).thenReturn(Optional.empty());
+        when(transactionRepository.findById(TRANSACTION_UID)).thenReturn(Optional.empty());
 
         // when / then
-        assertThatThrownBy(() -> transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, null))
+        assertThatThrownBy(() -> transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null, null))
                 .isInstanceOfSatisfying(TransactionServiceException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TRANSACTION_NOT_FOUND));
         verifyNoInteractions(walletService);
@@ -290,7 +293,7 @@ class TransactionServiceFinalizeTest {
         givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.FAILED, "Bank refused", 1);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.FAILED, "Bank refused", PROVIDER_PAYMENT_ID);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.FAILED, "Bank refused", EXTERNAL_ID);
 
         // then
         ArgumentCaptor<OutboxEventEntity> row = ArgumentCaptor.forClass(OutboxEventEntity.class);
@@ -312,7 +315,7 @@ class TransactionServiceFinalizeTest {
         givenStatusNow(TransactionStatus.COMPLETED);
 
         // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, PROVIDER_PAYMENT_ID);
+        transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null, EXTERNAL_ID);
 
         // then
         verify(outboxEventRepository, never()).save(any());
@@ -335,33 +338,37 @@ class TransactionServiceFinalizeTest {
     }
 
     @Test
-    @DisplayName("given a transaction keeping another provider id, when the outcome reports a different one, then the stored one stays and the mismatch is counted")
-    void outcomeWithOtherProviderIdIsCounted() {
+    @DisplayName("given a transaction keeping another provider id, when the outcome reports a different one, then PROVIDER_PAYMENT_MISMATCH: no money, no event, counted")
+    void outcomeWithOtherProviderIdChangesNothing() {
         // given
         TransactionEntity transaction = transaction(TransactionPaymentType.DEPOSIT, FEE);
-        transaction.setProviderPaymentId(UUID.randomUUID());
+        transaction.setExternalId(UUID.randomUUID());
         givenFound(transaction);
-        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 1);
+        givenFinished(TransactionPaymentType.DEPOSIT, TransactionStatus.COMPLETED, null, 0);
+        givenOwn(transaction);
 
-        // when
-        transactionService.finishPayment(PAYMENT_KEY, TransactionStatus.COMPLETED, null, PROVIDER_PAYMENT_ID);
-
-        // then
+        // when / then
+        assertThatThrownBy(() -> transactionService.finishPayment(TRANSACTION_UID, TransactionStatus.COMPLETED, null,
+                EXTERNAL_ID))
+                .isInstanceOfSatisfying(TransactionServiceException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PROVIDER_PAYMENT_MISMATCH));
         verify(transactionMetrics).providerPaymentMismatch(TransactionPaymentType.DEPOSIT);
+        verify(transactionMetrics, never()).finishedAfterCommit(any(), any());
+        verifyNoInteractions(walletService, outboxEventRepository);
     }
 
     @Test
     @DisplayName("given an empty provider id, when individuals-api sets it, then it is written once and returned")
     void providerPaymentWrittenOnce() {
         // given
-        when(transactionRepository.setProviderPaymentIfEmpty(TRANSACTION_UID, USER_UID, PROVIDER_PAYMENT_ID))
+        when(transactionRepository.setProviderPaymentIfEmpty(TRANSACTION_UID, USER_UID, EXTERNAL_ID))
                 .thenReturn(1);
 
         // when
-        transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, PROVIDER_PAYMENT_ID);
+        transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, EXTERNAL_ID);
 
         // then
-        verify(transactionMapper).toProviderPaymentResponse(TRANSACTION_UID, PROVIDER_PAYMENT_ID);
+        verify(transactionMapper).toProviderPaymentResponse(TRANSACTION_UID, EXTERNAL_ID);
         verify(transactionMetrics, never()).providerPaymentMismatch(any());
     }
 
@@ -370,14 +377,14 @@ class TransactionServiceFinalizeTest {
     void sameProviderPaymentIsRepeat() {
         // given
         TransactionEntity transaction = transaction(TransactionPaymentType.DEPOSIT, FEE);
-        transaction.setProviderPaymentId(PROVIDER_PAYMENT_ID);
+        transaction.setExternalId(EXTERNAL_ID);
         givenOwn(transaction);
 
         // when
-        transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, PROVIDER_PAYMENT_ID);
+        transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, EXTERNAL_ID);
 
         // then
-        verify(transactionMapper).toProviderPaymentResponse(TRANSACTION_UID, PROVIDER_PAYMENT_ID);
+        verify(transactionMapper).toProviderPaymentResponse(TRANSACTION_UID, EXTERNAL_ID);
     }
 
     @Test
@@ -385,11 +392,11 @@ class TransactionServiceFinalizeTest {
     void otherProviderPaymentIsMismatch() {
         // given
         TransactionEntity transaction = transaction(TransactionPaymentType.WITHDRAWAL, FEE);
-        transaction.setProviderPaymentId(UUID.randomUUID());
+        transaction.setExternalId(UUID.randomUUID());
         givenOwn(transaction);
 
         // when / then
-        assertThatThrownBy(() -> transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, PROVIDER_PAYMENT_ID))
+        assertThatThrownBy(() -> transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, EXTERNAL_ID))
                 .isInstanceOfSatisfying(TransactionServiceException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PROVIDER_PAYMENT_MISMATCH));
         verify(transactionMetrics).providerPaymentMismatch(TransactionPaymentType.WITHDRAWAL);
@@ -402,7 +409,7 @@ class TransactionServiceFinalizeTest {
         givenOwn(transaction(TransactionPaymentType.TRANSFER, FEE));
 
         // when / then
-        assertThatThrownBy(() -> transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, PROVIDER_PAYMENT_ID))
+        assertThatThrownBy(() -> transactionService.setProviderPayment(USER_UID, TRANSACTION_UID, EXTERNAL_ID))
                 .isInstanceOfSatisfying(TransactionServiceException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.TRANSACTION_NOT_FOUND));
     }
@@ -414,7 +421,7 @@ class TransactionServiceFinalizeTest {
     }
 
     private void givenFound(TransactionEntity transaction) {
-        when(transactionRepository.findByPaymentKey(PAYMENT_KEY)).thenReturn(Optional.of(transaction));
+        when(transactionRepository.findById(TRANSACTION_UID)).thenReturn(Optional.of(transaction));
     }
 
     private void givenOwn(TransactionEntity transaction) {
@@ -441,7 +448,6 @@ class TransactionServiceFinalizeTest {
         transaction.setType(type);
         transaction.setAmount(AMOUNT);
         transaction.setFee(fee);
-        transaction.setPaymentKey(PAYMENT_KEY);
         transaction.setStatus(TransactionStatus.PENDING);
         return transaction;
     }

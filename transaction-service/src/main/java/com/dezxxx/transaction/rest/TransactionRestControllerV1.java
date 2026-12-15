@@ -3,6 +3,7 @@ package com.dezxxx.transaction.rest;
 import com.dezxxx.transaction.api.TransactionsApi;
 import com.dezxxx.transaction.api.model.DepositConfirmRequestDto;
 import com.dezxxx.transaction.api.model.DepositInitRequestDto;
+import com.dezxxx.transaction.api.model.PendingTransactionDto;
 import com.dezxxx.transaction.api.model.ProviderPaymentRequestDto;
 import com.dezxxx.transaction.api.model.ProviderPaymentResponseDto;
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
@@ -69,10 +70,22 @@ public class TransactionRestControllerV1 implements TransactionsApi {
     }
 
     @Override
+    public ResponseEntity<List<PendingTransactionDto>> claimPendingTransactions() {
+        return ResponseEntity.ok(transactionService.claimPendingTransactions());
+    }
+
+    @Override
+    public ResponseEntity<TransactionConfirmResponseDto> completeTransaction(UUID xUserUid, UUID transactionId,
+                                                                             ProviderPaymentRequestDto providerPaymentRequestDto) {
+        return ResponseEntity.ok(transactionService.completeTransaction(xUserUid, transactionId,
+                providerPaymentRequestDto.getExternalId()));
+    }
+
+    @Override
     public ResponseEntity<ProviderPaymentResponseDto> setProviderPayment(UUID xUserUid, UUID transactionId,
                                                                          ProviderPaymentRequestDto providerPaymentRequestDto) {
         return ResponseEntity.ok(transactionService.setProviderPayment(xUserUid, transactionId,
-                providerPaymentRequestDto.getProviderPaymentId()));
+                providerPaymentRequestDto.getExternalId()));
     }
 
     @Override

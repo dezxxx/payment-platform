@@ -10,7 +10,7 @@ box "fake-payment-provider" #F5F9FF
 end box
 participant "webhook-service" as WH
 
-note over Del, DB: the row is written with the outcome: webhooks OUTBOUND, event_id = new UUID,\npayload {eventId, type PAYMENT / PAYOUT, id, externalId, status, reason, occurredAt}
+note over Del, DB: the row is written with the outcome: webhooks OUTBOUND, event_id = new UUID,\npayload {eventId, type PAYMENT / PAYOUT, uid, transactionUid, status, reason, occurredAt}
 
 loop @Scheduled
     group short DB transaction: take rows for sending
@@ -34,6 +34,6 @@ loop @Scheduled
 end
 note over Del, WH
   after the 5th failed attempt the row stays delivered = false and is not taken again;
-  metrics: errors and the undelivered rows → alert; the transaction waits in PENDING, support settles it
+  metrics: errors and the undelivered rows → alert; payment-service reads the status itself (GET by uid)
 end note
 @enduml

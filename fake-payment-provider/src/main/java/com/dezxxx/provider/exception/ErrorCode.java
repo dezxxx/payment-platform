@@ -12,7 +12,7 @@ public enum ErrorCode {
 
     LIMIT_EXCEEDED(HttpStatus.BAD_REQUEST, "Amount is over the limit of the payment method"),
 
-    IDEMPOTENCY_CONFLICT(HttpStatus.BAD_REQUEST, "The externalId is already used with other data"),
+    IDEMPOTENCY_CONFLICT(HttpStatus.BAD_REQUEST, "The transactionUid is already used with other data"),
 
     UNAUTHORIZED(HttpStatus.UNAUTHORIZED, "Authentication is required"),
 

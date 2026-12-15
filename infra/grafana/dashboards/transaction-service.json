@@ -35,7 +35,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )[23]\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )4\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )5\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -81,7 +127,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Service operations per second",
-      "description": "TransactionService and WalletService: error=\"none\" succeeded, anything else names the exception. finalize is the provider's answer applied.",
+      "description": "TransactionService and WalletService: error=\"none\" succeeded, anything else names the exception. finishPayment is the provider's outcome applied.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -99,7 +145,38 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/\\(none\\)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/\\((?!none\\)).+\\)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -173,7 +250,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -187,7 +280,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Oldest PENDING transaction, age",
-      "description": "How long the provider has not answered. Alert TransactionPendingTooLong above 5 minutes for a minute.",
+      "description": "How long the oldest transaction has waited for its outcome. Orange line: 1 minute, the recovery of individuals-api starts to check it. Red line: 5 minutes, the alert TransactionPendingTooLong.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -202,7 +295,31 @@
         "defaults": {
           "unit": "s",
           "custom": {
-            "fillOpacity": 10
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "gradientMode": "scheme"
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
           }
         },
         "overrides": []
@@ -219,7 +336,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Consumer lag on payment.status.updated",
-      "description": "Outcome events not yet read by transaction-service.",
+      "description": "Outcome events not yet read by transaction-service. Red line: 100, the alert TransactionConsumerLag.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -234,7 +351,27 @@
         "defaults": {
           "unit": "short",
           "custom": {
-            "fillOpacity": 10
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "gradientMode": "scheme"
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
           }
         },
         "overrides": []
@@ -251,7 +388,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Dead letters per 5 minutes",
-      "description": "A dead letter is an outcome event the consumer gave up on after the retries; it is in payment.status.updated.transaction-service.dlt.",
+      "description": "A dead letter is an outcome event the consumer gave up on after the retries, or at once for an unknown transaction or another externalId; it is in payment.status.updated.transaction-service.dlt.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -269,7 +406,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -301,7 +454,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -333,7 +532,42 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )used$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )max$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -375,7 +609,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -407,7 +687,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -421,7 +717,7 @@
       "id": 30,
       "type": "timeseries",
       "title": "Status events not yet in Kafka, by shard",
-      "description": "Rows of outbox_events with sent_at empty. Grows while Kafka or the shard is down and drains after; a line that only grows means the publisher stopped.",
+      "description": "Rows of outbox_events with sent_at empty. Grows while Kafka or the shard is down and drains after; a line that only grows means the publisher stopped. Set aside: the row cannot be read, support reads failure_reason.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -439,13 +735,49 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(?!.* set aside$).+/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ set aside$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
           "refId": "A",
           "expr": "transaction_outbox_unsent{job=\"transaction-service\"}",
           "legendFormat": "{{shard}}"
+        },
+        {
+          "refId": "B",
+          "expr": "transaction_outbox_failed{job=\"transaction-service\"}",
+          "legendFormat": "{{shard}} set aside"
         }
       ]
     },
@@ -471,7 +803,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -744,7 +1092,38 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ commit$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ rollback$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -882,7 +1261,68 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ active$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ idle$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ idle in transaction$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ idle in transaction \\(aborted\\)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -914,7 +1354,38 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ active$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ max$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -933,7 +1404,7 @@
       "id": 24,
       "type": "timeseries",
       "title": "Locks, by shard and mode",
-      "description": "Row locks are normal while confirm and finalize run; a growing ExclusiveLock line means transactions wait for each other.",
+      "description": "Row locks are normal while confirm and finishPayment run; a growing ExclusiveLock line means transactions wait for each other.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -983,7 +1454,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -1024,7 +1511,7 @@
       "id": 27,
       "type": "logs",
       "title": "All logs of the services",
-      "description": "One deposit is one traceId from confirm through the provider to finalize.",
+      "description": "One deposit is two traces: the confirm and the outcome. One transactionId finds both.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -1045,7 +1532,11 @@
           "refId": "A",
           "expr": "{service=~\"transaction-service|fake-payment-provider\"}"
         }
-      ]
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
     }
   ]
 }

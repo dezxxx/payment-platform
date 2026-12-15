@@ -28,6 +28,7 @@ import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
 import com.dezxxx.transaction.repository.OutboxEventRepository;
+import com.dezxxx.transaction.repository.PendingTransactionRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -75,7 +76,6 @@ class TransactionServiceTest {
 
     private static final UUID CARD = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
     private static final String OFFER_TOKEN = "payload.signature";
 
@@ -179,16 +179,16 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given a valid offer, when confirm, then claimed with the fee and the method from the token and a new"
-            + " payment key, PENDING with the key and total = amount + fee for the provider")
+    @DisplayName("given a valid offer, when confirm, then claimed with the fee and the method from the token,"
+            + " PENDING with total = amount + fee for the provider")
     void confirmsDeposit() {
         // given
         givenOffer(NOW.plus(Duration.ofMinutes(5)));
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
         when(transactionRepository.claimDepositRequestId(any(), eq(USER_UID), eq(WALLET_UID), eq(AMOUNT),
-                eq(TOKEN_FEE), eq(CARD), any(), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
+                eq(TOKEN_FEE), eq(CARD), eq("UKR"), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
         when(walletService.getActiveWallet(WALLET_UID, USER_UID)).thenReturn(new WalletEntity());
-        when(transactionMapper.toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(),
+        when(transactionMapper.toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING),
                 eq(new BigDecimal("103.00")), any())).thenReturn(answer);
 
         // when
@@ -197,17 +197,15 @@ class TransactionServiceTest {
         // then
         assertThat(result).isSameAs(answer);
         ArgumentCaptor<UUID> transactionId = ArgumentCaptor.forClass(UUID.class);
-        ArgumentCaptor<UUID> paymentKey = ArgumentCaptor.forClass(UUID.class);
         verify(transactionRepository).claimDepositRequestId(transactionId.capture(), eq(USER_UID), eq(WALLET_UID),
-                eq(AMOUNT), eq(TOKEN_FEE), eq(CARD), paymentKey.capture(), eq(REQUEST_ID));
+                eq(AMOUNT), eq(TOKEN_FEE), eq(CARD), eq("UKR"), eq(REQUEST_ID));
         verify(transactionMapper).toPaymentConfirmResponse(eq(transactionId.getValue()), eq(TransactionStatus.PENDING),
-                eq(paymentKey.getValue()), eq(new BigDecimal("103.00")), any());
-        assertThat(paymentKey.getValue()).isNotNull().isNotEqualTo(transactionId.getValue());
+                eq(new BigDecimal("103.00")), any());
     }
 
     @Test
-    @DisplayName("given a taken requestId and an offer already expired, when confirm repeats, then its transaction and"
-            + " payment key: the expiry is not checked, nothing new written")
+    @DisplayName("given a taken requestId and an offer already expired, when confirm repeats, then its"
+            + " transaction: the expiry is not checked, nothing new written")
     void repeatsConfirmAfterExpiry() {
         // given
         givenOffer(NOW.minus(Duration.ofMinutes(1)));
@@ -216,7 +214,7 @@ class TransactionServiceTest {
         when(transactionRepository.findByUserUidAndRequestId(USER_UID, REQUEST_ID)).thenReturn(Optional.of(existing()));
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
         when(transactionMapper.toPaymentConfirmResponse(eq(EXISTING_UID), eq(TransactionStatus.COMPLETED),
-                eq(PAYMENT_KEY), eq(new BigDecimal("103.00")), any())).thenReturn(answer);
+                eq(new BigDecimal("103.00")), any())).thenReturn(answer);
 
         // when
         TransactionConfirmResponseDto result = transactionService.confirmDeposit(USER_UID, confirmRequest());
@@ -254,7 +252,7 @@ class TransactionServiceTest {
         transactionService.confirmDeposit(USER_UID, confirmRequest());
 
         // then
-        verify(transactionMapper).toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(), any(), any());
+        verify(transactionMapper).toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(), any());
     }
 
     @Test
@@ -346,6 +344,7 @@ class TransactionServiceTest {
 
     private TransactionService service(FeeProperties fees) {
         return new TransactionService(transactionRepository,
+                mock(PendingTransactionRepository.class),
                 mock(OutboxEventRepository.class), JsonMapper.builder().build(),
                 walletService, fees,
                 new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner, offerTokenValidator,
@@ -384,7 +383,6 @@ class TransactionServiceTest {
         TransactionEntity transaction = new TransactionEntity();
         transaction.setUid(EXISTING_UID);
         transaction.setType(TransactionPaymentType.DEPOSIT);
-        transaction.setPaymentKey(PAYMENT_KEY);
         transaction.setStatus(TransactionStatus.COMPLETED);
         return transaction;
     }

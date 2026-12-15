@@ -25,7 +25,7 @@ public class Payment {
     @Id
     private UUID paymentId;
 
-    private UUID paymentKey;
+    private UUID transactionUid;
 
     private UUID userUid;
 
@@ -43,7 +43,7 @@ public class Payment {
 
     private UUID paymentMethodUid;
 
-    private UUID providerPaymentId;
+    private UUID externalId;
 
     private String failureReason;
 

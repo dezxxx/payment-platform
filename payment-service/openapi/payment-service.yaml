@@ -73,9 +73,9 @@ paths:
       operationId: createPayment
       summary: Create a payment at the provider
       description: >-
-        The payment is looked up by paymentKey first. The same data again returns the stored payment with
-        200; a stored NEW payment calls the provider again with the same key. Other data for the same
-        paymentKey - 409 PAYMENT_KEY_REUSED. The method rules are checked only for a new DEPOSIT.
+        The payment is looked up by transactionUid first. The same data again returns the stored payment with
+        200; a stored NEW payment - 202, the provider is asked by the reconciliation, not by this call. Other data for the same
+        transactionUid - 409 TRANSACTION_UID_REUSED. The method rules are checked only for a new DEPOSIT.
       requestBody:
         required: true
         content:
@@ -97,8 +97,8 @@ paths:
                 $ref: "#/components/schemas/Payment"
         "202":
           description: >-
-            The outcome at the provider is unknown (timeout or 5xx after the attempts, an earlier call with this
-            key); the payment stays NEW and is checked again with the same key. Never a reason to cancel
+            The outcome at the provider is unknown (timeout or 5xx on an attempt, or a repeat of a payment still NEW);
+            the payment stays NEW and the provider is asked again with the same transactionUid. Never a reason to cancel
           content:
             application/json:
               schema:
@@ -118,13 +118,13 @@ paths:
         "503":
           $ref: "#/components/responses/ProviderUnavailable"
 
-  /api/v1/payments/{paymentKey}:
+  /api/v1/payments/{transactionUid}:
     get:
       tags: [payments]
-      operationId: getPaymentByPaymentKey
-      summary: The payment by its paymentKey
+      operationId: getPaymentByTransactionUid
+      summary: The payment by its transactionUid
       parameters:
-        - name: paymentKey
+        - name: transactionUid
           in: path
           required: true
           schema:
@@ -185,14 +185,14 @@ components:
     CreatePaymentRequest:
       type: object
       description: DEPOSIT needs paymentMethodId and country; WITHDRAWAL has neither
-      required: [paymentKey, userUid, type, amount, currencyCode]
+      required: [transactionUid, userUid, type, amount, currencyCode]
       properties:
-        paymentKey:
+        transactionUid:
           type: string
           format: uuid
           description: >-
-            The caller's idempotency key, the same on every repeat; the payment is found by it, and the provider
-            and the outcome event know the payment by it
+            The id of the transaction the payment belongs to and the idempotency key of this call, the same on every
+            repeat; the provider gets it and returns it, the outcome event carries it
         userUid:
           type: string
           format: uuid
@@ -219,13 +219,13 @@ components:
 
     Payment:
       type: object
-      required: [paymentId, paymentKey, type, status, amount, currencyCode, createdAt, updatedAt]
+      required: [paymentId, transactionUid, type, status, amount, currencyCode, createdAt, updatedAt]
       properties:
         paymentId:
           type: string
           format: uuid
           description: The payment's own id, created by payment-service (column payments.payment_id)
-        paymentKey:
+        transactionUid:
           type: string
           format: uuid
         type:
@@ -241,7 +241,7 @@ components:
         paymentMethodId:
           type: string
           format: uuid
-        providerPaymentId:
+        externalId:
           type: string
           format: uuid
           description: The provider's id of the operation; empty while the provider has not accepted it
@@ -321,7 +321,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     NotFound:
-      description: PAYMENT_NOT_FOUND - no payment with this paymentKey
+      description: PAYMENT_NOT_FOUND - no payment with this transactionUid
       content:
         application/problem+json:
           schema:
@@ -329,7 +329,7 @@ components:
     Conflict:
       description: >-
         PAYMENT_METHOD_NOT_APPLICABLE - no such method, it is off or does not fit the currency, the country or
-        the amount; PAYMENT_KEY_REUSED - a payment with this paymentKey already exists with other data
+        the amount; TRANSACTION_UID_REUSED - a payment with this transactionUid already exists with other data
       content:
         application/problem+json:
           schema:
@@ -343,7 +343,7 @@ components:
     ProviderUnavailable:
       description: >-
         PROVIDER_UNAVAILABLE - the provider was not reached for sure (no connection or the breaker open on every
-        attempt) and no earlier call was made with this key; the payment is FAILED
+        attempt) by the first call of this transactionUid; the payment is FAILED
       content:
         application/problem+json:
           schema:

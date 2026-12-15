@@ -16,6 +16,7 @@ public class WebhookMetrics {
     public static final String RESULT_ACCEPTED = "accepted";
     public static final String RESULT_DUPLICATE = "duplicate";
     public static final String RESULT_UNKNOWN = "unknown";
+    public static final String RESULT_REJECTED = "rejected";
 
     public static final String CAUSE_SIZE = "size";
     public static final String CAUSE_SIGNATURE = "signature";
@@ -29,6 +30,9 @@ public class WebhookMetrics {
         this.registry = registry;
         Gauge.builder("outbox.unsent", outboxEventRepository, OutboxEventRepository::countUnsent)
                 .description("Events in outbox_events not yet confirmed by Kafka")
+                .register(registry);
+        Gauge.builder("outbox.failed", outboxEventRepository, OutboxEventRepository::countFailed)
+                .description("Events in outbox_events set aside: their payload cannot be decoded")
                 .register(registry);
         receiverProperties.providers().keySet().forEach(this::registerAlertCounters);
     }
@@ -44,6 +48,7 @@ public class WebhookMetrics {
     }
 
     public void rejected(String provider, String cause) {
+        receivedCounter(provider, RESULT_REJECTED).increment();
         rejectedCounter(provider, cause).increment();
     }
 
@@ -56,7 +61,7 @@ public class WebhookMetrics {
 
     private Counter receivedCounter(String provider, String result) {
         return Counter.builder("webhook.received")
-                .description("Notifications stored: accepted, a repeat of a stored one, or not understood")
+                .description("Handled requests: accepted, a repeat of a stored one, not understood, or refused by the signature filter")
                 .tag("provider", provider)
                 .tag("result", result)
                 .register(registry);

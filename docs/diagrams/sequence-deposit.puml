@@ -4,11 +4,10 @@ skinparam maxMessageSize 260
 skinparam responseMessageBelowArrow true
 legend top left
   | Name | What it is | Created by | Where it is stored |
-  | transactionId | our transaction | transaction-service | transactions.uid |
-  | paymentKey | our key of the payment, sent so a repeat finds the same operation | transaction-service at confirm | transactions.payment_key, payments.payment_key |
-  | providerPaymentId | the provider's own id of the operation (the external id) | fake-payment-provider | payments.provider_payment_id, transactions.provider_payment_id |
-  externalId is only a field name in the provider's API: it carries our paymentKey, never the provider's id.
-  The mapping transactionId ↔ paymentKey ↔ providerPaymentId lives in transaction-service, one row of transactions.
+  | transactionUid | the id of our transaction, by which its payment is known in every service and at the provider, so a repeat finds the same operation | transaction-service at confirm | transactions.uid, payments.transaction_uid, provider_callbacks.transaction_uid |
+  | externalId | the id the provider gave the operation; the provider itself calls it uid | fake-payment-provider | payments.external_id, transactions.external_id, provider_callbacks.external_id |
+  transaction-service calls the id transactionId.
+  The mapping transactionUid ↔ externalId lives in transaction-service, one row of transactions.
 end legend
 
 actor "Client" as Client
@@ -49,16 +48,16 @@ else fits
     IA --> Client: 200 (success) amount, fee, total, expiresAt, offerToken
 end
 
-== confirm, step 1: the transaction with its paymentKey ==
+== confirm, step 1: the transaction ==
 Client -> IA: POST /api/v1/transactions/deposit/confirm (offerToken)
 IA -> TS: deposit/confirm (offerToken), X-User-Uid
-TS -> TDB: one DB transaction: INSERT transactions PENDING,\npayment_key = new UUID; a repeated token finds the same row
+TS -> TDB: one DB transaction: INSERT transactions PENDING;\na repeated token finds the same row
 alt 400 OFFER_TOKEN_INVALID / OFFER_EXPIRED, 404
     IA --> Client: 400 (bad request) / 404 (not found), the same code; nothing else is called
 else 5xx, timeout, open breaker: the transaction may be committed
     IA --> Client: 503 (temporarily unavailable) DEPENDENCY_UNAVAILABLE;\nthe client repeats confirm with the same offerToken
 end
-TS --> IA: transactionId, status, paymentKey, amount (amount + fee),\ncurrencyCode, paymentMethodId, country
+TS --> IA: transactionId, status, amount (amount + fee),\ncurrencyCode, paymentMethodId, country
 
 == step 2: a finished transaction is returned as it is ==
 alt status is not PENDING (a repeat after the outcome or the cancel)
@@ -66,22 +65,22 @@ alt status is not PENDING (a repeat after the outcome or the cancel)
 end
 
 == step 3: the payment ==
-IA -> Pay: POST /api/v1/payments (mapper from the confirm answer)\npaymentKey, userUid, DEPOSIT, amount, currencyCode, paymentMethodId, country\n1 s to connect, 8 s for the answer
-Pay -> PDB: the payment by payment_key first; a new one: method rules, INSERT NEW, COMMIT
-Pay -> Bank: POST /api/v1/transactions, externalId = paymentKey,\nnotificationUrl = the collector (retry, circuit breaker)
-Pay -> PDB: accepted → PENDING + provider_payment_id; refused for sure → FAILED;\nunknown → stays NEW (UPDATE … WHERE status = 'NEW')
+IA -> Pay: POST /api/v1/payments (mapper from the confirm answer)\ntransactionUid, userUid, DEPOSIT, amount, currencyCode, paymentMethodId, country\n1 s to connect, 8 s for the answer
+Pay -> PDB: the payment by transaction_uid first; a new one: method rules, INSERT NEW, COMMIT
+Pay -> Bank: POST /api/v1/transactions, transactionUid,\nnotificationUrl = the collector (retry, circuit breaker)
+Pay -> PDB: accepted → PENDING + external_id; refused for sure → FAILED;\nunknown → stays NEW (UPDATE … WHERE status = 'NEW')
 
 alt 201 (created) / 200 (repeat), payment PENDING or SUCCESS
-    Pay --> IA: the payment with providerPaymentId
-    IA -> TS: POST /api/v1/transactions/{transactionId}/provider-payment {providerPaymentId},\nX-User-Uid - once, no retries
-    TS -> TDB: UPDATE transactions SET provider_payment_id WHERE … AND provider_payment_id IS NULL;\nthe same id again → 200, another id → 409 (conflict) PROVIDER_PAYMENT_MISMATCH
+    Pay --> IA: the payment with externalId
+    IA -> TS: POST /api/v1/transactions/{transactionId}/provider-payment {externalId},\nX-User-Uid - once, no retries
+    TS -> TDB: UPDATE transactions SET external_id WHERE … AND external_id IS NULL;\nthe same id again → 200, another id → 409 (conflict) PROVIDER_PAYMENT_MISMATCH
     alt the call failed (5xx, timeout) or 409
         IA -> IA: WARN with transactionId (409: ERROR); the client still gets its answer,\nthe outcome event fills the empty column
     end
     IA --> Client: 200 (success) transaction PENDING; the outcome comes later
-else 202 (accepted, outcome unknown), 409 PAYMENT_KEY_REUSED (ERROR), 500, other 5xx,\nno answer in 8 s, open breaker: the payment may exist at the provider
+else 202 (accepted, outcome unknown), 409 TRANSACTION_UID_REUSED, 400, 401, 403 (ERROR), 5xx,\nno answer in 8 s, open breaker: the payment may exist at the provider
     IA -> IA: WARN with transactionId; nothing is cancelled
-    IA --> Client: 200 (success) transaction PENDING; the outcome comes with the webhook\nor the reconciliation of payment-service (sequence-payment-reconcile);\nthe client may repeat confirm: the same paymentKey, no second payment;\n500 with no payments row (payment-service database down): the outcome comes only\nfrom a repeated confirm, otherwise TransactionPendingTooLong alert → support
+    IA --> Client: 200 (success) transaction PENDING; the outcome comes with the webhook\nor the reconciliation of payment-service (sequence-payment-reconcile);\na payment that was never created, or is refused later, is finished\nby the recovery without the client (sequence-payment-recovery)
 else refused for sure: 200 payment FAILED, 409 (conflict) PAYMENT_METHOD_NOT_APPLICABLE, 502 (provider refused) PROVIDER_REJECTED,\n503 (temporarily unavailable) PROVIDER_UNAVAILABLE: the provider was not reached
     Pay --> IA: the refusal
     IA -> TS: POST /api/v1/transactions/{transactionId}/cancel - once, no retries
@@ -93,20 +92,20 @@ else refused for sure: 200 payment FAILED, 409 (conflict) PAYMENT_METHOD_NOT_APP
         IA --> Client: 200 (success) the transaction as it is
     else the cancel failed (5xx, timeout)
         IA -> IA: ERROR PAYMENT_NOT_COMPENSATED with transactionId;\nindividuals.payment.compensation{failed} + 1
-        IA --> Client: 503 (temporarily unavailable) PAYMENT_NOT_COMPENSATED;\nthe transaction stays PENDING → TransactionPendingTooLong alert
+        IA --> Client: 503 (temporarily unavailable) PAYMENT_NOT_COMPENSATED;\nthe transaction stays PENDING: the recovery cancels it again (sequence-payment-recovery)
     end
 end
 note over Client, IA: the client disconnects during the confirm: the saga goes on to its end without the client\n(Mono.cache): the payment is created or the transaction is cancelled as above, the status is read later
 
 == the outcome: asynchronous ==
-Bank -> Col: notification to notificationUrl, X-Webhook-Timestamp, X-Webhook-Signature\n{eventId, type, id = providerPaymentId, externalId = paymentKey, status, reason, occurredAt}
+Bank -> Col: notification to notificationUrl, X-Webhook-Timestamp, X-Webhook-Signature\n{eventId, type, uid, transactionUid, status, reason, occurredAt}
 Col -> Col: one DB transaction: provider_callbacks (UNIQUE provider + eventId) + outbox_events;\na repeated eventId → nothing new
 Col --> Bank: 200 (success) after the COMMIT; database down → 503, the provider repeats (up to 5 attempts)
-Col -> Kafka: OutboxEventPublisher (webhook-service) from outbox_events: PaymentStatusUpdated (key paymentKey), sent_at after the broker ack;\nKafka down → the row waits, the provider already has its 200
+Col -> Kafka: OutboxEventPublisher (webhook-service) from outbox_events: PaymentStatusUpdated (key transactionUid), sent_at after the broker ack;\nKafka down → the row waits, the provider already has its 200
 Kafka -> Pay: PaymentKafkaConsumer (payment-service), own consumer group
-Pay -> PDB: by payment_key under the row lock: NEW / PENDING → SUCCESS / FAILED;\nthe same → INFO; opposite → ERROR PAYMENT_INCONSISTENT + payment.inconsistent
+Pay -> PDB: by transaction_uid under the row lock: NEW / PENDING → SUCCESS / FAILED;\nthe same → INFO; opposite → ERROR PAYMENT_INCONSISTENT + payment.inconsistent
 Kafka -> TS: TransactionKafkaConsumer (transaction-service), own consumer group
-TS -> TDB: by payment_key (both shards), then one DB transaction in its shard:\nUPDATE … WHERE status = 'PENDING': SUCCESS → COMPLETED + credit amount; FAILED → FAILED, no money moved;\nprovider_payment_id from the event if empty; 1 row → INSERT outbox_events (TransactionStatusChanged);\n0 rows: a repeat → INFO, no second event; after a cancel SUCCESS → ERROR + counter, the balance unchanged;\nunknown paymentKey → payment.status.updated.transaction-service.dlt
+TS -> TDB: by uid = transactionUid (both shards), then one DB transaction in its shard:\nUPDATE … WHERE status = 'PENDING': SUCCESS → COMPLETED + credit amount; FAILED → FAILED, no money moved;\nexternal_id from the event if empty; 1 row → INSERT outbox_events (TransactionStatusChanged);\n0 rows: a repeat → INFO, no second event; after a cancel SUCCESS → ERROR + counter, the balance unchanged;\nunknown transactionUid or another externalId → nothing changes, payment.status.updated.transaction-service.dlt
 TS -> Changed: TransactionStatusPublisher (transaction-service) from outbox_events: TransactionStatusChanged (key userUid) after the COMMIT,\nsent_at after the broker ack (sequence-status-changed-publish)
-note over TS, Changed: payment_key is in the transaction before payment-service is called, so the event always finds its transaction;\nthe mapping: transactions.uid ↔ payment_key ↔ provider_payment_id, all in transaction-service;\nsupport republishes from a DLT, never edits tables
+note over TS, Changed: the transaction is committed before payment-service is called, so the event always finds it;\nthe mapping: transactions.uid ↔ external_id, in transaction-service;\nsupport republishes from a DLT, never edits tables
 @enduml

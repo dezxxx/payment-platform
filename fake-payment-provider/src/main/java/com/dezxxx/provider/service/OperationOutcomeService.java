@@ -36,7 +36,7 @@ public class OperationOutcomeService {
 
     @Transactional
     public void applyIncomingTransaction(StatusUpdateDto update) {
-        Transaction transaction = transactionRepository.findWithLockByUid(update.getId())
+        Transaction transaction = transactionRepository.findWithLockByUid(update.getUid())
                 .orElseThrow(() -> new ProviderException(ErrorCode.NOT_FOUND, "Transaction not found"));
         saveInbound(transaction, WebhookEventType.TRANSACTION, update);
         finishTransaction(transaction, statusOf(update), update.getReason());
@@ -44,7 +44,7 @@ public class OperationOutcomeService {
 
     @Transactional
     public void applyIncomingPayout(StatusUpdateDto update) {
-        Payout payout = payoutRepository.findWithLockByUid(update.getId())
+        Payout payout = payoutRepository.findWithLockByUid(update.getUid())
                 .orElseThrow(() -> new ProviderException(ErrorCode.NOT_FOUND, "Payout not found"));
         saveInbound(payout, WebhookEventType.PAYOUT, update);
         finishPayout(payout, statusOf(update), update.getReason());

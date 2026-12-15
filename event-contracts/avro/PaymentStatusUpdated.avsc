@@ -2,11 +2,11 @@
   "type": "record",
   "name": "PaymentStatusUpdated",
   "namespace": "com.dezxxx.event",
-  "doc": "The provider's outcome of a payment; topic payment.status.updated, key paymentKey",
+  "doc": "The provider's outcome of a payment; topic payment.status.updated, key transactionUid: the events of one transaction keep their order",
   "fields": [
     {"name": "eventId", "type": {"type": "string", "logicalType": "uuid"}},
-    {"name": "paymentKey", "type": {"type": "string", "logicalType": "uuid"}, "doc": "The externalId the payment was created with at the provider"},
-    {"name": "providerPaymentId", "type": ["null", {"type": "string", "logicalType": "uuid"}], "default": null},
+    {"name": "transactionUid", "type": {"type": "string", "logicalType": "uuid"}, "doc": "The id of the transaction; the provider got it with the payment and returned it in its notification"},
+    {"name": "externalId", "type": ["null", {"type": "string", "logicalType": "uuid"}], "default": null},
     {"name": "status", "type": {"type": "enum", "name": "PaymentOutcome", "symbols": ["SUCCESS", "FAILED"]}},
     {"name": "reason", "type": ["null", "string"], "default": null},
     {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}}

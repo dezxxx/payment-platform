@@ -32,17 +32,14 @@ CREATE TABLE payments (
     payment_method_uid  UUID,
     provider_payment_id UUID,
     failure_reason      VARCHAR(64),
-    next_check_at       TIMESTAMPTZ   NOT NULL,
-    check_attempts      INTEGER       NOT NULL DEFAULT 0,
     created_at          TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ   NOT NULL DEFAULT now(),
     CONSTRAINT uk_payments_payment_key UNIQUE (payment_key),
     CONSTRAINT fk_payments_method FOREIGN KEY (payment_method_uid) REFERENCES payment_methods (uid),
     CONSTRAINT ck_payments_amount CHECK (amount > 0),
     CONSTRAINT ck_payments_type CHECK (type IN ('DEPOSIT', 'WITHDRAWAL')),
-    CONSTRAINT ck_payments_status CHECK (status IN ('NEW', 'PENDING', 'SUCCESS', 'FAILED')),
-    CONSTRAINT ck_payments_check_attempts CHECK (check_attempts >= 0)
+    CONSTRAINT ck_payments_status CHECK (status IN ('NEW', 'PENDING', 'SUCCESS', 'FAILED'))
 );
 
--- the reconciliation and payment.new.stale read only the rows whose outcome is still unknown
-CREATE INDEX idx_payments_new ON payments (next_check_at) WHERE status = 'NEW';
+-- payment.new.stale reads only the rows stuck before the provider's answer
+CREATE INDEX idx_payments_new ON payments (created_at) WHERE status = 'NEW';

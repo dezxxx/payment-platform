@@ -33,7 +33,7 @@ public class PaymentMetrics {
         this.paymentRepository = paymentRepository;
         this.properties = properties;
         Gauge.builder("payment.new.stale", staleNewPayments, AtomicLong::get)
-                .description("Payments still NEW after every check: the outcome at the provider is unknown")
+                .description("Payments still NEW after the first checks: the outcome at the provider is unknown")
                 .register(registry);
         this.providerRetries = Counter.builder("payment.provider.retry")
                 .description("Repeated calls to the provider after a call without a result")
@@ -43,7 +43,7 @@ public class PaymentMetrics {
 
     @Scheduled(fixedDelayString = "${payment.metrics.refresh-interval}")
     public void refreshStaleNew() {
-        staleNewPayments.set(paymentRepository.countNewChecksUsedUp(properties.reconciliation().maxChecks()));
+        staleNewPayments.set(paymentRepository.countNewAfterChecks(properties.reconciliation().staleAfterChecks()));
     }
 
     public void providerRetried() {
@@ -69,12 +69,16 @@ public class PaymentMetrics {
 
     // counted only when the database has kept the change: a rolled back transaction is not counted
     public void finishedAfterCommit(PaymentType type, PaymentStatus status) {
-        afterCommit(() -> Counter.builder("payment.finished")
-                .description("Payments that got their outcome from the event, once per payment")
+        afterCommit(() -> finished(type, status));
+    }
+
+    public void finished(PaymentType type, PaymentStatus status) {
+        Counter.builder("payment.finished")
+                .description("Payments that got their outcome, once per payment")
                 .tag("type", type.name())
                 .tag("status", status.name())
                 .register(registry)
-                .increment());
+                .increment();
     }
 
     public void inconsistentAfterCommit() {

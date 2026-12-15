@@ -13,6 +13,7 @@ import com.dezxxx.payment.client.model.PaymentStatusDto;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOperator;
 import java.util.List;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -30,7 +31,9 @@ public class PaymentClient {
 
     private static final String PAYMENT_SERVICE = "payment-service";
 
-    private static final String PAYMENT_KEY_REUSED = "PAYMENT_KEY_REUSED";
+    // payment-service refused before it stored or called anything, or marked the payment FAILED
+    private static final Set<String> REFUSALS = Set.of("PAYMENT_METHOD_NOT_APPLICABLE", "PROVIDER_REJECTED",
+            "PROVIDER_UNAVAILABLE");
 
     private final PaymentsApi paymentsApi;
     private final PaymentServiceProperties properties;
@@ -49,7 +52,7 @@ public class PaymentClient {
                 .onErrorResume(WebClientResponseException.class, ex -> Mono.just(refusedOrUnknown(ex, request)))
                 .onErrorResume(ex -> {
                     log.warn("No answer from payment-service for payment {}, its outcome is unknown: {}",
-                            request.getPaymentKey(), ex.toString());
+                            request.getTransactionUid(), ex.toString());
                     return Mono.just(PaymentCreationResult.outcomeUnknown());
                 });
     }
@@ -72,40 +75,30 @@ public class PaymentClient {
         PaymentDto payment = response.getBody();
         if (response.getStatusCode() == HttpStatus.ACCEPTED || payment == null) {
             log.warn("payment-service answered {} for payment {}: the outcome is unknown",
-                    response.getStatusCode().value(), request.getPaymentKey());
+                    response.getStatusCode().value(), request.getTransactionUid());
             return PaymentCreationResult.outcomeUnknown();
         }
         if (payment.getStatus() == PaymentStatusDto.FAILED) {
-            log.info("Payment {} was refused before: {}", request.getPaymentKey(), payment.getFailureReason());
+            log.info("Payment {} was refused before: {}", request.getTransactionUid(), payment.getFailureReason());
             return PaymentCreationResult.refused();
         }
         return PaymentCreationResult.created(payment);
     }
 
-    // refused for sure: the method does not fit, the provider refused, the provider was not reached (payment-service
-    // marked it FAILED), or our request was wrong (4xx, nothing stored). Any other 5xx may come after the INSERT
+    // refused for sure only with one of the known codes. Anything else says nothing about a payment an earlier call
+    // may have created: a 5xx after the INSERT, a 400, 401 or 403 before the payment was looked up, TRANSACTION_UID_REUSED
     private static PaymentCreationResult refusedOrUnknown(WebClientResponseException ex,
                                                           CreatePaymentRequestDto request) {
         String error = GatewayErrors.errorCodeOf(ex);
-        if (PAYMENT_KEY_REUSED.equals(error)) {
-            log.error("PAYMENT_KEY_REUSED: payment {} exists in payment-service with other data, its outcome is "
-                    + "unknown", request.getPaymentKey());
-            return PaymentCreationResult.outcomeUnknown();
-        }
-        if (isMethodRefusal(error) || GatewayErrors.PROVIDER_REFUSALS.contains(error)) {
-            log.warn("payment-service refused payment {}: {} {}", request.getPaymentKey(), ex.getStatusCode().value(),
-                    error);
+        if (REFUSALS.contains(error)) {
+            log.warn("payment-service refused payment {}: {} {}", request.getTransactionUid(),
+                    ex.getStatusCode().value(), error);
             return PaymentCreationResult.refused();
         }
-        if (ex.getStatusCode().is5xxServerError()) {
-            log.warn("payment-service answered {} {} for payment {}: the outcome is unknown",
-                    ex.getStatusCode().value(), error, request.getPaymentKey());
-            return PaymentCreationResult.outcomeUnknown();
-        }
-        // its body goes to the log only: it may name columns or constraints
-        log.error("payment-service answered {} to payment {}: {}", ex.getStatusCode().value(),
-                request.getPaymentKey(), ex.getResponseBodyAsString());
-        return PaymentCreationResult.refused();
+        // the body goes to the log only: it may name columns or constraints
+        log.error("payment-service answered {} to payment {}, its outcome is unknown: {}", ex.getStatusCode().value(),
+                request.getTransactionUid(), ex.getResponseBodyAsString());
+        return PaymentCreationResult.outcomeUnknown();
     }
 
     private static ApiException translate(WebClientResponseException ex) {

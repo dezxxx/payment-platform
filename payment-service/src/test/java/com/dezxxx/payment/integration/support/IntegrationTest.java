@@ -147,15 +147,15 @@ public abstract class IntegrationTest {
                 .exchange();
     }
 
-    protected static CreatePaymentRequestDto deposit(UUID paymentKey, String amount) {
-        return new CreatePaymentRequestDto(paymentKey, UUID.randomUUID(), PaymentTypeDto.DEPOSIT,
+    protected static CreatePaymentRequestDto deposit(UUID transactionUid, String amount) {
+        return new CreatePaymentRequestDto(transactionUid, UUID.randomUUID(), PaymentTypeDto.DEPOSIT,
                 new BigDecimal(amount), "UAH")
                 .paymentMethodId(CARD)
                 .country("UKR");
     }
 
-    protected static CreatePaymentRequestDto withdrawal(UUID paymentKey, String amount) {
-        return new CreatePaymentRequestDto(paymentKey, UUID.randomUUID(), PaymentTypeDto.WITHDRAWAL,
+    protected static CreatePaymentRequestDto withdrawal(UUID transactionUid, String amount) {
+        return new CreatePaymentRequestDto(transactionUid, UUID.randomUUID(), PaymentTypeDto.WITHDRAWAL,
                 new BigDecimal(amount), "UAH");
     }
 
@@ -164,12 +164,12 @@ public abstract class IntegrationTest {
     }
 
     // the provider's answer to a new operation: 201 with its own id; fits a transaction and a payout
-    protected static ResponseDefinitionBuilder created(UUID providerPaymentId, UUID paymentKey) {
+    protected static ResponseDefinitionBuilder created(UUID externalId, UUID transactionUid) {
         return aResponse().withStatus(201)
                 .withHeader("Content-Type", "application/json")
-                .withBody("{\"id\":\"" + providerPaymentId + "\",\"merchantId\":\"" + MERCHANT_ID
+                .withBody("{\"uid\":\"" + externalId + "\",\"merchantId\":\"" + MERCHANT_ID
                         + "\",\"amount\":1010.00,\"currency\":\"UAH\",\"status\":\"PENDING\","
-                        + "\"createdAt\":\"2026-12-08T10:00:00Z\",\"externalId\":\"" + paymentKey + "\"}");
+                        + "\"createdAt\":\"2026-12-08T10:00:00Z\",\"transactionUid\":\"" + transactionUid + "\"}");
     }
 
     protected static ResponseDefinitionBuilder refused(int status, String error) {
@@ -178,8 +178,8 @@ public abstract class IntegrationTest {
                 .withBody("{\"error\":\"" + error + "\",\"message\":\"The provider refused\"}");
     }
 
-    protected static List<LoggedRequest> providerCalls(String path, UUID paymentKey) {
-        return PROVIDER.findAll(postRequestedFor(urlEqualTo(path)).withRequestBody(containing(paymentKey.toString())));
+    protected static List<LoggedRequest> providerCalls(String path, UUID transactionUid) {
+        return PROVIDER.findAll(postRequestedFor(urlEqualTo(path)).withRequestBody(containing(transactionUid.toString())));
     }
 
     protected static String merchantBasicAuth() {
@@ -187,27 +187,27 @@ public abstract class IntegrationTest {
                 .encodeToString((MERCHANT_ID + ":" + SECRET_KEY).getBytes(StandardCharsets.UTF_8));
     }
 
-    protected Map<String, Object> paymentRow(UUID paymentKey) {
-        return jdbc.queryForMap("SELECT payment_id, status, provider_payment_id, failure_reason FROM payments"
-                + " WHERE payment_key = ?", paymentKey);
+    protected Map<String, Object> paymentRow(UUID transactionUid) {
+        return jdbc.queryForMap("SELECT payment_id, status, external_id, failure_reason FROM payments"
+                + " WHERE transaction_uid = ?", transactionUid);
     }
 
-    protected int paymentRows(UUID paymentKey) {
-        return jdbc.queryForObject("SELECT count(*) FROM payments WHERE payment_key = ?", Integer.class, paymentKey);
+    protected int paymentRows(UUID transactionUid) {
+        return jdbc.queryForObject("SELECT count(*) FROM payments WHERE transaction_uid = ?", Integer.class, transactionUid);
     }
 
     // a row the service left NEW: it died between the row and the provider's answer; its first check is far ahead
-    protected void insertNew(UUID paymentKey, UUID userUid, String type, String amount, UUID paymentMethodUid) {
-        jdbc.update("INSERT INTO payments (payment_key, user_uid, type, status, amount, currency_code,"
+    protected void insertNew(UUID transactionUid, UUID userUid, String type, String amount, UUID paymentMethodUid) {
+        jdbc.update("INSERT INTO payments (transaction_uid, user_uid, type, status, amount, currency_code,"
                         + " payment_method_uid, next_check_at)"
                         + " VALUES (?, ?, ?, 'NEW', ?, 'UAH', ?, now() + interval '1 hour')",
-                paymentKey, userUid, type, new BigDecimal(amount), paymentMethodUid);
+                transactionUid, userUid, type, new BigDecimal(amount), paymentMethodUid);
     }
 
     // the reconciliation takes the row on its next run
-    protected void makeDueForCheck(UUID paymentKey, int checksDone) {
-        jdbc.update("UPDATE payments SET next_check_at = now(), check_attempts = ? WHERE payment_key = ?",
-                checksDone, paymentKey);
+    protected void makeDueForCheck(UUID transactionUid, int checksDone) {
+        jdbc.update("UPDATE payments SET next_check_at = now(), check_attempts = ? WHERE transaction_uid = ?",
+                checksDone, transactionUid);
     }
 
     // 0 before the first increment registers the counter

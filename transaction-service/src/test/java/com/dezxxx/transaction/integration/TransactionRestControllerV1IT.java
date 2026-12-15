@@ -92,7 +92,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the offer, when confirm, then 200 PENDING with a payment key, the transaction with the method and the key in one shard")
+    @DisplayName("given the offer, when confirm, then 200 PENDING, the transaction with the method in one shard")
     void confirmsDeposit() {
         // given
         UUID user = UUID.randomUUID();
@@ -104,7 +104,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         // then
         assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING);
         Map<String, Object> transaction = jdbc.queryForMap(
-                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id, payment_method_id, payment_key"
+                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id, payment_method_id"
                         + " FROM transactions"
                         + " WHERE uid = ? AND user_uid = ?", confirmed.getTransactionId(), user);
         assertThat(transaction).containsEntry("type", "DEPOSIT").containsEntry("status", "PENDING")
@@ -113,8 +113,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         assertThat((BigDecimal) transaction.get("amount")).isEqualByComparingTo("100.00");
         assertThat((BigDecimal) transaction.get("fee")).isEqualByComparingTo("0");
 
-        assertThat(transaction).containsEntry("payment_method_id", CARD)
-                .containsEntry("payment_key", confirmed.getPaymentKey());
+        assertThat(transaction).containsEntry("payment_method_id", CARD);
         assertThat(confirmed.getAmount()).isEqualByComparingTo("100.00");
         assertThat(confirmed.getCurrencyCode()).isEqualTo("USD");
 
@@ -123,7 +122,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
 
     @Test
     @DisplayName("given a confirmed deposit, when confirm repeats with the same offerToken, then 200 with the same"
-            + " transaction and payment key, nothing new")
+            + " transaction, nothing new")
     void repeatedConfirmReturnsSameTransaction() {
         // given
         UUID user = UUID.randomUUID();
@@ -136,7 +135,6 @@ class TransactionRestControllerV1IT extends IntegrationTest {
         // then
         assertThat(second).isEqualTo(first);
         assertThat(transactions(user)).isEqualTo(1);
-        assertThat(second.getPaymentKey()).isEqualTo(first.getPaymentKey());
     }
 
     @Test
@@ -191,7 +189,7 @@ class TransactionRestControllerV1IT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a PENDING deposit, when cancelled, then 200 FAILED, reason CANCELLED, the payment key kept")
+    @DisplayName("given a PENDING deposit, when cancelled, then 200 FAILED, reason CANCELLED")
     void cancelsDeposit() {
         // given
         UUID user = UUID.randomUUID();
@@ -202,10 +200,9 @@ class TransactionRestControllerV1IT extends IntegrationTest {
 
         // then
         assertThat(cancelled.getStatus()).isEqualTo(TransactionStatusDto.FAILED);
-        Map<String, Object> row = jdbc.queryForMap("SELECT status, failure_reason, payment_key FROM transactions"
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, failure_reason FROM transactions"
                 + " WHERE uid = ? AND user_uid = ?", confirmed.getTransactionId(), user);
-        assertThat(row).containsEntry("status", "FAILED").containsEntry("failure_reason", "CANCELLED")
-                .containsEntry("payment_key", confirmed.getPaymentKey());
+        assertThat(row).containsEntry("status", "FAILED").containsEntry("failure_reason", "CANCELLED");
     }
 
     @Test

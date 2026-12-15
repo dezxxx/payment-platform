@@ -12,18 +12,18 @@ groups:
           description: "The circuit breaker to {{ $labels.name }} has been open for a minute: its calls are refused with 503 DEPENDENCY_UNAVAILABLE."
 
       # the payment was not created and its transaction could not be cancelled: it stays PENDING,
-      # a withdrawal keeps the money reserved; support cancels it again
+      # a withdrawal keeps the money reserved; the recovery cancels it again
       - alert: PaymentCompensationFailed
         expr: sum(increase(individuals_payment_compensation_total{job="individuals-api", result="failed"}[5m])) > 0
         labels:
           severity: critical
         annotations:
           summary: "A transaction without a payment was not cancelled"
-          description: "{{ $value | humanize }} cancels failed in the last 5 minutes (PAYMENT_NOT_COMPENSATED): find the transactionId in the ERROR log and cancel it again."
+          description: "{{ $value | humanize }} cancels failed in the last 5 minutes (PAYMENT_NOT_COMPENSATED): the recovery repeats them with growing pauses. If TransactionPendingTooLong stays too, find the transactionId in the ERROR log."
 
   - name: transaction-service
     rules:
-      # the provider never answered: the money is neither credited nor returned
+      # the money is neither credited nor returned; the recovery and the reconciliation go on meanwhile
       - alert: TransactionPendingTooLong
         expr: transaction_pending_oldest_seconds{job="transaction-service"} > 300
         for: 1m
@@ -31,7 +31,7 @@ groups:
           severity: warning
         annotations:
           summary: "A transaction has been PENDING for more than 5 minutes"
-          description: "The oldest PENDING transaction is {{ $value | humanizeDuration }} old: the provider did not answer."
+          description: "The oldest PENDING transaction is {{ $value | humanizeDuration }} old: payment-service or the provider gives no final status. Find the transactionId in the recovery log of individuals-api."
 
       # every message in a DLT is an answer nobody applied: it needs a person
       - alert: TransactionDeadLetters
@@ -40,7 +40,7 @@ groups:
           severity: warning
         annotations:
           summary: "Messages from {{ $labels.topic }} went to {{ $labels.topic }}.transaction-service.dlt"
-          description: "{{ $value | humanize }} messages in the last 5 minutes: the consumer gave up on them after the retries, or at once for an unknown transaction."
+          description: "{{ $value | humanize }} messages in the last 5 minutes: the consumer gave up on them after the retries, or at once for an unknown transaction or another externalId."
 
       # the payment ended opposite to the transaction: a WITHDRAWAL paid out after its cancel is money the
       # platform lost; a DEPOSIT charged after its cancel is money the user is owed
@@ -50,7 +50,7 @@ groups:
           severity: critical
         annotations:
           summary: "A {{ $labels.type }} ended opposite to its payment"
-          description: "{{ $value | humanize }} in the last 5 minutes (TRANSACTION_INCONSISTENT): find the paymentKey in the ERROR log and settle it with the provider."
+          description: "{{ $value | humanize }} in the last 5 minutes (TRANSACTION_INCONSISTENT): find the transactionUid in the ERROR log and settle it with the provider."
 
       # the consumer falls behind the provider's answers
       - alert: TransactionConsumerLag
@@ -71,6 +71,15 @@ groups:
         annotations:
           summary: "Shard {{ $labels.shard }} keeps unsent status events"
           description: "{{ $value | humanize }} rows in outbox_events for 2 minutes (-1: the shard cannot be counted): Kafka or the shard is unavailable, see the ERROR log of TransactionStatusPublisher."
+
+      # the publisher cannot read the row: nobody learns this final status until support repairs it
+      - alert: TransactionOutboxEventFailed
+        expr: transaction_outbox_failed{job="transaction-service"} > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Shard {{ $labels.shard }} set status events aside"
+          description: "{{ $value | humanize }} rows in outbox_events with failed_at: read failure_reason, then clear both columns to send them again."
 
       # a transaction keeps one provider operation and another id came: the stored one stays
       - alert: TransactionProviderPaymentMismatch
@@ -113,7 +122,7 @@ groups:
 
   - name: fake-payment-provider
     rules:
-      # the platform does not know a finished payment: its operation stays PENDING
+      # the platform does not get an outcome: it learns it only when payment-service asks for the status itself
       - alert: ProviderWebhookUndelivered
         expr: max(provider_webhook_undelivered_oldest_seconds{job="fake-payment-provider"}) > 300
         for: 1m
@@ -153,6 +162,15 @@ groups:
           summary: "webhook-service cannot send its outbox to Kafka"
           description: "{{ $value | humanize }} events have waited in outbox_events for over 2 minutes."
 
+      # the payload cannot be decoded: the event does not go out until support repairs the row
+      - alert: OutboxEventFailed
+        expr: max(outbox_failed{job="webhook-service"}) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "webhook-service set outcome events aside"
+          description: "{{ $value | humanize }} rows in outbox_events with failed_at: read failure_reason, then clear both columns to send them again."
+
   - name: payment-service
     rules:
       # an outcome opposite to the payment's final status: the provider took or paid money the platform
@@ -163,26 +181,26 @@ groups:
           severity: critical
         annotations:
           summary: "A payment outcome contradicts its final status"
-          description: "{{ $value | humanize }} contradictions in the last 5 minutes (PAYMENT_INCONSISTENT): find the paymentKey in the ERROR log."
+          description: "{{ $value | humanize }} contradictions in the last 5 minutes (PAYMENT_INCONSISTENT): find the transactionUid in the ERROR log."
 
-      # the service died between writing NEW and the provider's answer
+      # the provider's answer to the creation is still unknown, the checks go on every 10 minutes
       - alert: PaymentStuckNew
         expr: max(payment_new_stale{job="payment-service"}) > 0
         for: 1m
         labels:
           severity: warning
         annotations:
-          summary: "Payments are NEW after every check"
-          description: "{{ $value | humanize }} payments have an unknown outcome after 5 attempts: support finds the provider operation by externalId = paymentKey."
+          summary: "Payments are NEW after 4 checks"
+          description: "{{ $value | humanize }} payments have an unknown outcome (PAYMENT_OUTCOME_UNKNOWN): support finds the provider operation by transactionUid."
 
-      # a check found the provider refused a payment whose transaction is still PENDING: support cancels it
+      # a check found the provider refused a payment whose transaction is still PENDING: individuals-api cancels it
       - alert: PaymentReconcileRejected
         expr: sum(increase(payment_reconcile_total{job="payment-service", result="rejected"}[5m])) > 0
         labels:
           severity: warning
         annotations:
           summary: "The provider refused a payment on a check"
-          description: "{{ $value | humanize }} payments in the last 5 minutes became FAILED on a check (PAYMENT_RECONCILE_REJECTED): cancel their transactions, the paymentKey is in the ERROR log."
+          description: "{{ $value | humanize }} payments in the last 5 minutes became FAILED on a check (PAYMENT_RECONCILE_REJECTED): the recovery of individuals-api cancels their transactions within 10 minutes, the transactionUid is in the WARN log."
 
       # no call goes to the provider: every new payment is refused at once
       - alert: ProviderCircuitBreakerOpen
@@ -201,4 +219,4 @@ groups:
           severity: warning
         annotations:
           summary: "Outcome events from {{ $labels.topic }} went to payment-service's dead letters"
-          description: "{{ $value | humanize }} events in the last 5 minutes: an unknown paymentKey, or the database failed on every retry."
+          description: "{{ $value | humanize }} events in the last 5 minutes: an unknown transactionUid, another externalId, or the database failed on every retry."

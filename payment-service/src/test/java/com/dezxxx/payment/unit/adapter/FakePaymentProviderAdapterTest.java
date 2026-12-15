@@ -48,8 +48,8 @@ import org.springframework.web.client.RestClientException;
 @DisplayName("FakePaymentProviderAdapter: how a provider answer becomes accepted, rejected or unknown")
 class FakePaymentProviderAdapterTest {
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
-    private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d92");
+    private static final UUID TRANSACTION_UID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
+    private static final UUID EXTERNAL_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d92");
     private static final String NOTIFICATION_URL = "http://collector/api/v1/webhooks/fake-payment-provider";
 
     @Mock
@@ -71,7 +71,8 @@ class FakePaymentProviderAdapterTest {
                 new PaymentProperties.Provider("http://provider", "m_shop", "sk", Duration.ofSeconds(1),
                         Duration.ofSeconds(2), new PaymentProperties.Retry(2, Duration.ZERO)),
                 new PaymentProperties.Notification(NOTIFICATION_URL),
-                new PaymentProperties.Reconciliation(Duration.ofSeconds(5), 50, Duration.ofSeconds(10), 4),
+                new PaymentProperties.Reconciliation(Duration.ofSeconds(5), 50, Duration.ofSeconds(10), Duration.ofMinutes(3),
+                    Duration.ofMinutes(10), 4),
                 new PaymentProperties.Kafka("payment.status.updated.payment-service.dlt", 3, Duration.ofSeconds(1)),
                 new PaymentProperties.Metrics(Duration.ofSeconds(15)));
         // the same policy as the bean, with no pause between the attempts
@@ -86,21 +87,21 @@ class FakePaymentProviderAdapterTest {
     }
 
     @Test
-    @DisplayName("given the provider answers 201, when creating a payment, then accepted with its id, and the request carries the key as externalId, the method and the deposit notification address")
+    @DisplayName("given the provider answers 201, when creating a payment, then accepted with its id, and the request carries the key as transactionUid, the method and the deposit notification address")
     void createdPaymentIsAccepted() {
         // given
         when(transactionsApi.createTransaction(any()))
                 .thenReturn(ResponseEntity.status(HttpStatus.CREATED)
-                        .body(new TransactionDto().id(PROVIDER_PAYMENT_ID)));
+                        .body(new TransactionDto().uid(EXTERNAL_ID)));
 
         // when
         ProviderResult result = adapter.createPayment(deposit());
 
         // then
-        assertThat(result).isEqualTo(ProviderResult.accepted(PROVIDER_PAYMENT_ID));
+        assertThat(result).isEqualTo(ProviderResult.accepted(EXTERNAL_ID));
         ArgumentCaptor<TransactionRequestDto> sent = ArgumentCaptor.forClass(TransactionRequestDto.class);
         verify(transactionsApi).createTransaction(sent.capture());
-        assertThat(sent.getValue().getExternalId()).isEqualTo(PAYMENT_KEY.toString());
+        assertThat(sent.getValue().getTransactionUid()).isEqualTo(TRANSACTION_UID.toString());
         assertThat(sent.getValue().getMethod()).isEqualTo(TransactionRequestDto.MethodEnum.CARD);
         assertThat(sent.getValue().getAmount()).isEqualByComparingTo("1010.00");
         assertThat(sent.getValue().getNotificationUrl()).isEqualTo(NOTIFICATION_URL);
@@ -108,17 +109,17 @@ class FakePaymentProviderAdapterTest {
     }
 
     @Test
-    @DisplayName("given the provider answers 200 for a known externalId, when creating a payment, then accepted as well")
+    @DisplayName("given the provider answers 200 for a known transactionUid, when creating a payment, then accepted as well")
     void repeatedPaymentIsAccepted() {
         // given
         when(transactionsApi.createTransaction(any()))
-                .thenReturn(ResponseEntity.ok(new TransactionDto().id(PROVIDER_PAYMENT_ID)));
+                .thenReturn(ResponseEntity.ok(new TransactionDto().uid(EXTERNAL_ID)));
 
         // when
         ProviderResult result = adapter.createPayment(deposit());
 
         // then
-        assertThat(result).isEqualTo(ProviderResult.accepted(PROVIDER_PAYMENT_ID));
+        assertThat(result).isEqualTo(ProviderResult.accepted(EXTERNAL_ID));
     }
 
     @Test
@@ -126,16 +127,16 @@ class FakePaymentProviderAdapterTest {
     void createdPayoutIsAccepted() {
         // given
         when(payoutsApi.createPayout(any()))
-                .thenReturn(ResponseEntity.status(HttpStatus.CREATED).body(new PayoutDto().id(PROVIDER_PAYMENT_ID)));
+                .thenReturn(ResponseEntity.status(HttpStatus.CREATED).body(new PayoutDto().uid(EXTERNAL_ID)));
 
         // when
         ProviderResult result = adapter.createPayout(payout());
 
         // then
-        assertThat(result).isEqualTo(ProviderResult.accepted(PROVIDER_PAYMENT_ID));
+        assertThat(result).isEqualTo(ProviderResult.accepted(EXTERNAL_ID));
         ArgumentCaptor<PayoutRequestDto> sent = ArgumentCaptor.forClass(PayoutRequestDto.class);
         verify(payoutsApi).createPayout(sent.capture());
-        assertThat(sent.getValue().getExternalId()).isEqualTo(PAYMENT_KEY.toString());
+        assertThat(sent.getValue().getTransactionUid()).isEqualTo(TRANSACTION_UID.toString());
         assertThat(sent.getValue().getNotificationUrl()).isEqualTo(NOTIFICATION_URL);
         verifyNoInteractions(transactionsApi);
     }
@@ -156,8 +157,8 @@ class FakePaymentProviderAdapterTest {
     }
 
     @Test
-    @DisplayName("given the provider answers 401, when creating a payment, then rejected: the merchant keys are wrong")
-    void unauthorizedIsRejected() {
+    @DisplayName("given the provider answers 401, when creating a payment, then unreached: the provider did not look at the request, nothing was created")
+    void unauthorizedIsUnreached() {
         // given
         when(transactionsApi.createTransaction(any())).thenThrow(clientError(HttpStatus.UNAUTHORIZED, null));
 
@@ -165,8 +166,25 @@ class FakePaymentProviderAdapterTest {
         ProviderResult result = adapter.createPayment(deposit());
 
         // then
-        assertThat(result).isEqualTo(ProviderResult.rejected());
+        assertThat(result).isEqualTo(ProviderResult.unreached());
         verify(transactionsApi, times(1)).createTransaction(any());
+    }
+
+    @Test
+    @DisplayName("given the provider answers 500 and then 401, when creating a payment, then unknown: the first call may have created the operation")
+    void unauthorizedAfterServerErrorIsUnknown() {
+        // given
+        when(transactionsApi.createTransaction(any()))
+                .thenThrow(HttpServerErrorException.create(HttpStatus.INTERNAL_SERVER_ERROR, "error", HttpHeaders.EMPTY,
+                        new byte[0], null))
+                .thenThrow(clientError(HttpStatus.UNAUTHORIZED, null));
+
+        // when
+        ProviderResult result = adapter.createPayment(deposit());
+
+        // then
+        assertThat(result).isEqualTo(ProviderResult.unknown());
+        verify(transactionsApi, times(2)).createTransaction(any());
     }
 
     @Test
@@ -174,7 +192,7 @@ class FakePaymentProviderAdapterTest {
     void idempotencyConflictIsUnknown() {
         // given
         when(transactionsApi.createTransaction(any())).thenThrow(clientError(HttpStatus.BAD_REQUEST,
-                new ErrorResponseDto().error("IDEMPOTENCY_CONFLICT").message("externalId is used with other data")));
+                new ErrorResponseDto().error("IDEMPOTENCY_CONFLICT").message("transactionUid is used with other data")));
 
         // when
         ProviderResult result = adapter.createPayment(deposit());
@@ -184,24 +202,24 @@ class FakePaymentProviderAdapterTest {
     }
 
     @Test
-    @DisplayName("given the provider answers 500 and then 201, when creating a payment, then accepted after two calls with the same externalId, one retry counted")
+    @DisplayName("given the provider answers 500 and then 201, when creating a payment, then accepted after two calls with the same transactionUid, one retry counted")
     void serverErrorThenCreatedIsAccepted() {
         // given
         when(transactionsApi.createTransaction(any()))
                 .thenThrow(HttpServerErrorException.create(HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error",
                         HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8))
                 .thenReturn(ResponseEntity.status(HttpStatus.CREATED)
-                        .body(new TransactionDto().id(PROVIDER_PAYMENT_ID)));
+                        .body(new TransactionDto().uid(EXTERNAL_ID)));
 
         // when
         ProviderResult result = adapter.createPayment(deposit());
 
         // then
-        assertThat(result).isEqualTo(ProviderResult.accepted(PROVIDER_PAYMENT_ID));
+        assertThat(result).isEqualTo(ProviderResult.accepted(EXTERNAL_ID));
         ArgumentCaptor<TransactionRequestDto> sent = ArgumentCaptor.forClass(TransactionRequestDto.class);
         verify(transactionsApi, times(2)).createTransaction(sent.capture());
-        assertThat(sent.getAllValues()).extracting(TransactionRequestDto::getExternalId)
-                .containsOnly(PAYMENT_KEY.toString());
+        assertThat(sent.getAllValues()).extracting(TransactionRequestDto::getTransactionUid)
+                .containsOnly(TRANSACTION_UID.toString());
         verify(metrics, times(1)).providerRetried();
     }
 
@@ -296,11 +314,11 @@ class FakePaymentProviderAdapterTest {
     }
 
     private static ProviderPaymentRequest deposit() {
-        return new ProviderPaymentRequest(PAYMENT_KEY, new BigDecimal("1010.00"), "UAH", "CARD");
+        return new ProviderPaymentRequest(TRANSACTION_UID, new BigDecimal("1010.00"), "UAH", "CARD");
     }
 
     private static ProviderPaymentRequest payout() {
-        return new ProviderPaymentRequest(PAYMENT_KEY, new BigDecimal("500.00"), "UAH", null);
+        return new ProviderPaymentRequest(TRANSACTION_UID, new BigDecimal("500.00"), "UAH", null);
     }
 
     private static HttpClientErrorException clientError(HttpStatus status, ErrorResponseDto body) {

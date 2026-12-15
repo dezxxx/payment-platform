@@ -34,7 +34,9 @@ public record PaymentProperties(@Valid @NotNull Provider provider,
     public record Reconciliation(@NotNull Duration interval,
                                  @Positive int batchSize,
                                  @NotNull Duration firstCheckDelay,
-                                 @Positive int maxChecks) {
+                                 @NotNull Duration pendingCheckDelay,
+                                 @NotNull Duration maxCheckDelay,
+                                 @Positive int staleAfterChecks) {
     }
 
     public record Kafka(@NotBlank String deadLetterTopic,

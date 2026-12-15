@@ -50,8 +50,8 @@ class SimulatorIT extends IntegrationTest {
         // then
         assertThat(transactionStatus(id)).isEqualTo("SUCCESS");
         Map<String, Object> webhook = jdbc.queryForMap("SELECT direction, event_type, notification_url, delivered,"
-                + " attempts, next_attempt_at IS NOT NULL AS due, payload ->> 'id' AS operation,"
-                + " payload ->> 'status' AS status, payload ->> 'externalId' AS external_id,"
+                + " attempts, next_attempt_at IS NOT NULL AS due, payload ->> 'uid' AS operation,"
+                + " payload ->> 'status' AS status, payload ->> 'transactionUid' AS transaction_uid,"
                 + " payload ->> 'type' AS type, payload ->> 'eventId' = event_id::text AS same_event_id,"
                 + " payload ->> 'occurredAt' IS NOT NULL AS has_occurred_at FROM webhooks");
         assertThat(webhook.get("direction")).isEqualTo("OUTBOUND");
@@ -62,7 +62,7 @@ class SimulatorIT extends IntegrationTest {
         assertThat(webhook.get("due")).isEqualTo(true);
         assertThat(webhook.get("operation")).isEqualTo(id.toString());
         assertThat(webhook.get("status")).isEqualTo("SUCCESS");
-        assertThat(webhook.get("external_id")).isEqualTo("order-100");
+        assertThat(webhook.get("transaction_uid")).isEqualTo("order-100");
         assertThat(webhook.get("type")).isEqualTo("PAYMENT");
         assertThat(webhook.get("same_event_id")).isEqualTo(true);
         assertThat(webhook.get("has_occurred_at")).isEqualTo(true);
@@ -98,7 +98,7 @@ class SimulatorIT extends IntegrationTest {
                 .body(payoutRequest("payout-100", "1000.00"))
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getUid();
         moveTransactionCreatedAtBack(transfer, 16);
         movePayoutCreatedAtBack(payout, 16);
 
@@ -170,6 +170,6 @@ class SimulatorIT extends IntegrationTest {
                 .body(request)
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
     }
 }

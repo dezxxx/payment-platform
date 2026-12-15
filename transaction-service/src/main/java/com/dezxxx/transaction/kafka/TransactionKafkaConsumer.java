@@ -19,12 +19,12 @@ public class TransactionKafkaConsumer {
 
     @KafkaListener(topics = EventTopics.PAYMENT_STATUS_UPDATED)
     public void onPaymentStatusUpdated(PaymentStatusUpdated event) {
-        log.info("PaymentStatusUpdated {} for payment key {}: {}", event.getEventId(), event.getPaymentKey(),
+        log.info("PaymentStatusUpdated {} for transaction uid {}: {}", event.getEventId(), event.getTransactionUid(),
                 event.getStatus());
         boolean succeeded = event.getStatus() == PaymentOutcome.SUCCESS;
         TransactionStatus outcome = succeeded ? TransactionStatus.COMPLETED : TransactionStatus.FAILED;
         String failureReason = succeeded ? null : event.getReason();
-        transactionService.finishPayment(event.getPaymentKey(), outcome, failureReason,
-                event.getProviderPaymentId());
+        transactionService.finishPayment(event.getTransactionUid(), outcome, failureReason,
+                event.getExternalId());
     }
 }

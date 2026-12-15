@@ -20,7 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.util.unit.DataSize;
 
-@DisplayName("SignatureVerifier: HMAC-SHA256 of \"timestamp.body\" and the ±5 minute window")
+@DisplayName("Checking the signature and the time of a notification")
 class SignatureVerifierTest {
 
     public static final String SECRET = "whsec_platform";
@@ -35,7 +35,7 @@ class SignatureVerifierTest {
     private final SignatureVerifier verifier = new SignatureVerifier(PROPERTIES, Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
-    @DisplayName("given the provider's signature of \"timestamp.body\" sent now, when verifying, then no refusal")
+    @DisplayName("A right signature is accepted")
     void acceptsValidSignature() {
         // given
         String timestamp = String.valueOf(NOW.getEpochSecond());
@@ -45,7 +45,20 @@ class SignatureVerifierTest {
     }
 
     @Test
-    @DisplayName("given a valid signature sent 5 minutes ago or 5 minutes ahead, when verifying, then no refusal: the window holds both ways")
+    @DisplayName("The signature made by the provider in its own test is accepted")
+    void acceptsKnownProviderSignature() {
+        // given: the same values as in WebhookSignerTest of fake-payment-provider
+        byte[] body = "The quick brown fox jumps over the lazy dog".getBytes(StandardCharsets.UTF_8);
+        SignatureVerifier verifierAtSendTime = new SignatureVerifier(PROPERTIES,
+                Clock.fixed(Instant.ofEpochSecond(1765400000L), ZoneOffset.UTC));
+
+        // when, then
+        assertThat(verifierAtSendTime.findRefusal(body, "1765400000",
+                "133a1a981d200cffbee75bfd2e0da80a517074cc86e2fceb7e33081b2e87ad2b", "key")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("A notification sent 5 minutes ago or 5 minutes ahead is still accepted")
     void acceptsEdgesOfWindow() {
         // given
         String past = String.valueOf(NOW.minusSeconds(300).getEpochSecond());
@@ -57,7 +70,7 @@ class SignatureVerifierTest {
     }
 
     @Test
-    @DisplayName("given a valid signature sent 301 s ago or 301 s ahead, when verifying, then TIMESTAMP_OUT_OF_RANGE")
+    @DisplayName("A notification older or newer than 5 minutes is rejected")
     void refusesOutsideWindow() {
         // given
         String past = String.valueOf(NOW.minusSeconds(301).getEpochSecond());
@@ -71,7 +84,7 @@ class SignatureVerifierTest {
     }
 
     @Test
-    @DisplayName("given another secret, a changed body, a changed timestamp or an upper-case signature, when verifying, then SIGNATURE_INVALID")
+    @DisplayName("Another secret, a changed body or a changed time is rejected")
     void refusesWrongSignatures() {
         // given
         String timestamp = String.valueOf(NOW.getEpochSecond());
@@ -88,7 +101,7 @@ class SignatureVerifierTest {
     }
 
     @Test
-    @DisplayName("given a missing header, a timestamp that is not a number or too long for a long, when verifying, then SIGNATURE_INVALID")
+    @DisplayName("A missing or broken header is rejected")
     void refusesBrokenHeaders() {
         // given
         String timestamp = String.valueOf(NOW.getEpochSecond());
@@ -100,6 +113,18 @@ class SignatureVerifierTest {
         assertThat(verifier.findRefusal(BODY, "12ab", signature, SECRET)).contains(ErrorCode.SIGNATURE_INVALID);
         assertThat(verifier.findRefusal(BODY, "-1", signature, SECRET)).contains(ErrorCode.SIGNATURE_INVALID);
         assertThat(verifier.findRefusal(BODY, "9".repeat(19), signature, SECRET)).contains(ErrorCode.SIGNATURE_INVALID);
+    }
+
+    @Test
+    @DisplayName("Moving a part of the body into the time header is rejected")
+    void refusesMovedBorder() {
+        // given
+        String timestamp = String.valueOf(NOW.getEpochSecond());
+        byte[] body = "1.5".getBytes(StandardCharsets.UTF_8);
+
+        // when, then: the signed text "timestamp.1.5" is the same for both splits
+        assertThat(verifier.findRefusal("5".getBytes(StandardCharsets.UTF_8), timestamp + ".1",
+                providerSignature(timestamp, body), SECRET)).contains(ErrorCode.SIGNATURE_INVALID);
     }
 
     // the provider's side of the signature, written apart from SignatureVerifier so a mistake there is caught

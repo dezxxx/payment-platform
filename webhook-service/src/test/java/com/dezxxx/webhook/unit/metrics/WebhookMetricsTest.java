@@ -22,7 +22,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.util.unit.DataSize;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("WebhookMetrics: the names the dashboard and the alerts read")
+@DisplayName("Metrics of webhook-service")
 class WebhookMetricsTest {
 
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -46,7 +46,7 @@ class WebhookMetricsTest {
     }
 
     @Test
-    @DisplayName("given a configured provider, when the service has just started, then the counters of the alerts are there with 0")
+    @DisplayName("When the service starts, the alert counters are 0")
     void alertCountersStartAtZero() {
         // then
         assertThat(registry.get("webhook.received").tag("provider", "fake-payment-provider")
@@ -58,7 +58,7 @@ class WebhookMetricsTest {
     }
 
     @Test
-    @DisplayName("given an accepted notification, when the transaction commits, then webhook.received{provider,result} counts it; before the commit nothing")
+    @DisplayName("When a notification is saved, it is added to the counter only after the commit")
     void countsReceivedAfterCommit() {
         // when
         metrics.receivedAfterCommit("fake-payment-provider", WebhookMetrics.RESULT_ACCEPTED);
@@ -75,7 +75,7 @@ class WebhookMetricsTest {
     }
 
     @Test
-    @DisplayName("given two refused notifications, when counting, then webhook.rejected by provider and cause")
+    @DisplayName("When a request is rejected, its cause is added to the counter")
     void countsRejections() {
         // when
         metrics.rejected("fake-payment-provider", WebhookMetrics.CAUSE_SIGNATURE);
@@ -86,15 +86,19 @@ class WebhookMetricsTest {
                 .isEqualTo(1);
         assertThat(registry.get("webhook.rejected").tag("cause", WebhookMetrics.CAUSE_TIMESTAMP).counter().count())
                 .isEqualTo(1);
+        assertThat(registry.get("webhook.received").tag("provider", "fake-payment-provider")
+                .tag("result", WebhookMetrics.RESULT_REJECTED).counter().count()).isEqualTo(2);
     }
 
     @Test
-    @DisplayName("given 3 unsent rows, when the gauge is read, then outbox.unsent is 3")
-    void readsUnsentRows() {
+    @DisplayName("When events wait in the outbox, the metrics show how many are unsent and how many are set aside")
+    void readsUnsentAndFailedRows() {
         // given
         when(outboxEventRepository.countUnsent()).thenReturn(3L);
+        when(outboxEventRepository.countFailed()).thenReturn(1L);
 
         // when, then
         assertThat(registry.get("outbox.unsent").gauge().value()).isEqualTo(3);
+        assertThat(registry.get("outbox.failed").gauge().value()).isEqualTo(1);
     }
 }

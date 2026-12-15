@@ -22,7 +22,7 @@ USER app
 
 COPY --from=build --chown=app:app /workspace/build/libs/webhook-service.jar app.jar
 
-EXPOSE 8089
+EXPOSE 8087
 
 # exec form: the JVM is PID 1 and gets SIGTERM for a clean shutdown
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

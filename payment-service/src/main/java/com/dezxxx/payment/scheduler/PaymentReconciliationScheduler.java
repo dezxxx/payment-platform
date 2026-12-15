@@ -2,6 +2,7 @@ package com.dezxxx.payment.scheduler;
 
 import com.dezxxx.payment.config.PaymentProperties;
 import com.dezxxx.payment.entity.Payment;
+import com.dezxxx.payment.entity.PaymentStatus;
 import com.dezxxx.payment.repository.PaymentRepository;
 import com.dezxxx.payment.service.PaymentService;
 import java.time.Duration;
@@ -13,12 +14,15 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-// asks the provider again about payments whose outcome is unknown: 4 checks after 10, 20, 40, 80 s,
-// with the first call 5 attempts, as the provider retries its webhooks
+// asks the provider about payments without a final status until it answers: NEW - was the operation created,
+// PENDING - what came of it, in case the notification was lost
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class PaymentReconciliationScheduler {
+
+    // the pause reaches max-check-delay long before; keeps the shift within a long
+    private static final int MAX_DOUBLINGS = 20;
 
     private final PaymentRepository paymentRepository;
     private final PaymentService paymentService;
@@ -31,7 +35,7 @@ public class PaymentReconciliationScheduler {
             try {
                 paymentService.recheckAtProvider(payment);
             } catch (RuntimeException ex) {
-                log.atError().addKeyValue("payment_key", payment.getPaymentKey()).setCause(ex)
+                log.atError().addKeyValue("transaction_uid", payment.getTransactionUid()).setCause(ex)
                         .log("The check of the payment failed, it waits for its next check: {}", ex.getMessage());
             }
         }
@@ -43,18 +47,22 @@ public class PaymentReconciliationScheduler {
         PaymentProperties.Reconciliation reconciliation = properties.reconciliation();
         return transactionTemplate.execute(status -> {
             Instant now = Instant.now();
-            List<Payment> due = paymentRepository.lockDueChecks(now, reconciliation.maxChecks(),
-                    reconciliation.batchSize());
+            List<Payment> due = paymentRepository.lockDueChecks(now, reconciliation.batchSize());
             for (Payment payment : due) {
-                Instant nextCheckAt = now.plus(pauseAfter(payment.getCheckAttempts() + 1));
+                Instant nextCheckAt = now.plus(pauseAfterCheck(payment));
                 paymentRepository.recordCheck(payment.getPaymentId(), nextCheckAt);
             }
             return due;
         });
     }
 
-    // after check 1 → 20 s, 2 → 40 s, 3 → 80 s
-    private Duration pauseAfter(int checks) {
-        return properties.reconciliation().firstCheckDelay().multipliedBy(1L << checks);
+    // NEW: 20, 40, 80 s and on, PENDING: 6 min and on; never longer than max-check-delay
+    private Duration pauseAfterCheck(Payment payment) {
+        PaymentProperties.Reconciliation reconciliation = properties.reconciliation();
+        Duration firstPause = payment.getStatus() == PaymentStatus.NEW ? reconciliation.firstCheckDelay()
+                : reconciliation.pendingCheckDelay();
+        int doublings = Math.min(payment.getCheckAttempts() + 1, MAX_DOUBLINGS);
+        Duration pause = firstPause.multipliedBy(1L << doublings);
+        return pause.compareTo(reconciliation.maxCheckDelay()) < 0 ? pause : reconciliation.maxCheckDelay();
     }
 }

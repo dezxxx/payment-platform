@@ -98,7 +98,7 @@ class IncomingWebhookIT extends IntegrationTest {
                 .body(payoutRequest("payout-100", "1000.00"))
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getUid();
 
         // when
         postSigned("/webhook/payout", statusUpdate(id, "SUCCESS", null)).expectStatus().isOk();
@@ -185,22 +185,22 @@ class IncomingWebhookIT extends IntegrationTest {
         UUID id = createDeposit("order-100");
 
         // when, then
-        postSigned("/webhook/transaction", "{\"id\":\"" + id + "\"}")
+        postSigned("/webhook/transaction", "{\"uid\":\"" + id + "\"}")
                 .expectStatus().isBadRequest()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("VALIDATION_ERROR");
-        postSigned("/webhook/transaction", "{\"id\":\"" + id + "\",\"status\":\"PENDING\"}")
+        postSigned("/webhook/transaction", "{\"uid\":\"" + id + "\",\"status\":\"PENDING\"}")
                 .expectStatus().isBadRequest();
         assertThat(transactionStatus(id)).isEqualTo("PENDING");
     }
 
-    private UUID createDeposit(String externalId) {
+    private UUID createDeposit(String transactionUid) {
         return asMerchant(shop).post().uri("/api/v1/transactions")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(depositRequest(externalId, "500.00", MethodEnum.CARD))
+                .body(depositRequest(transactionUid, "500.00", MethodEnum.CARD))
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
     }
 
     private RestTestClient.ResponseSpec postSigned(String path, String body) {
@@ -217,8 +217,8 @@ class IncomingWebhookIT extends IntegrationTest {
 
     private static String statusUpdate(UUID id, String status, String reason) {
         return reason == null
-                ? "{\"id\":\"" + id + "\",\"status\":\"" + status + "\"}"
-                : "{\"id\":\"" + id + "\",\"status\":\"" + status + "\",\"reason\":\"" + reason + "\"}";
+                ? "{\"uid\":\"" + id + "\",\"status\":\"" + status + "\"}"
+                : "{\"uid\":\"" + id + "\",\"status\":\"" + status + "\",\"reason\":\"" + reason + "\"}";
     }
 
     private static byte[] bytes(String body) {

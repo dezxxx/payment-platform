@@ -38,13 +38,13 @@ class PaymentClientTest {
     private static final PaymentServiceProperties PROPERTIES =
             new PaymentServiceProperties("http://payment-service", Duration.ofSeconds(1), Duration.ofSeconds(8));
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
+    private static final UUID TRANSACTION_UID = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
-    private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a");
+    private static final UUID EXTERNAL_ID = UUID.fromString("1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a");
 
     private static final String PAYMENT_JSON = """
-            {"paymentId":"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","paymentKey":"%s","type":"DEPOSIT","status":"%s",\
-            "providerPaymentId":"%s","amount":102.50,"currencyCode":"UAH","createdAt":"2026-12-08T10:00:00Z",\
+            {"paymentId":"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","transactionUid":"%s","type":"DEPOSIT","status":"%s",\
+            "externalId":"%s","amount":102.50,"currencyCode":"UAH","createdAt":"2026-12-08T10:00:00Z",\
             "updatedAt":"2026-12-08T10:00:00Z"}
             """;
 
@@ -81,7 +81,7 @@ class PaymentClientTest {
                 .assertNext(result -> {
                     assertThat(result.outcome()).isEqualTo(Outcome.CREATED);
                     assertThat(result.payment().getStatus()).isEqualTo(PaymentStatusDto.PENDING);
-                    assertThat(result.payment().getProviderPaymentId()).isEqualTo(PROVIDER_PAYMENT_ID);
+                    assertThat(result.payment().getExternalId()).isEqualTo(EXTERNAL_ID);
                 })
                 .verifyComplete();
 
@@ -126,24 +126,24 @@ class PaymentClientTest {
     }
 
     @Test
-    @DisplayName("given 400 VALIDATION_ERROR, when creating a payment, then REFUSED: a 4xx stored nothing")
-    void badRequestIsRefused() {
+    @DisplayName("given 400 VALIDATION_ERROR, when creating a payment, then OUTCOME_UNKNOWN: the body is checked before the payment is looked for")
+    void badRequestIsOutcomeUnknown() {
         // given / when / then
-        assertOutcome(problem(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR"), Outcome.REFUSED);
+        assertOutcome(problem(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR"), Outcome.OUTCOME_UNKNOWN);
     }
 
     @Test
-    @DisplayName("given a 4xx without a body, when creating a payment, then REFUSED: a 4xx stored nothing")
-    void refusalWithoutBodyIsRefused() {
+    @DisplayName("given 403 without a code, when creating a payment, then OUTCOME_UNKNOWN: payment-service did not look for the payment")
+    void forbiddenIsOutcomeUnknown() {
         // given / when / then
-        assertOutcome(ClientResponse.create(HttpStatus.FORBIDDEN).build(), Outcome.REFUSED);
+        assertOutcome(ClientResponse.create(HttpStatus.FORBIDDEN).build(), Outcome.OUTCOME_UNKNOWN);
     }
 
     @Test
-    @DisplayName("given 409 PAYMENT_KEY_REUSED, when creating a payment, then OUTCOME_UNKNOWN: a payment with our key exists")
+    @DisplayName("given 409 TRANSACTION_UID_REUSED, when creating a payment, then OUTCOME_UNKNOWN: a payment of our transaction exists")
     void keyReusedIsOutcomeUnknown() {
         // given / when / then
-        assertOutcome(problem(HttpStatus.CONFLICT, "PAYMENT_KEY_REUSED"), Outcome.OUTCOME_UNKNOWN);
+        assertOutcome(problem(HttpStatus.CONFLICT, "TRANSACTION_UID_REUSED"), Outcome.OUTCOME_UNKNOWN);
     }
 
     @Test
@@ -173,12 +173,12 @@ class PaymentClientTest {
     }
 
     private static String payment(String status) {
-        return PAYMENT_JSON.formatted(PAYMENT_KEY, status, PROVIDER_PAYMENT_ID);
+        return PAYMENT_JSON.formatted(TRANSACTION_UID, status, EXTERNAL_ID);
     }
 
     private static CreatePaymentRequestDto deposit() {
         return new CreatePaymentRequestDto()
-                .paymentKey(PAYMENT_KEY)
+                .transactionUid(TRANSACTION_UID)
                 .userUid(UUID.randomUUID())
                 .type(PaymentTypeDto.DEPOSIT)
                 .amount(new BigDecimal("102.50"))

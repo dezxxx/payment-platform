@@ -27,8 +27,8 @@ public class PayoutRestControllerV1 implements PayoutsApi {
     }
 
     @Override
-    public ResponseEntity<PayoutDto> getPayout(UUID id) {
-        return ResponseEntity.ok(payoutService.findOwn(id));
+    public ResponseEntity<PayoutDto> getPayout(UUID uid) {
+        return ResponseEntity.ok(payoutService.findOwn(uid));
     }
 
     @Override

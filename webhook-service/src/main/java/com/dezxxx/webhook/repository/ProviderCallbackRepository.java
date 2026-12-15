@@ -11,10 +11,10 @@ public interface ProviderCallbackRepository extends JpaRepository<ProviderCallba
     // the unique (provider, provider_event_id) decides a repeat, two requests at once included: 0 rows = stored already
     @Modifying
     @Query(value = """
-            INSERT INTO provider_callbacks (uid, provider, provider_event_id, type, provider_payment_id, payment_key,
+            INSERT INTO provider_callbacks (uid, provider, provider_event_id, type, external_id, transaction_uid,
                                             status, reason, occurred_at, payload)
             VALUES (gen_random_uuid(), :#{#callback.provider}, :#{#callback.providerEventId}, :#{#callback.type},
-                    :#{#callback.providerPaymentId}, :#{#callback.paymentKey}, :#{#callback.status},
+                    :#{#callback.externalId}, :#{#callback.transactionUid}, :#{#callback.status},
                     :#{#callback.reason}, :#{#callback.occurredAt}, :#{#callback.payload})
             ON CONFLICT (provider, provider_event_id) DO NOTHING
             """, nativeQuery = true)

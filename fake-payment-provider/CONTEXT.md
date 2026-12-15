@@ -50,7 +50,7 @@ Rejected:
 | | |
 |---|---|
 | Module | its own Gradle build, package `com.dezxxx.provider`, Spring MVC, port **8086** |
-| Database | its own PostgreSQL `provider-postgres`, host port **5438**, database / user `provider`; Flyway `V001__create_tables.sql`, `ddl-auto: validate` |
+| Database | its own PostgreSQL `provider-postgres`, host port **5438**, database / user `provider`; Flyway `V001__create_tables.sql`, `V002__add_webhook_event_id.sql`, `V003__rename_external_id_to_transaction_uid.sql`, `ddl-auto: validate` |
 | Contract | `openapi/fake-payment-provider.yaml`; the server interfaces are generated (`interfaceOnly`, `delegatePattern`, `useBeanValidation`, suffix `Dto`); controllers `rest/*RestControllerV1` implement them |
 | Client | the same contract generates `fake-payment-provider-client` (non-reactive `@HttpExchange` interfaces + DTOs), published to Nexus (`make provider-publish`); payment-service and webhook-service use it, the contract lives in one place |
 | Image | the `Dockerfile` builds the jar inside the image; the gateway reads nothing from Nexus |
@@ -69,14 +69,14 @@ Every path, its codes and its bodies are in the contract; Swagger UI on http://l
 | `POST` | `/api/v1/merchants` | `ADMIN` | **201** `{merchantId, secretKey, webhookSecret}`, shown once |
 | `POST` | `/api/v1/transactions` | `MERCHANT` | **201** new `PENDING` deposit; **200** the same operation for a repeat |
 | `GET` | `/api/v1/transactions` | `MERCHANT` | **200** own deposits, newest first; `start_date`, `end_date` optional, `page` (0), `size` (20, max 100) |
-| `GET` | `/api/v1/transactions/{id}` | `MERCHANT` | **200**; a foreign or unknown id **404** `Transaction not found` |
+| `GET` | `/api/v1/transactions/{uid}` | `MERCHANT` | **200**; a foreign or unknown id **404** `Transaction not found` |
 | `POST` | `/api/v1/payouts` | `MERCHANT` | the same as deposits, always `BANK_TRANSFER` |
-| `GET` | `/api/v1/payouts`, `/api/v1/payouts/{id}` | `MERCHANT` | the same as deposits; **404** `Payout not found` |
+| `GET` | `/api/v1/payouts`, `/api/v1/payouts/{uid}` | `MERCHANT` | the same as deposits; **404** `Payout not found` |
 | `POST` | `/webhook/transaction`, `/webhook/payout` | the payment network, signed | **200**; unknown id **404**; wrong signature **401**; body over 64 KB or invalid **400** |
 
 Requests:
 
-- `TransactionRequest`: `externalId` (1-100), `amount`, `currency` (`^[A-Z]{3}$`), `method` (`CARD`, `BANK_TRANSFER`),
+- `TransactionRequest`: `transactionUid` (1-100), `amount`, `currency` (`^[A-Z]{3}$`), `method` (`CARD`, `BANK_TRANSFER`),
   `description` (≤ 255, optional), `notificationUrl`, `metadata` (optional, ≤ 20 string keys → string values).
 - `PayoutRequest`: the same without `method` and `description`.
 - `amount`: minimum `0.01`, at most two decimals (`@Digits(16, 2)`); `BigDecimal` in code, `NUMERIC(18, 2)` in the
@@ -87,13 +87,13 @@ Requests:
   `NotificationUrlValidator.requireValid`: the address must parse as a URI and have a host, otherwise **400**
   `VALIDATION_ERROR` "notificationUrl is not a valid URL: …" and nothing is stored. `http://[` passes the pattern and
   would fail only at the delivery.
-- `StatusUpdate` (incoming): `id` (the operation's uid), `status` (`SUCCESS` or `FAILED`; `PENDING` is refused),
+- `StatusUpdate` (incoming): `uid`, `status` (`SUCCESS` or `FAILED`; `PENDING` is refused),
   `reason` (optional).
 
-Answers carry `id` (uid), `merchantId` (the login), `externalId`, the terms, `status`, `createdAt`, `updatedAt`.
+Answers carry `uid`, `merchantId` (the login), `transactionUid`, the terms, `status`, `createdAt`, `updatedAt`.
 The outgoing webhook to the merchant is `WebhookNotification`: `eventId` (the same in every attempt, the receiver
-recognises a repeat by it), `type` (`PAYMENT` for a deposit, `PAYOUT`), `id`, `externalId` (the merchant's key, the
-platform finds its operation by it), `status`, `reason`, `occurredAt`. Headers `X-Webhook-Timestamp` (epoch seconds of
+recognises a repeat by it), `type` (`PAYMENT` for a deposit, `PAYOUT`), `uid`, `transactionUid` (the merchant's id of
+the operation, the platform finds its transaction by it), `status`, `reason`, `occurredAt`. Headers `X-Webhook-Timestamp` (epoch seconds of
 the send) and `X-Webhook-Signature` (hex HMAC-SHA256 of `"timestamp.body"`); the receiver refuses a timestamp outside
 its window, so a captured webhook cannot be replayed later.
 
@@ -103,11 +103,11 @@ its window, so a captured webhook cannot be replayed later.
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | a broken field (`field: reason`, several sorted and joined by `; `), not JSON or an unknown enum (`Request body is not valid JSON`), a bad query parameter, a webhook body over 64 KB |
 | `LIMIT_EXCEEDED` | 400 | over the method limit: `Transfer limit for CARD is 10000.00` |
-| `IDEMPOTENCY_CONFLICT` | 400 | the `externalId` exists with other terms: `externalId order-100 is already used with other data` |
+| `IDEMPOTENCY_CONFLICT` | 400 | the `transactionUid` exists with other terms: `transactionUid order-100 is already used with other data` |
 | `UNAUTHORIZED` | 401 | no or wrong Basic credentials (`WWW-Authenticate: Basic realm="fake-payment-provider"`), wrong webhook signature (`Wrong signature`) |
 | `FORBIDDEN` | 403 | the role does not fit: a merchant registers a merchant, the admin calls the merchant API |
 | `NOT_FOUND` | 404 | a foreign or unknown operation, an unknown path |
-| `METHOD_NOT_ALLOWED` | 405 | e.g. `DELETE /api/v1/transactions/{id}` |
+| `METHOD_NOT_ALLOWED` | 405 | e.g. `DELETE /api/v1/transactions/{uid}` |
 | `INTERNAL_ERROR` | 500 | anything else; logged at ERROR with the stack trace |
 
 One 400 for every refused request, the reason is in `error`. Rejected: 422 for the limit - `error` already tells the
@@ -135,7 +135,8 @@ cases apart, and the gateway's own spec knows only 400, 401, 403 and 404.
 - **The platform's merchant** on a local stand: an empty gateway database → one `POST /api/v1/merchants` by the admin →
   the three values into `.env` (`PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY`, `PROVIDER_WEBHOOK_SECRET`) → restart
   payment-service and webhook-service. Again after every wipe of the gateway database. A stand may keep its own seed
-  outside the repository: `src/main/resources/db/seed-local/V100__seed_platform_merchant.sql` (in `.gitignore`) with
+  outside the repository: `src/main/resources/db/seed-local/R__seed_platform_merchant.sql` (in `.gitignore`;
+  repeatable, so it runs after every versioned migration: a numbered one would make Flyway refuse each later `V00N`) with
   the `INSERT ... ON CONFLICT (login) DO NOTHING` of that merchant row - the hash of the secret key and the webhook
   secret encrypted with that stand's `PROVIDER_ENCRYPTION_PASSWORD` and `PROVIDER_ENCRYPTION_SALT`; docker compose adds
   `classpath:db/seed-local` to `SPRING_FLYWAY_LOCATIONS`, so after a wipe Flyway creates the merchant again, and a
@@ -151,10 +152,10 @@ Rejected:
 
 ## 5. Operations
 
-**Idempotent create.** The first step is the lookup by the key `(merchant_id, external_id)`; a found row is a repeat
+**Idempotent create.** The first step is the lookup by the key `(merchant_id, transaction_uid)`; a found row is a repeat
 and is answered from the row: compare the terms → **200** or **400** `IDEMPOTENCY_CONFLICT`. Only a new operation goes
-on to the limit and the insert. `UNIQUE (merchant_id, external_id)`; the insert is a native
-`INSERT ... ON CONFLICT (merchant_id, external_id) DO NOTHING` that returns the rows inserted:
+on to the limit and the insert. `UNIQUE (merchant_id, transaction_uid)`; the insert is a native
+`INSERT ... ON CONFLICT (merchant_id, transaction_uid) DO NOTHING` that returns the rows inserted:
 
 - `1` → read the new row → **201**;
 - `0` → an identical parallel request inserted first: read that row and compare the terms (`Operation.hasSameTerms`: amount by value - `500` equals `500.00`,
@@ -177,8 +178,10 @@ that the id exists. Lists: `created_at BETWEEN :from AND :to`, newest first. A m
 (`CreatedAtRange`: `1970-01-01` .. `9999-12-31T23:59:59Z`). Not `:from IS NULL OR ...`: a NULL parameter has no type
 and PostgreSQL fails with "could not determine data type of parameter".
 
-**Identifiers.** Outside only `uid UUID` (`DEFAULT uuidv7()`, PostgreSQL 18: grows with time, so the index appends at
-the end); inside `id BIGSERIAL` for keys. Sequential ids outside could be enumerated. All times `TIMESTAMPTZ`, Hibernate
+**Identifiers.** The operation's own id outside is only `uid UUID` (the same name in JSON, `DEFAULT uuidv7()`, PostgreSQL 18: grows with time, so the index appends at
+the end); inside `id BIGSERIAL` for keys. Sequential ids outside could be enumerated. One name in the
+table and in JSON: rejected `id` in JSON, the column `id` is the row number, another value. For the platform this id
+comes from outside, it keeps it as `externalId`; the platform's id of the operation is `transaction_uid` here. All times `TIMESTAMPTZ`, Hibernate
 `jdbc.time_zone: UTC`.
 
 ## 6. The payment network (simulator) and the outcome
@@ -249,7 +252,8 @@ Outbox style: the row is written with the status, HTTP happens outside any datab
 **Backoff** 10 s, 20 s, 40 s, 80 s: attempts at 0, 10, 30, 70 and 150 s, so a receiver down for half a minute still
 gets it. **At most 5 attempts** (`max-attempts`): after the 5th failure the row stays `delivered = false`, the claim no
 longer takes it, an ERROR log names the webhook, and the gauge of the oldest undelivered webhook keeps growing and raises
-the alert. The operation of the platform waits in `PENDING`; support settles it. Rejected: repeating forever - a dead
+the alert `ProviderWebhookUndelivered`. The platform learns the outcome without the webhook: payment-service reads the
+status of the operation itself (`GET` by `uid`, its §3a). Rejected: repeating forever - a dead
 receiver gets hammered for days and the alert is the same.
 
 **Breaker** `webhook-delivery`: window 10 calls, at least 5, opens at 50 % failures, open 30 s, then 1 trial call.
@@ -280,9 +284,9 @@ signature. mTLS is a possible production addition.
 
 ```
 merchants     id, login UNIQUE, secret_key_hash, webhook_secret_encrypted BYTEA, name, created_at
-transactions  id, uid UNIQUE, merchant_id FK, external_id, amount, currency, method, status, description,
+transactions  id, uid UNIQUE, merchant_id FK, transaction_uid, amount, currency, method, status, description,
               notification_url, metadata JSONB, created_at, updated_at
-              UNIQUE (merchant_id, external_id); CHECK amount > 0, currency ^[A-Z]{3}$, method, status
+              UNIQUE (merchant_id, transaction_uid); CHECK amount > 0, currency ^[A-Z]{3}$, method, status
 payouts       the same without method and description
 webhooks      id, merchant_id FK, direction (INBOUND | OUTBOUND), event_type (TRANSACTION | PAYOUT), entity_id,
               event_id UUID UNIQUE (the notification's eventId, the same in every attempt),
@@ -354,7 +358,8 @@ Integration - one class per interaction, against the whole application (`@Spring
 | `SimulatorIT` | finished after the delay and once, not before; two simulators in parallel on 10 operations → 10 webhooks |
 | `IncomingWebhookIT` | signed FAILED, late outcome, the same outcome twice, wrong / changed / missing signature, body over 64 KB |
 | `WebhookDeliveryIT` | the merchant gets the stored payload with its `eventId`, the timestamp and the signature of `"timestamp.body"`; 500 (the retry sends the same body), 302 / 307 (not delivered, the redirect not followed), a broken stored address does not stop the batch, backoff 10 s and 80 s, no sixth attempt after five failures, a dead address, the breaker, the gauge |
-| `DatabaseConstraintsIT` | every CHECK, UNIQUE and FK of `V001` |
+| `DatabaseConstraintsIT` | every CHECK, UNIQUE and FK of the schema |
+| `SchemaUpgradeIT` | a database at `V001` → `V003`: the rows stay, each webhook gets its own `event_id`, the ids of the operations are the same under `transaction_uid` and `uid`, an undelivered notification gets the new names and the fields its old body did not have (`eventId`, `type`, `occurredAt`) |
 | `QueryPlanIT` | `EXPLAIN` of the simulator, delivery and list queries uses their indexes |
 
 Support: `IntegrationTest` - one PostgreSQL container and one `FakeWebhookReceiver` (a JDK `HttpServer` that records

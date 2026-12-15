@@ -244,13 +244,13 @@ class WebhookDeliveryIT extends IntegrationTest {
         assertThat(oldestUndelivered()).isZero();
     }
 
-    private UUID finishedDeposit(String externalId, TransactionRequestDto request) {
+    private UUID finishedDeposit(String transactionUid, TransactionRequestDto request) {
         UUID id = asMerchant(shop).post().uri("/api/v1/transactions")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(request.externalId(externalId))
+                .body(request.transactionUid(transactionUid))
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
         moveTransactionCreatedAtBack(id, 4);
         simulator.finishDueOperations();
         return id;

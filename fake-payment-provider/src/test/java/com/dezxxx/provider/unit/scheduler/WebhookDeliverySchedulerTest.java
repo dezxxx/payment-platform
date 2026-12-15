@@ -57,7 +57,7 @@ class WebhookDeliverySchedulerTest {
 
     private static final String URL = "http://merchant/webhook/transaction";
 
-    private static final String PAYLOAD = "{\"id\":\"1\",\"status\":\"SUCCESS\"}";
+    private static final String PAYLOAD = "{\"uid\":\"1\",\"status\":\"SUCCESS\"}";
 
     private static final String WEBHOOK_SECRET = "whsec_test";
 

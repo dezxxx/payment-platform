@@ -29,6 +29,7 @@ import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
 import com.dezxxx.transaction.repository.OutboxEventRepository;
+import com.dezxxx.transaction.repository.PendingTransactionRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -131,6 +132,7 @@ class TransactionServiceTransferTest {
     @BeforeEach
     void setUp() {
         transactionService = new TransactionService(transactionRepository,
+                mock(PendingTransactionRepository.class),
                 mock(OutboxEventRepository.class), JsonMapper.builder().build(),
                 walletService,
                 FEES, new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner,

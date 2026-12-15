@@ -13,7 +13,7 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
     // the row locks live until the publisher's COMMIT: another instance skips these rows instead of sending them twice
     @Query(value = """
             SELECT * FROM outbox_events
-            WHERE sent_at IS NULL
+            WHERE sent_at IS NULL AND failed_at IS NULL
             ORDER BY created_at
             LIMIT :limit
             FOR UPDATE SKIP LOCKED
@@ -24,6 +24,13 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
     @Query("UPDATE OutboxEvent e SET e.sentAt = :sentAt WHERE e.uid = :uid")
     int markSent(UUID uid, Instant sentAt);
 
-    @Query(value = "SELECT count(*) FROM outbox_events WHERE sent_at IS NULL", nativeQuery = true)
+    @Modifying
+    @Query("UPDATE OutboxEvent e SET e.failedAt = :failedAt, e.failureReason = :failureReason WHERE e.uid = :uid")
+    int markFailed(UUID uid, Instant failedAt, String failureReason);
+
+    @Query(value = "SELECT count(*) FROM outbox_events WHERE sent_at IS NULL AND failed_at IS NULL", nativeQuery = true)
     long countUnsent();
+
+    @Query(value = "SELECT count(*) FROM outbox_events WHERE failed_at IS NOT NULL", nativeQuery = true)
+    long countFailed();
 }

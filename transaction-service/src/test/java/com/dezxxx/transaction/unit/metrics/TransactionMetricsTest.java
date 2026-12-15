@@ -137,16 +137,19 @@ class TransactionMetricsTest {
     }
 
     @Test
-    @DisplayName("given counts of two shards, when the publisher reports them, then transaction.outbox.unsent per shard holds the latest")
-    void keepsUnsentPerShard() {
+    @DisplayName("given counts of two shards, when the publisher reports them, then transaction.outbox.unsent and transaction.outbox.failed per shard hold the latest")
+    void keepsOutboxCountsPerShard() {
         // when
         metrics.outboxUnsent("ds_0", 3);
         metrics.outboxUnsent("ds_1", 0);
         metrics.outboxUnsent("ds_0", 1);
+        metrics.outboxFailed("ds_0", 0);
+        metrics.outboxFailed("ds_0", 2);
 
         // then
         assertThat(registry.get("transaction.outbox.unsent").tag("shard", "ds_0").gauge().value()).isEqualTo(1);
         assertThat(registry.get("transaction.outbox.unsent").tag("shard", "ds_1").gauge().value()).isZero();
+        assertThat(registry.get("transaction.outbox.failed").tag("shard", "ds_0").gauge().value()).isEqualTo(2);
     }
 
     @Test

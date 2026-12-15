@@ -4,11 +4,10 @@ skinparam maxMessageSize 280
 skinparam responseMessageBelowArrow true
 legend top left
   | Name | What it is | Created by | Where it is stored |
-  | transactionId | our transaction | transaction-service | transactions.uid |
-  | paymentKey | our key of the payment, sent so a repeat finds the same operation | transaction-service at confirm | transactions.payment_key, payments.payment_key |
-  | providerPaymentId | the provider's own id of the operation (the external id) | fake-payment-provider | payments.provider_payment_id, transactions.provider_payment_id |
-  externalId is only a field name in the provider's API: it carries our paymentKey, never the provider's id.
-  The mapping transactionId ↔ paymentKey ↔ providerPaymentId lives in transaction-service, one row of transactions.
+  | transactionUid | the id of our transaction, by which its payment is known in every service and at the provider, so a repeat finds the same operation | transaction-service at confirm | transactions.uid, payments.transaction_uid, provider_callbacks.transaction_uid |
+  | externalId | the id the provider gave the operation; the provider itself calls it uid | fake-payment-provider | payments.external_id, transactions.external_id, provider_callbacks.external_id |
+  transaction-service calls the id transactionId.
+  The mapping transactionUid ↔ externalId lives in transaction-service, one row of transactions.
 end legend
 
 participant "fake-payment-provider" as Provider
@@ -21,7 +20,7 @@ box "webhook-service" #F5F9FF
     database "webhook-postgres" as DB
 end box
 
-Provider -> Sec: POST /api/v1/webhooks/fake-payment-provider\nX-Webhook-Timestamp (epoch seconds), X-Webhook-Signature (hex)\n{eventId, type, id = providerPaymentId, externalId = paymentKey, status, reason, occurredAt}
+Provider -> Sec: POST /api/v1/webhooks/fake-payment-provider\nX-Webhook-Timestamp (epoch seconds), X-Webhook-Signature (hex)\n{eventId, type, uid, transactionUid, status, reason, occurredAt}
 Sec -> Sec: a new trace starts here: the server span of this request is its root;\na traceparent header from the provider is not continued (an outside caller)
 
 alt no settings for the provider name in the path
@@ -30,15 +29,15 @@ else body over 64 KB
     Sec --> Provider: 413 (body too large) PAYLOAD_TOO_LARGE; webhook.rejected{cause=size}
 else size fits
     Sec -> Ver: raw bytes, both headers, the provider's secret
-    Ver -> Ver: headers present, timestamp a number;\n|timestamp - Clock| ≤ 5 min (past and future);\nHMAC-SHA256("timestamp.body") vs the header, MessageDigest.isEqual
+    Ver -> Ver: headers present, timestamp a number;\nHMAC-SHA256("timestamp.body") vs the header, MessageDigest.isEqual;\nthen |timestamp - Clock| ≤ 5 min (past and future)
     alt a header missing, timestamp not a number, signature differs
         Sec --> Provider: 401 (we do not know who you are) SIGNATURE_INVALID;\nwebhook.rejected{cause=signature}, WARN with the cause, no body, no signatures
-    else timestamp outside the window
+    else the signature is valid, the timestamp outside the window
         Sec --> Provider: 401 (we do not know who you are) TIMESTAMP_OUT_OF_RANGE;\nwebhook.rejected{cause=timestamp}
     else the signature is valid: only these bytes are parsed
         Sec -> WC: the same bytes, kept by the filter
         WC -> Ad: bytes
-        Ad --> WC: own callback type, or the cause:\nnot JSON → MALFORMED_JSON; a required field empty → MISSING_FIELD;\nexternalId or id not a UUID, type not PAYMENT / PAYOUT, status not SUCCESS / FAILED → UNKNOWN_VALUE\n(unknown fields are ignored)
+        Ad --> WC: own callback type, or the cause:\nnot JSON or an empty body → MALFORMED_JSON; a required field empty → MISSING_FIELD;\ntransactionUid or uid not a UUID, type not PAYMENT / PAYOUT, status not SUCCESS / FAILED,\nreason over 255 characters → UNKNOWN_VALUE\n(unknown fields are ignored)
         alt not understood
             WC -> Svc: the cause and the raw body
             Svc -> DB: DB transaction: INSERT unknown_callbacks (provider, cause, payload)
@@ -50,16 +49,16 @@ else size fits
         else understood
             WC -> Svc: callback
             group one DB transaction
-                Svc -> DB: INSERT provider_callbacks (provider, provider_event_id = eventId, type,\nprovider_payment_id = id, payment_key = externalId, status, reason, occurred_at, payload)\nON CONFLICT (provider, provider_event_id) DO NOTHING
+                Svc -> DB: INSERT provider_callbacks (provider, provider_event_id = eventId, type,\nexternal_id = uid, transaction_uid, status, reason, occurred_at, payload)\nON CONFLICT (provider, provider_event_id) DO NOTHING
                 alt 1 row: a new notification
-                    Svc -> DB: INSERT outbox_events (topic payment.status.updated, event_key = paymentKey,\npayload = Avro PaymentStatusUpdated {new eventId, paymentKey = externalId,\nproviderPaymentId = id, status, reason, occurredAt},\ntraceparent = the trace of this request)
+                    Svc -> DB: INSERT outbox_events (uid = the new eventId, topic payment.status.updated, event_key = transactionUid,\npayload = Avro PaymentStatusUpdated {eventId = uid of the row, transactionUid,\nexternalId = uid, status, reason, occurredAt},\ntraceparent = the trace of this request)
                     Svc -> DB: COMMIT
                 else 0 rows: this eventId is stored already (a resend, a new timestamp and signature included)
                     Svc -> DB: COMMIT, nothing written
                 end
             end
             alt COMMIT done, a new notification
-                WC --> Provider: 200 (success) after the COMMIT;\nwebhook.received{result=accepted}, INFO provider_event_id, payment_key, status
+                WC --> Provider: 200 (success) after the COMMIT;\nwebhook.received{result=accepted}, INFO provider_event_id, transaction_uid, status
             else COMMIT done, a repeat
                 WC --> Provider: 200 (success); webhook.received{result=duplicate}, INFO provider_event_id
             else an INSERT or the COMMIT failed (database unavailable)
@@ -70,10 +69,10 @@ else size fits
 end
 
 note over Provider, DB
-  the key: the provider returns externalId = paymentKey, which payment-service sent when it created the payment.
-  It goes to provider_callbacks.payment_key, to the event field paymentKey and to the Kafka key;
-  transaction-service finds its transaction by it (transactions.payment_key), payment-service its payment (payments.payment_key).
-  The provider's own id (id) travels as providerPaymentId: transaction-service keeps it as the mapping transaction ↔ provider operation.
+  the key: the provider returns transactionUid, which payment-service sent when it created the payment.
+  It goes to provider_callbacks.transaction_uid, to the event field transactionUid and to the Kafka key;
+  transaction-service finds its transaction by it (transactions.uid), payment-service its payment (payments.transaction_uid).
+  The provider's uid goes on as externalId: transaction-service keeps it as the mapping transaction ↔ provider operation.
 end note
 note over Provider, DB
   two requests with one eventId at once: the second waits on the unique index until the first commits, then gets 0 rows → one row, one event.

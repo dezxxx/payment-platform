@@ -33,7 +33,8 @@ import tools.jackson.databind.ObjectMapper;
 
 // sends the unsent rows of outbox_events, each shard on its own: a shard that is down stops only its own events.
 // sent_at is set only after the broker acknowledged, so a failure leaves the row for the next run: at-least-once,
-// the readers deduplicate by eventId (the row's uid)
+// the readers deduplicate by eventId (the row's uid). A row that cannot be turned into an event would fail on every
+// run, so it is set aside with the reason
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -43,15 +44,23 @@ public class TransactionStatusPublisher {
 
     private static final String SELECT_UNSENT = """
             SELECT uid, transaction_uid, payload::text AS payload, traceparent FROM outbox_events
-            WHERE sent_at IS NULL ORDER BY created_at LIMIT ? FOR UPDATE SKIP LOCKED
+            WHERE sent_at IS NULL AND failed_at IS NULL ORDER BY created_at LIMIT ? FOR UPDATE SKIP LOCKED
             """;
 
     private static final String MARK_SENT = "UPDATE outbox_events SET sent_at = ? WHERE uid = ?";
 
-    private static final String COUNT_UNSENT = "SELECT count(*) FROM outbox_events WHERE sent_at IS NULL";
+    private static final String MARK_FAILED =
+            "UPDATE outbox_events SET failed_at = ?, failure_reason = ? WHERE uid = ?";
+
+    private static final int FAILURE_REASON_MAX_LENGTH = 255;
+
+    private static final String COUNT_UNSENT =
+            "SELECT count(*) FROM outbox_events WHERE sent_at IS NULL AND failed_at IS NULL";
+
+    private static final String COUNT_FAILED = "SELECT count(*) FROM outbox_events WHERE failed_at IS NOT NULL";
 
     // a shard that cannot be counted shows -1: TransactionOutboxNotDrained fires on any value but 0
-    private static final long UNSENT_UNKNOWN = -1;
+    private static final long COUNT_UNKNOWN = -1;
 
     private final ShardDataSources shardDataSources;
     private final KafkaTemplate<Object, Object> kafkaTemplate;
@@ -74,16 +83,17 @@ public class TransactionStatusPublisher {
                 log.error("Events of shard {} were not sent, they wait; the other shard is sent as usual: {}",
                         shard.name(), ex.getMessage(), ex);
             }
-            metrics.outboxUnsent(shard.name(), unsentCount(shard));
+            metrics.outboxUnsent(shard.name(), count(shard, COUNT_UNSENT));
+            metrics.outboxFailed(shard.name(), count(shard, COUNT_FAILED));
         }
     }
 
-    private long unsentCount(ShardOutbox shard) {
+    private long count(ShardOutbox shard, String query) {
         try {
-            return shard.jdbc().queryForObject(COUNT_UNSENT, Long.class);
+            return shard.jdbc().queryForObject(query, Long.class);
         } catch (DataAccessException ex) {
-            log.error("Shard {} is unavailable, its unsent events cannot be counted", shard.name(), ex);
-            return UNSENT_UNKNOWN;
+            log.error("Shard {} is unavailable, its outbox events cannot be counted", shard.name(), ex);
+            return COUNT_UNKNOWN;
         }
     }
 
@@ -94,19 +104,34 @@ public class TransactionStatusPublisher {
                 resultSet.getObject("uid", UUID.class), resultSet.getObject("transaction_uid", UUID.class),
                 resultSet.getString("payload"), resultSet.getString("traceparent")), properties.batchSize());
         for (OutboxRow row : rows) {
-            if (!send(row)) {
+            TransactionStatusChanged event;
+            try {
+                event = eventOf(row);
+            } catch (RuntimeException ex) {
+                setAside(shard, row, ex);
+                continue;
+            }
+            if (!send(row, event)) {
                 return;
             }
             shard.jdbc().update(MARK_SENT, Timestamp.from(Instant.now(clock)), row.uid());
         }
     }
 
+    // support clears failed_at when the cause is gone, and the row is sent again
+    private void setAside(ShardOutbox shard, OutboxRow row, RuntimeException ex) {
+        String reason = ex.toString();
+        shard.jdbc().update(MARK_FAILED, Timestamp.from(Instant.now(clock)),
+                reason.substring(0, Math.min(reason.length(), FAILURE_REASON_MAX_LENGTH)), row.uid());
+        log.error("Event {} of transaction {} cannot be read, set aside in outbox_events of shard {}: {}",
+                row.uid(), row.transactionUid(), shard.name(), reason, ex);
+    }
+
     // "try": the span scope is opened only to be closed
     @SuppressWarnings("try")
-    private boolean send(OutboxRow row) {
+    private boolean send(OutboxRow row, TransactionStatusChanged event) {
         Span span = continueTrace(row.traceparent()).name("publish " + EventTopics.TRANSACTION_STATUS_CHANGED).start();
         try (Tracer.SpanInScope ignored = tracer.withSpan(span)) {
-            TransactionStatusChanged event = eventOf(row);
             kafkaTemplate.send(EventTopics.TRANSACTION_STATUS_CHANGED, event.getUserUid().toString(), event)
                     .get(properties.sendTimeout().toMillis(), TimeUnit.MILLISECONDS);
             log.info("TransactionStatusChanged {} of transaction {} sent: {}", row.uid(), row.transactionUid(),

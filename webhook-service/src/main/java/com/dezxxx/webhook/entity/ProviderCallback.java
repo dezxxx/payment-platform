@@ -27,9 +27,9 @@ public class ProviderCallback {
 
     private String type;
 
-    private UUID providerPaymentId;
+    private UUID externalId;
 
-    private UUID paymentKey;
+    private UUID transactionUid;
 
     private String status;
 

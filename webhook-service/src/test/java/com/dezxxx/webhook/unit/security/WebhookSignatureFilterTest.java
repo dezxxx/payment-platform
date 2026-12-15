@@ -24,7 +24,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("WebhookSignatureFilter: known provider (404), size (413), signature and time (401); only then the controller")
+@DisplayName("The filter in front of the controller")
 class WebhookSignatureFilterTest {
 
     private static final String PATH = "/api/v1/webhooks/fake-payment-provider";
@@ -49,7 +49,7 @@ class WebhookSignatureFilterTest {
     }
 
     @Test
-    @DisplayName("given a signed body sent now, when filtering, then the chain goes on with the same bytes and nothing is counted")
+    @DisplayName("A signed request reaches the controller with the same bytes")
     void passesSignedBody() throws Exception {
         // given
         MockHttpServletRequest request = webhook(PATH, SignatureVerifierTest.BODY, TIMESTAMP,
@@ -65,7 +65,7 @@ class WebhookSignatureFilterTest {
     }
 
     @Test
-    @DisplayName("given a provider name with no settings, when filtering, then 404 PROVIDER_NOT_FOUND, the chain stops, no counter")
+    @DisplayName("An unknown provider is rejected with 404 before the controller")
     void refusesUnknownProvider() throws Exception {
         // given
         MockHttpServletRequest request = webhook("/api/v1/webhooks/other-bank", SignatureVerifierTest.BODY, TIMESTAMP,
@@ -76,14 +76,14 @@ class WebhookSignatureFilterTest {
 
         // then
         assertThat(response.getStatus()).isEqualTo(404);
-        assertThat(response.getContentAsString()).contains("\"error\":\"PROVIDER_NOT_FOUND\"",
+        assertThat(response.getContentAsString()).contains("\"code\":\"PROVIDER_NOT_FOUND\"",
                 "\"instance\":\"/api/v1/webhooks/other-bank\"");
         assertThat(chain.getRequest()).isNull();
         verifyNoInteractions(metrics);
     }
 
     @Test
-    @DisplayName("given a body over the 64-byte test limit, when filtering, then 413 PAYLOAD_TOO_LARGE and webhook.rejected{cause=size}")
+    @DisplayName("A too large body is rejected with 413 before the controller")
     void refusesLargeBody() throws Exception {
         // given
         byte[] large = new byte[65];
@@ -95,13 +95,13 @@ class WebhookSignatureFilterTest {
 
         // then
         assertThat(response.getStatus()).isEqualTo(413);
-        assertThat(response.getContentAsString()).contains("\"error\":\"PAYLOAD_TOO_LARGE\"");
+        assertThat(response.getContentAsString()).contains("\"code\":\"PAYLOAD_TOO_LARGE\"");
         assertThat(chain.getRequest()).isNull();
         verify(metrics).rejected("fake-payment-provider", WebhookMetrics.CAUSE_SIZE);
     }
 
     @Test
-    @DisplayName("given a wrong signature, when filtering, then 401 SIGNATURE_INVALID as problem+json and webhook.rejected{cause=signature}")
+    @DisplayName("A wrong signature is rejected with 401 before the controller")
     void refusesWrongSignature() throws Exception {
         // given
         MockHttpServletRequest request = webhook(PATH, SignatureVerifierTest.BODY, TIMESTAMP, "0".repeat(64));
@@ -112,13 +112,13 @@ class WebhookSignatureFilterTest {
         // then
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getContentType()).isEqualTo("application/problem+json");
-        assertThat(response.getContentAsString()).contains("\"error\":\"SIGNATURE_INVALID\"", "\"status\":401");
+        assertThat(response.getContentAsString()).contains("\"code\":\"SIGNATURE_INVALID\"", "\"status\":401");
         assertThat(chain.getRequest()).isNull();
         verify(metrics).rejected("fake-payment-provider", WebhookMetrics.CAUSE_SIGNATURE);
     }
 
     @Test
-    @DisplayName("given a valid signature sent 10 minutes ago, when filtering, then 401 TIMESTAMP_OUT_OF_RANGE and webhook.rejected{cause=timestamp}")
+    @DisplayName("An old notification is rejected with 401 before the controller")
     void refusesOldTimestamp() throws Exception {
         // given
         String old = String.valueOf(SignatureVerifierTest.NOW.minusSeconds(600).getEpochSecond());
@@ -130,7 +130,7 @@ class WebhookSignatureFilterTest {
 
         // then
         assertThat(response.getStatus()).isEqualTo(401);
-        assertThat(response.getContentAsString()).contains("\"error\":\"TIMESTAMP_OUT_OF_RANGE\"");
+        assertThat(response.getContentAsString()).contains("\"code\":\"TIMESTAMP_OUT_OF_RANGE\"");
         verify(metrics).rejected("fake-payment-provider", WebhookMetrics.CAUSE_TIMESTAMP);
     }
 

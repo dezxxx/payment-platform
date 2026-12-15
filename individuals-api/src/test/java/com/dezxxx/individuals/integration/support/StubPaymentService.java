@@ -25,17 +25,17 @@ public final class StubPaymentService {
 
     public static final String CARD = "00000000-0000-0000-0000-000000000002";
 
-    public static final String PROVIDER_PAYMENT_ID = "1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a";
+    public static final String EXTERNAL_ID = "1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a";
 
     private static final Answer CARD_METHOD = new Answer(200, "application/json", """
             [{"uid":"%s","code":"CARD","name":"Bank card","currencyCode":"UAH","minAmount":10.00,"maxAmount":5000.00}]
             """.formatted(CARD), Duration.ZERO);
 
     private static final Answer PAYMENT_PENDING = new Answer(201, "application/json", """
-            {"paymentId":"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","paymentKey":"0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b",\
-            "type":"DEPOSIT","status":"PENDING","providerPaymentId":"%s","amount":102.50,"currencyCode":"UAH",\
+            {"paymentId":"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","transactionUid":"0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b",\
+            "type":"DEPOSIT","status":"PENDING","externalId":"%s","amount":102.50,"currencyCode":"UAH",\
             "createdAt":"2026-12-08T10:00:00Z","updatedAt":"2026-12-08T10:00:00Z"}
-            """.formatted(PROVIDER_PAYMENT_ID), Duration.ZERO);
+            """.formatted(EXTERNAL_ID), Duration.ZERO);
 
     private final List<Received> received = new CopyOnWriteArrayList<>();
 

@@ -39,7 +39,6 @@ class PaymentSagaIT extends IntegrationTest {
 
     private static final UUID TRANSACTION_ID = UUID.fromString("7c9e6679-7425-40de-944b-e07fc1f90ae7");
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
     // 100.00 with a 2.50 fee: the provider charges the total, the method limits are compared with it
     private static final String DEPOSIT_TERMS = """
@@ -47,21 +46,21 @@ class PaymentSagaIT extends IntegrationTest {
             "offerToken":"%s"}""".formatted(OFFER_TOKEN);
 
     private static final String DEPOSIT_CONFIRMED = """
-            {"transactionId":"%s","status":"PENDING","paymentKey":"%s","amount":102.50,"currencyCode":"UAH",\
-            "paymentMethodId":"%s","country":"UKR"}""".formatted(TRANSACTION_ID, PAYMENT_KEY, StubPaymentService.CARD);
+            {"transactionId":"%s","status":"PENDING","amount":102.50,"currencyCode":"UAH",\
+            "paymentMethodId":"%s","country":"UKR"}""".formatted(TRANSACTION_ID, StubPaymentService.CARD);
 
     private static final String WITHDRAWAL_CONFIRMED = """
-            {"transactionId":"%s","status":"PENDING","paymentKey":"%s","amount":50.00,"currencyCode":"UAH"}"""
-            .formatted(TRANSACTION_ID, PAYMENT_KEY);
+            {"transactionId":"%s","status":"PENDING","amount":50.00,"currencyCode":"UAH"}"""
+            .formatted(TRANSACTION_ID);
 
     private static final String PROVIDER_PAYMENT_KEPT = """
-            {"transactionId":"%s","providerPaymentId":"%s"}"""
-            .formatted(TRANSACTION_ID, StubPaymentService.PROVIDER_PAYMENT_ID);
+            {"transactionId":"%s","externalId":"%s"}"""
+            .formatted(TRANSACTION_ID, StubPaymentService.EXTERNAL_ID);
 
     private static final String PAYMENT_NEW = """
-            {"paymentId":"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","paymentKey":"%s","type":"DEPOSIT","status":"NEW",\
+            {"paymentId":"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","transactionUid":"%s","type":"DEPOSIT","status":"NEW",\
             "amount":102.50,"currencyCode":"UAH","createdAt":"2026-12-08T10:00:00Z","updatedAt":"2026-12-08T10:00:00Z"}\
-            """.formatted(PAYMENT_KEY);
+            """.formatted(TRANSACTION_ID);
 
     private static final String CANCELLED = """
             {"transactionId":"%s","status":"FAILED"}""".formatted(TRANSACTION_ID);
@@ -121,7 +120,7 @@ class PaymentSagaIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the payment is created, when confirming a deposit, then 200 PENDING, payment-service got the key, the total, the method and the country, the provider's id is kept once, nothing is cancelled and the key never reaches the client")
+    @DisplayName("given the payment is created, when confirming a deposit, then 200 PENDING, payment-service got the transaction id, the total, the method and the country, the provider's id is kept once, nothing is cancelled and the payment fields never reach the client")
     void depositPaymentCreated() {
         // given
         TRANSACTION_SERVICE.answerPathEndingWith("/deposit/confirm", 200, DEPOSIT_CONFIRMED);
@@ -132,16 +131,16 @@ class PaymentSagaIT extends IntegrationTest {
                 .expectStatus().isOk()
                 .expectBody()
                 .jsonPath("$.status").isEqualTo("PENDING")
-                .jsonPath("$.paymentKey").doesNotExist();
+                .jsonPath("$.currencyCode").doesNotExist();
 
         // then
         assertThat(PAYMENT_SERVICE.paymentsCreated()).singleElement().satisfies(call -> assertThat(call.body())
-                .contains("\"paymentKey\":\"" + PAYMENT_KEY + "\"", "\"type\":\"DEPOSIT\"", "\"amount\":102.5",
+                .contains("\"transactionUid\":\"" + TRANSACTION_ID + "\"", "\"type\":\"DEPOSIT\"", "\"amount\":102.5",
                         "\"paymentMethodId\":\"" + StubPaymentService.CARD + "\"", "\"country\":\"UKR\"",
                         "\"userUid\":\"" + PERSON_SERVICE.userUid() + "\""));
         assertThat(providerPaymentCalls()).singleElement().satisfies(call -> {
             assertThat(call.userUid()).isEqualTo(PERSON_SERVICE.userUid().toString());
-            assertThat(call.body()).contains("\"providerPaymentId\":\"" + StubPaymentService.PROVIDER_PAYMENT_ID + "\"");
+            assertThat(call.body()).contains("\"externalId\":\"" + StubPaymentService.EXTERNAL_ID + "\"");
         });
         assertThat(cancels()).isEmpty();
     }

@@ -50,10 +50,10 @@ else
     else terms from the token
         TS -> TS: span offer.link, child of confirm:\nSpan Link → the init span (traceparent from the token)
         group one DB transaction
-            TS -> DB: INSERT transactions PENDING (terms incl. fee, payment_method_id,\npayment_key = new random UUID)\nON CONFLICT (user_uid, request_id) DO NOTHING
+            TS -> DB: INSERT transactions PENDING (terms incl. fee, payment_method_id)\nON CONFLICT (user_uid, request_id) DO NOTHING
             alt requestId taken: a repeat (the answer was lost)
                 TS -> DB: SELECT by requestId
-                TS --> Client: 200 (success) the same transactionId, its status and the same paymentKey\n(expiry not checked)
+                TS --> Client: 200 (success) the same transactionId, its status\n(expiry not checked)
             else expiresAt passed
                 TS -> DB: ROLLBACK
                 TS --> Client: 400 (bad request) OFFER_EXPIRED → init again
@@ -64,49 +64,48 @@ else
                     TS --> Client: 404 (not found) / 400 (bad request)
                 else
                     TS -> DB: COMMIT
-                    TS -> TS: INFO confirmed: transactionId, paymentKey (traceId of the confirm trace)
-                    TS --> Client: 200 (success) transactionId, PENDING, paymentKey,\namount = amount + fee (what the provider charges),\ncurrencyCode, paymentMethodId, country
+                    TS -> TS: INFO confirmed: transactionId (traceId of the confirm trace)
+                    TS --> Client: 200 (success) transactionId, PENDING,\namount = amount + fee (what the provider charges),\ncurrencyCode, paymentMethodId, country
                 end
             end
         end
     end
 end
 note right of DB: any DB error → ROLLBACK, 500 (error on our side)
-note over TS, DB: payment_key is committed before individuals-api calls payment-service:\nthe outcome event always finds the transaction
+note over TS, DB: the transaction is committed before individuals-api calls payment-service:\nthe outcome event always finds it; a payment nobody created is recovered (sequence-payment-recovery)
 
 == async: the payment outcome, one DB transaction ==
-Kafka -> Cons: PaymentStatusUpdated (key paymentKey)\npaymentKey, providerPaymentId, status SUCCESS / FAILED, reason; own consumer group
-Cons -> TS: finish by paymentKey
-TS -> DB: SELECT by payment_key\n(both shards: the event has no userUid)
-alt no transaction with this paymentKey
+Kafka -> Cons: PaymentStatusUpdated (key transactionUid)\ntransactionUid, externalId, status SUCCESS / FAILED, reason; own consumer group
+Cons -> TS: finish by transactionUid
+TS -> DB: SELECT by uid = transactionUid\n(both shards: the event has no userUid)
+alt no transaction with this transactionUid
     TS -> TS: TRANSACTION_NOT_FOUND → exception
 else found
-TS -> DB: UPDATE transactions SET status,\nprovider_payment_id = COALESCE(provider_payment_id, :providerPaymentId)\nWHERE uid AND user_uid (its shard) AND status = 'PENDING'
+TS -> DB: UPDATE transactions SET status,\nexternal_id = COALESCE(external_id, :externalId)\nWHERE uid AND user_uid (its shard) AND status = 'PENDING'\nAND (external_id IS NULL or the same as in the event)
 alt 1 row, SUCCESS
     TS -> WS: credit amount (the fee stays with the platform)
 else 1 row, FAILED
     TS -> TS: no money moved
 else 0 rows
-    TS -> DB: SELECT its status again
-    alt the same outcome already (COMPLETED + SUCCESS, FAILED + FAILED)
+    TS -> DB: SELECT its status and external_id again
+    alt another external_id is stored
+        TS -> TS: PROVIDER_PAYMENT_MISMATCH → exception: the status, the balance and the id stay;\nERROR with both ids, provider id mismatch counter + 1 → alert
+    else the same outcome already (COMPLETED + SUCCESS, FAILED + FAILED)
         TS -> TS: a repeat → INFO, nothing changes, no second event
     else the opposite outcome (FAILED + SUCCESS: cancelled, but the provider took the money)
-        TS -> TS: nothing changes; ERROR with paymentKey and transactionId,\ninconsistency counter + 1 → alert; support settles it
+        TS -> TS: nothing changes; ERROR with transactionId,\ninconsistency counter + 1 → alert; support settles it
     end
 end
 end
 alt 1 row
     TS -> DB: INSERT outbox_events (TransactionStatusChanged: eventId, transactionId, userUid,\ntype, status COMPLETED / FAILED, failureReason, occurredAt; traceparent of this consumer span)
 end
-alt the stored provider_payment_id differs from the event
-    TS -> TS: kept as stored; ERROR PROVIDER_PAYMENT_MISMATCH with transactionId,\ninconsistency counter + 1 → alert
-end
 alt ok
     TS -> DB: COMMIT: the status, the mapping and the event together
-    TS -> TS: INFO finished: transactionId, paymentKey, status (traceId of the outcome trace):\nin Loki one transactionId finds both traces
+    TS -> TS: INFO finished: transactionId, status (traceId of the outcome trace):\nin Loki one transactionId finds both traces
     TS -> TS: afterCommit, 1 row only:\ntransaction_finished_total{type, status} + 1
     Cons -> Kafka: commit offset
-else not found (TransactionServiceException)
+else not found or another provider id (TransactionServiceException)
     TS -> DB: ROLLBACK
     Cons -> Dlt: the event at once, no retries
 else DB error (a shard is down)

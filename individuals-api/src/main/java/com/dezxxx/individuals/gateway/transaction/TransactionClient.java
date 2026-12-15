@@ -11,6 +11,7 @@ import com.dezxxx.transaction.client.model.CreateWalletRequestDto;
 import com.dezxxx.transaction.client.model.DepositConfirmRequestDto;
 import com.dezxxx.transaction.client.model.DepositInitRequestDto;
 import com.dezxxx.transaction.client.model.ErrorResponseDto;
+import com.dezxxx.transaction.client.model.PendingTransactionDto;
 import com.dezxxx.transaction.client.model.ProviderPaymentRequestDto;
 import com.dezxxx.transaction.client.model.ProviderPaymentResponseDto;
 import com.dezxxx.transaction.client.model.TransactionConfirmResponseDto;
@@ -104,10 +105,20 @@ public class TransactionClient {
         return body(() -> transactionsApi.cancelTransaction(userUid, transactionId));
     }
 
+    public Mono<TransactionConfirmResponseDto> completeTransaction(UUID userUid, UUID transactionId,
+                                                                   UUID externalId) {
+        return body(() -> transactionsApi.completeTransaction(userUid, transactionId,
+                Mono.just(new ProviderPaymentRequestDto(externalId))));
+    }
+
+    public Mono<List<PendingTransactionDto>> claimPendingTransactions() {
+        return list(transactionsApi::claimPendingTransactions);
+    }
+
     public Mono<ProviderPaymentResponseDto> setProviderPayment(UUID userUid, UUID transactionId,
-                                                               UUID providerPaymentId) {
+                                                               UUID externalId) {
         return body(() -> transactionsApi.setProviderPayment(userUid, transactionId,
-                Mono.just(new ProviderPaymentRequestDto(providerPaymentId))));
+                Mono.just(new ProviderPaymentRequestDto(externalId))));
     }
 
     public Mono<TransactionStatusResponseDto> getTransactionStatus(UUID userUid, UUID transactionId) {

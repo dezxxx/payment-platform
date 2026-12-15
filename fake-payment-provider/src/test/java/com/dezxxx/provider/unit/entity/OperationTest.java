@@ -10,7 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("Operation.hasSameTerms: is a repeat with the same externalId the same request")
+@DisplayName("Operation.hasSameTerms: is a repeat with the same transactionUid the same request")
 class OperationTest {
 
     private static final String URL = "http://merchant/webhook";

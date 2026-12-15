@@ -32,6 +32,7 @@ import com.dezxxx.payment.client.model.PaymentMethodDto;
 import com.dezxxx.payment.client.model.PaymentStatusDto;
 import com.dezxxx.payment.client.model.PaymentTypeDto;
 import com.dezxxx.transaction.client.model.DepositConfirmRequestDto;
+import com.dezxxx.transaction.client.model.PendingTransactionDto;
 import com.dezxxx.transaction.client.model.ProviderPaymentResponseDto;
 import com.dezxxx.transaction.client.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.client.model.TransactionInitResponseDto;
@@ -73,9 +74,8 @@ class TransactionServiceTest {
 
     private static final UUID TRANSACTION_ID = UUID.fromString("7c9e6679-7425-40de-944b-e07fc1f90ae7");
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
-    private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a");
+    private static final UUID EXTERNAL_ID = UUID.fromString("1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a");
 
     private static final UUID CARD = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
@@ -168,7 +168,7 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given the payment is created, when confirming a deposit, then PENDING, the provider's id kept, and payment-service got the key, the total, the method and the country from the confirm answer")
+    @DisplayName("given the payment is created, when confirming a deposit, then PENDING, the provider's id kept, and payment-service got the transaction id, the total, the method and the country from the confirm answer")
     void depositPaymentCreated() {
         // given
         DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
@@ -181,14 +181,14 @@ class TransactionServiceTest {
                 .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING))
                 .verifyComplete();
         CreatePaymentRequestDto sent = sentPayment();
-        assertThat(sent.getPaymentKey()).isEqualTo(PAYMENT_KEY);
+        assertThat(sent.getTransactionUid()).isEqualTo(TRANSACTION_ID);
         assertThat(sent.getUserUid()).isEqualTo(USER_UID);
         assertThat(sent.getType()).isEqualTo(PaymentTypeDto.DEPOSIT);
         assertThat(sent.getAmount()).isEqualByComparingTo(TOTAL);
         assertThat(sent.getCurrencyCode()).isEqualTo("UAH");
         assertThat(sent.getPaymentMethodId()).isEqualTo(CARD);
         assertThat(sent.getCountry()).isEqualTo(UKR);
-        verify(transactionClient).setProviderPayment(USER_UID, TRANSACTION_ID, PROVIDER_PAYMENT_ID);
+        verify(transactionClient).setProviderPayment(USER_UID, TRANSACTION_ID, EXTERNAL_ID);
         verify(transactionClient, never()).cancelTransaction(any(), any());
     }
 
@@ -199,7 +199,7 @@ class TransactionServiceTest {
         DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
         when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
         when(paymentClient.createPayment(any())).thenReturn(Mono.just(created()));
-        when(transactionClient.setProviderPayment(USER_UID, TRANSACTION_ID, PROVIDER_PAYMENT_ID))
+        when(transactionClient.setProviderPayment(USER_UID, TRANSACTION_ID, EXTERNAL_ID))
                 .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
 
         // when / then
@@ -216,7 +216,7 @@ class TransactionServiceTest {
         DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
         when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
         when(paymentClient.createPayment(any())).thenReturn(Mono.just(created()));
-        when(transactionClient.setProviderPayment(USER_UID, TRANSACTION_ID, PROVIDER_PAYMENT_ID))
+        when(transactionClient.setProviderPayment(USER_UID, TRANSACTION_ID, EXTERNAL_ID))
                 .thenReturn(Mono.error(new ApiException(ErrorCode.PROVIDER_PAYMENT_MISMATCH)));
 
         // when / then
@@ -258,6 +258,47 @@ class TransactionServiceTest {
                 .verifyComplete();
         verify(transactionClient, times(1)).cancelTransaction(USER_UID, TRANSACTION_ID);
         verify(metrics).compensationDone();
+    }
+
+    @Test
+    @DisplayName("given the payment is already SUCCESS, when confirm is repeated, then the transaction is completed with the provider's id")
+    void paidPaymentCompletes() {
+        // given
+        DepositConfirmRequestDto request = new DepositConfirmRequestDto(OFFER_TOKEN);
+        when(transactionClient.confirmDeposit(USER_UID, request)).thenReturn(Mono.just(confirmedDeposit()));
+        when(paymentClient.createPayment(any())).thenReturn(Mono.just(payment(PaymentStatusDto.SUCCESS)));
+        when(transactionClient.completeTransaction(USER_UID, TRANSACTION_ID, EXTERNAL_ID))
+                .thenReturn(Mono.just(confirmed(TransactionStatusDto.COMPLETED)));
+
+        // when / then
+        StepVerifier.create(transactionService.confirmDeposit(accessToken(), request))
+                .assertNext(confirmed -> assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.COMPLETED))
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("given two PENDING transactions and the first cannot be cancelled, when recovering, then the second is still completed and no error leaves")
+    void recoveryGoesOnAfterFailure() {
+        // given
+        UUID otherUser = UUID.randomUUID();
+        UUID otherTransaction = UUID.randomUUID();
+        when(transactionClient.claimPendingTransactions()).thenReturn(Mono.just(List.of(
+                new PendingTransactionDto(USER_UID, TransactionTypeDto.DEPOSIT, confirmedDeposit()),
+                new PendingTransactionDto(otherUser, TransactionTypeDto.WITHDRAWAL,
+                        new TransactionConfirmResponseDto().transactionId(otherTransaction)
+                                .status(TransactionStatusDto.PENDING)))));
+        when(paymentClient.createPayment(any())).thenReturn(Mono.just(PaymentCreationResult.refused()),
+                Mono.just(payment(PaymentStatusDto.SUCCESS)));
+        when(transactionClient.cancelTransaction(USER_UID, TRANSACTION_ID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+        when(transactionClient.completeTransaction(otherUser, otherTransaction, EXTERNAL_ID))
+                .thenReturn(Mono.just(new TransactionConfirmResponseDto().transactionId(otherTransaction)
+                        .status(TransactionStatusDto.COMPLETED)));
+
+        // when / then
+        StepVerifier.create(transactionService.recoverPendingPayments()).verifyComplete();
+        verify(transactionClient).completeTransaction(otherUser, otherTransaction, EXTERNAL_ID);
+        verify(metrics).compensationFailed();
     }
 
     @Test
@@ -327,7 +368,7 @@ class TransactionServiceTest {
         confirmAnswer.tryEmitValue(confirmedDeposit()).orThrow();
 
         // then
-        verify(transactionClient).setProviderPayment(USER_UID, TRANSACTION_ID, PROVIDER_PAYMENT_ID);
+        verify(transactionClient).setProviderPayment(USER_UID, TRANSACTION_ID, EXTERNAL_ID);
     }
 
     @Test
@@ -380,7 +421,6 @@ class TransactionServiceTest {
         // given
         WithdrawalConfirmRequestDto request = new WithdrawalConfirmRequestDto(OFFER_TOKEN);
         TransactionConfirmResponseDto confirmedWithdrawal = confirmed(TransactionStatusDto.PENDING)
-                .paymentKey(PAYMENT_KEY)
                 .amount(AMOUNT)
                 .currencyCode("UAH");
         when(transactionClient.confirmWithdrawal(USER_UID, request)).thenReturn(Mono.just(confirmedWithdrawal));
@@ -656,10 +696,9 @@ class TransactionServiceTest {
         return new TransactionConfirmResponseDto().transactionId(TRANSACTION_ID).status(status);
     }
 
-    // the confirm answer of a deposit: the key and the total the provider charges, the method and the country
+    // the confirm answer of a deposit: the id and the total the provider charges, the method and the country
     private static TransactionConfirmResponseDto confirmedDeposit() {
         return confirmed(TransactionStatusDto.PENDING)
-                .paymentKey(PAYMENT_KEY)
                 .amount(TOTAL)
                 .currencyCode("UAH")
                 .paymentMethodId(CARD)
@@ -667,14 +706,18 @@ class TransactionServiceTest {
     }
 
     private static PaymentCreationResult created() {
-        return PaymentCreationResult.created(new PaymentDto().paymentId(UUID.randomUUID()).paymentKey(PAYMENT_KEY)
-                .status(PaymentStatusDto.PENDING).providerPaymentId(PROVIDER_PAYMENT_ID));
+        return payment(PaymentStatusDto.PENDING);
+    }
+
+    private static PaymentCreationResult payment(PaymentStatusDto status) {
+        return PaymentCreationResult.created(new PaymentDto().paymentId(UUID.randomUUID()).transactionUid(TRANSACTION_ID)
+                .status(status).externalId(EXTERNAL_ID));
     }
 
     private void givenProviderPaymentKept() {
-        when(transactionClient.setProviderPayment(USER_UID, TRANSACTION_ID, PROVIDER_PAYMENT_ID))
+        when(transactionClient.setProviderPayment(USER_UID, TRANSACTION_ID, EXTERNAL_ID))
                 .thenReturn(Mono.just(new ProviderPaymentResponseDto().transactionId(TRANSACTION_ID)
-                        .providerPaymentId(PROVIDER_PAYMENT_ID)));
+                        .externalId(EXTERNAL_ID)));
     }
 
     private CreatePaymentRequestDto sentPayment() {

@@ -89,6 +89,10 @@ transaction:
     batch-size: 100
     # a row counts as sent only after Kafka confirmed it within this time
     send-timeout: 5s
+  # the PENDING transactions individuals-api takes to repeat the creation of their payment, per shard and call
+  recovery:
+    batch-size: 20
+    max-pause: 10m
   metrics:
     # how often the PENDING gauges read the shards; a scrape itself never queries the database
     refresh-interval: 15s

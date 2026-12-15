@@ -17,15 +17,22 @@ note right of DB: 0 rows (a repeated outcome, a cancel after the outcome) → no
 == the send: each shard on its own ==
 loop every second, for shard_0 and shard_1
     group one DB transaction in this shard
-        Pub -> DB: SELECT … FROM outbox_events WHERE sent_at IS NULL\nORDER BY created_at LIMIT n FOR UPDATE SKIP LOCKED
+        Pub -> DB: SELECT … FROM outbox_events WHERE sent_at IS NULL AND failed_at IS NULL\nORDER BY created_at LIMIT n FOR UPDATE SKIP LOCKED
         note right of DB: another instance skips the locked rows
         loop each row, in order
-            Pub -> Kafka: send TransactionStatusChanged (Avro), key = userUid,\nKafka header traceparent = producer span, child of the row's traceparent
-            alt the broker acknowledged
-                Pub -> DB: UPDATE outbox_events SET sent_at = now
-            else no ack (Kafka down, 5 s send timeout)
-                Pub -> Pub: stop the batch of this shard; ERROR with the event uid and transactionId
-                note right of Pub: the row keeps sent_at NULL and goes again next second
+            Pub -> Pub: the payload → TransactionStatusChanged
+            alt the row cannot be read
+                Pub -> DB: UPDATE outbox_events SET failed_at = now, failure_reason
+                Pub -> Pub: ERROR with the event uid and transactionId; go on with the next row
+                note right of Pub: the row would fail every second and hold the whole shard.\ntransaction.outbox.failed{shard} (gauge) → alert; support fixes the cause\nand clears failed_at, failure_reason: the row is sent on the next run
+            else read
+                Pub -> Kafka: send TransactionStatusChanged (Avro), key = userUid,\nKafka header traceparent = producer span, child of the row's traceparent
+                alt the broker acknowledged
+                    Pub -> DB: UPDATE outbox_events SET sent_at = now
+                else no ack (Kafka down, 5 s send timeout)
+                    Pub -> Pub: stop the batch of this shard; ERROR with the event uid and transactionId
+                    note right of Pub: the row keeps sent_at NULL and goes again next second
+                end
             end
         end
         Pub -> DB: COMMIT

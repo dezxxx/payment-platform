@@ -29,6 +29,7 @@ public class TransactionMetrics {
     private final AtomicLong pendingTransactions = new AtomicLong();
     private final AtomicLong oldestPendingSeconds = new AtomicLong();
     private final Map<String, AtomicLong> outboxUnsentByShard = new ConcurrentHashMap<>();
+    private final Map<String, AtomicLong> outboxFailedByShard = new ConcurrentHashMap<>();
 
     public TransactionMetrics(MeterRegistry registry, TransactionRepository transactionRepository) {
         this.registry = registry;
@@ -61,14 +62,14 @@ public class TransactionMetrics {
 
     // TransactionStatusPublisher counts each shard after its batch; a scrape only reads the number
     public void outboxUnsent(String shard, long unsent) {
-        outboxUnsentByShard.computeIfAbsent(shard, name -> {
-            AtomicLong value = new AtomicLong();
-            Gauge.builder("transaction.outbox.unsent", value, AtomicLong::get)
-                    .description("Events in outbox_events of the shard not yet confirmed by Kafka")
-                    .tag("shard", name)
-                    .register(registry);
-            return value;
-        }).set(unsent);
+        outboxUnsentByShard.computeIfAbsent(shard, name -> shardGauge("transaction.outbox.unsent", name,
+                "Events in outbox_events of the shard not yet confirmed by Kafka")).set(unsent);
+    }
+
+    // the events support has to look at: the publisher cannot read their rows
+    public void outboxFailed(String shard, long failed) {
+        outboxFailedByShard.computeIfAbsent(shard, name -> shardGauge("transaction.outbox.failed", name,
+                "Events in outbox_events of the shard set aside: their row cannot be read")).set(failed);
     }
 
     public void deadLettered(String topic) {
@@ -98,6 +99,15 @@ public class TransactionMetrics {
             providerPaymentMismatchCounter(type);
         }
         deadLetterCounter(EventTopics.PAYMENT_STATUS_UPDATED);
+    }
+
+    private AtomicLong shardGauge(String meter, String shard, String description) {
+        AtomicLong value = new AtomicLong();
+        Gauge.builder(meter, value, AtomicLong::get)
+                .description(description)
+                .tag("shard", shard)
+                .register(registry);
+        return value;
     }
 
     private Counter inconsistentCounter(TransactionPaymentType type) {

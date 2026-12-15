@@ -61,7 +61,7 @@ public abstract class IntegrationTest {
     }
 
     @LocalServerPort
-    private int port;
+    protected int port;
 
     protected RestTestClient client;
 
@@ -145,11 +145,11 @@ public abstract class IntegrationTest {
                 .exchange();
     }
 
-    protected static String notification(UUID eventId, UUID providerPaymentId, UUID paymentKey, String status,
+    protected static String notification(UUID eventId, UUID externalId, UUID transactionUid, String status,
                                          String reason) {
         String reasonField = reason == null ? "" : ",\"reason\":\"" + reason + "\"";
-        return "{\"eventId\":\"" + eventId + "\",\"type\":\"PAYMENT\",\"id\":\"" + providerPaymentId
-                + "\",\"externalId\":\"" + paymentKey + "\",\"status\":\"" + status
+        return "{\"eventId\":\"" + eventId + "\",\"type\":\"PAYMENT\",\"uid\":\"" + externalId
+                + "\",\"transactionUid\":\"" + transactionUid + "\",\"status\":\"" + status
                 + "\",\"occurredAt\":\"2026-12-11T10:00:00Z\"" + reasonField + "}";
     }
 

@@ -22,7 +22,7 @@ class TransactionKafkaIT extends IntegrationTest {
     private static final BigDecimal FUNDS = new BigDecimal("150.00");
 
     @Test
-    @DisplayName("given a PENDING deposit, when SUCCESS arrives for its payment key, then COMPLETED and the wallet credited")
+    @DisplayName("given a PENDING deposit, when SUCCESS arrives for its id, then COMPLETED and the wallet credited")
     void successCompletesDeposit() throws Exception {
         // given
         UUID user = UUID.randomUUID();
@@ -30,7 +30,7 @@ class TransactionKafkaIT extends IntegrationTest {
         TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null);
 
         // then
         awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
@@ -46,16 +46,16 @@ class TransactionKafkaIT extends IntegrationTest {
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
         TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null);
         awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
-        UUID marker = confirmed(user, wallet, AMOUNT).getPaymentKey();
-        paymentStatusUpdated(confirmed.getPaymentKey().toString(), marker, PaymentOutcome.FAILED, "marker");
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null);
+        UUID marker = confirmed(user, wallet, AMOUNT).getTransactionId();
+        paymentStatusUpdated(confirmed.getTransactionId().toString(), marker, PaymentOutcome.FAILED, "marker");
 
         // then: the marker behind the repeat in the same partition is done, so the repeat is done too
-        await().atMost(KAFKA_WAIT).until(() -> "FAILED".equals(statusByKey(marker)));
+        await().atMost(KAFKA_WAIT).until(() -> "FAILED".equals(statusOf(marker)));
         assertThat(balance(wallet, user)).isEqualByComparingTo("100.00");
         assertThat(finished("DEPOSIT", "COMPLETED")).isEqualTo(finishedBefore + 1);
     }
@@ -69,7 +69,7 @@ class TransactionKafkaIT extends IntegrationTest {
         TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.FAILED, "Bank refused");
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.FAILED, "Bank refused");
 
         // then
         awaitStatus(confirmed.getTransactionId(), user, "FAILED");
@@ -88,7 +88,7 @@ class TransactionKafkaIT extends IntegrationTest {
         TransactionConfirmResponseDto confirmed = confirmedWithdrawal(user, wallet, AMOUNT);
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null);
 
         // then
         awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
@@ -105,7 +105,7 @@ class TransactionKafkaIT extends IntegrationTest {
         TransactionConfirmResponseDto confirmed = confirmedWithdrawal(user, wallet, AMOUNT);
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.FAILED, "Bank refused");
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.FAILED, "Bank refused");
 
         // then
         awaitStatus(confirmed.getTransactionId(), user, "FAILED");
@@ -125,7 +125,7 @@ class TransactionKafkaIT extends IntegrationTest {
         cancel(user, confirmed.getTransactionId()).expectStatus().isOk();
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null);
 
         // then
         await().atMost(KAFKA_WAIT).until(() -> inconsistent("WITHDRAWAL") == before + 1);
@@ -134,48 +134,77 @@ class TransactionKafkaIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given an unknown payment key, when its outcome arrives, then without retries it is in"
+    @DisplayName("given an unknown transactionUid, when its outcome arrives, then without retries it is in"
             + " payment.status.updated.transaction-service.dlt and counted")
-    void unknownPaymentKeyGoesToDlt() throws Exception {
+    void unknownTransactionGoesToDlt() throws Exception {
         // given
-        UUID paymentKey = UUID.randomUUID();
+        UUID transactionId = UUID.randomUUID();
 
         // when
-        paymentStatusUpdated(paymentKey, PaymentOutcome.SUCCESS, null);
+        paymentStatusUpdated(transactionId, PaymentOutcome.SUCCESS, null);
 
         // then
         ConsumerRecord<String, Object> dead = firstMessage(KafkaConfig.PAYMENT_STATUS_UPDATED_DLT,
-                paymentKey.toString());
-        assertThat(((PaymentStatusUpdated) dead.value()).getPaymentKey()).isEqualTo(paymentKey);
+                transactionId.toString());
+        assertThat(((PaymentStatusUpdated) dead.value()).getTransactionUid()).isEqualTo(transactionId);
         await().atMost(KAFKA_WAIT).untilAsserted(() -> assertThat(meterRegistry.get("transaction.events.dead.letter")
                 .tag("topic", "payment.status.updated").counter().count()).isGreaterThanOrEqualTo(1));
     }
 
     @Test
-    @DisplayName("given a PENDING deposit without the provider id, when SUCCESS arrives with it, then COMPLETED and provider_payment_id written in the same DB transaction")
-    void outcomeFillsProviderPaymentId() throws Exception {
+    @DisplayName("given a PENDING deposit without the provider id, when SUCCESS arrives with it, then COMPLETED and external_id written in the same DB transaction")
+    void outcomeFillsExternalId() throws Exception {
         // given
         UUID user = UUID.randomUUID();
         UUID wallet = createWallet(user);
         TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
-        UUID providerPaymentId = UUID.randomUUID();
+        UUID externalId = UUID.randomUUID();
 
         // when
-        paymentStatusUpdated(confirmed.getPaymentKey().toString(), confirmed.getPaymentKey(), PaymentOutcome.SUCCESS,
-                null, providerPaymentId);
+        paymentStatusUpdated(confirmed.getTransactionId().toString(), confirmed.getTransactionId(), PaymentOutcome.SUCCESS,
+                null, externalId);
 
         // then
         awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
-        assertThat(storedProviderPaymentId(confirmed.getTransactionId(), user)).isEqualTo(providerPaymentId);
+        assertThat(storedExternalId(confirmed.getTransactionId(), user)).isEqualTo(externalId);
+    }
+
+    @Test
+    @DisplayName("given a PENDING deposit keeping its provider id, when SUCCESS arrives with another id, then the event is in"
+            + " the DLT, the deposit stays PENDING with an empty wallet, and its own outcome is still applied")
+    void otherProviderPaymentGoesToDlt() throws Exception {
+        // given
+        UUID user = UUID.randomUUID();
+        UUID wallet = createWallet(user);
+        TransactionConfirmResponseDto confirmed = confirmed(user, wallet, AMOUNT);
+        String kafkaKey = confirmed.getTransactionId().toString();
+        UUID ownId = UUID.randomUUID();
+        UUID otherId = UUID.randomUUID();
+        providerPayment(user, confirmed.getTransactionId(), ownId).expectStatus().isOk();
+
+        // when
+        paymentStatusUpdated(kafkaKey, confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null, otherId);
+
+        // then
+        ConsumerRecord<String, Object> dead = firstMessage(KafkaConfig.PAYMENT_STATUS_UPDATED_DLT, kafkaKey);
+        assertThat(((PaymentStatusUpdated) dead.value()).getExternalId()).isEqualTo(otherId);
+        assertThat(storedStatus(confirmed.getTransactionId(), user)).isEqualTo("PENDING");
+        assertThat(storedExternalId(confirmed.getTransactionId(), user)).isEqualTo(ownId);
+        assertThat(balance(wallet, user)).isEqualByComparingTo("0");
+
+        // and its own outcome
+        paymentStatusUpdated(kafkaKey, confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null, ownId);
+        awaitStatus(confirmed.getTransactionId(), user, "COMPLETED");
+        assertThat(balance(wallet, user)).isEqualByComparingTo("100.00");
     }
 
     private void awaitStatus(UUID transactionId, UUID user, String status) {
         await().atMost(KAFKA_WAIT).until(() -> status.equals(storedStatus(transactionId, user)));
     }
 
-    // both shards: as the consumer, the test knows only the key
-    private String statusByKey(UUID paymentKey) {
-        return jdbc.queryForList("SELECT status FROM transactions WHERE payment_key = ?", String.class, paymentKey)
+    // both shards: as the consumer, the test knows only the transaction id
+    private String statusOf(UUID transactionId) {
+        return jdbc.queryForList("SELECT status FROM transactions WHERE uid = ?", String.class, transactionId)
                 .stream().findFirst().orElse(null);
     }
 

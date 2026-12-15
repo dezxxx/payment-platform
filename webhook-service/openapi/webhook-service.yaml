@@ -12,9 +12,9 @@ info:
     url: https://www.apache.org/licenses/LICENSE-2.0
 
 servers:
-  - url: http://localhost:8089
+  - url: http://localhost:8087
     description: Local
-  - url: http://webhook-service:8089
+  - url: http://webhook-service:8087
     description: Docker network
 
 tags:
@@ -30,8 +30,9 @@ paths:
       summary: Take an outcome webhook of a provider
       description: >-
         No token: the body is signed. The checks run before the body is parsed, in this order: the provider is
-        known, the size, the headers, the timestamp window, the signature over "timestamp.body" of the raw bytes.
-        A body with a valid signature that cannot be understood is kept in unknown_callbacks and answered 200.
+        known, the size, the headers, the signature over "timestamp.body" of the raw bytes, the timestamp window.
+        A body with a valid signature that cannot be understood - empty, not JSON, a missing field, an unknown value,
+        a reason over 255 characters - is kept in unknown_callbacks and answered 200.
         A repeat of an eventId is answered 200 without a second record or event.
       security: []
       parameters:
@@ -66,7 +67,7 @@ paths:
         "200":
           description: Taken, recognised as a repeat, or kept as not understood; empty body
         "401":
-          description: SIGNATURE_INVALID (a header is missing, the timestamp is not a number, the signature differs) or TIMESTAMP_OUT_OF_RANGE
+          description: SIGNATURE_INVALID (a header is missing, the timestamp is not a number, the signature differs) or TIMESTAMP_OUT_OF_RANGE (a valid signature more than 5 minutes off, both ways)
           content:
             application/problem+json:
               schema:
@@ -79,6 +80,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "413":
           description: PAYLOAD_TOO_LARGE, the body is over 64 KB
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: INTERNAL_ERROR, unexpected error; the provider sends the webhook again
           content:
             application/problem+json:
               schema:
@@ -96,7 +103,7 @@ components:
     ErrorResponse:
       type: object
       description: RFC 9457 problem details
-      required: [type, title, status, detail, instance, timestamp, error, traceId, details]
+      required: [type, title, status, detail, instance, timestamp, code, traceId, details]
       properties:
         type:
           type: string
@@ -119,8 +126,9 @@ components:
           type: string
           format: date-time
           example: "2026-12-11T10:15:30Z"
-        error:
+        code:
           type: string
+          description: Stable machine-readable code of the failure
           example: SIGNATURE_INVALID
         traceId:
           type: string

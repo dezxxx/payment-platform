@@ -16,19 +16,19 @@ class ProviderPaymentIT extends IntegrationTest {
 
     @Test
     @DisplayName("given a PENDING deposit, when its provider id is set, then 200 with both ids, the column filled and the status untouched")
-    void keepsProviderPaymentId() {
+    void keepsExternalId() {
         // given
         UUID user = UUID.randomUUID();
         TransactionConfirmResponseDto deposit = confirmed(user, createWallet(user), AMOUNT);
-        UUID providerPaymentId = UUID.randomUUID();
+        UUID externalId = UUID.randomUUID();
 
         // when, then
-        providerPayment(user, deposit.getTransactionId(), providerPaymentId)
+        providerPayment(user, deposit.getTransactionId(), externalId)
                 .expectStatus().isOk()
                 .expectBody()
                 .jsonPath("$.transactionId").isEqualTo(deposit.getTransactionId().toString())
-                .jsonPath("$.providerPaymentId").isEqualTo(providerPaymentId.toString());
-        assertThat(storedProviderPaymentId(deposit.getTransactionId(), user)).isEqualTo(providerPaymentId);
+                .jsonPath("$.externalId").isEqualTo(externalId.toString());
+        assertThat(storedExternalId(deposit.getTransactionId(), user)).isEqualTo(externalId);
         assertThat(storedStatus(deposit.getTransactionId(), user)).isEqualTo("PENDING");
     }
 
@@ -38,12 +38,12 @@ class ProviderPaymentIT extends IntegrationTest {
         // given
         UUID user = UUID.randomUUID();
         TransactionConfirmResponseDto deposit = confirmed(user, createWallet(user), AMOUNT);
-        UUID providerPaymentId = UUID.randomUUID();
-        providerPayment(user, deposit.getTransactionId(), providerPaymentId).expectStatus().isOk();
+        UUID externalId = UUID.randomUUID();
+        providerPayment(user, deposit.getTransactionId(), externalId).expectStatus().isOk();
 
         // when, then
-        providerPayment(user, deposit.getTransactionId(), providerPaymentId).expectStatus().isOk();
-        assertThat(storedProviderPaymentId(deposit.getTransactionId(), user)).isEqualTo(providerPaymentId);
+        providerPayment(user, deposit.getTransactionId(), externalId).expectStatus().isOk();
+        assertThat(storedExternalId(deposit.getTransactionId(), user)).isEqualTo(externalId);
     }
 
     @Test
@@ -63,7 +63,7 @@ class ProviderPaymentIT extends IntegrationTest {
                 .expectStatus().isEqualTo(409)
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("PROVIDER_PAYMENT_MISMATCH");
-        assertThat(storedProviderPaymentId(withdrawal.getTransactionId(), user)).isEqualTo(stored);
+        assertThat(storedExternalId(withdrawal.getTransactionId(), user)).isEqualTo(stored);
         assertThat(mismatches("WITHDRAWAL")).isEqualTo(mismatchesBefore + 1);
     }
 
@@ -79,7 +79,7 @@ class ProviderPaymentIT extends IntegrationTest {
                 .expectStatus().isNotFound()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("TRANSACTION_NOT_FOUND");
-        assertThat(storedProviderPaymentId(deposit.getTransactionId(), owner)).isNull();
+        assertThat(storedExternalId(deposit.getTransactionId(), owner)).isNull();
     }
 
     @Test
@@ -97,7 +97,7 @@ class ProviderPaymentIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a body without providerPaymentId, when it is sent, then 400 VALIDATION_ERROR")
+    @DisplayName("given a body without externalId, when it is sent, then 400 VALIDATION_ERROR")
     void missingIdIsValidationError() {
         // given
         UUID user = UUID.randomUUID();

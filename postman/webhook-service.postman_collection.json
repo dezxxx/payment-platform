@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "webhook-service",
-    "description": "The platform's door for the provider's notifications: a signed notification is stored together with the PaymentStatusUpdated event it becomes, and the provider gets 200; a scheduler sends the event to Kafka.\n\nNothing here creates an event. A notification with an invented payment key would reach payment-service and transaction-service as an unknown payment and end in their dead letters, so the accepted path - the provider's SUCCESS or FAILED turning into PaymentStatusUpdated - runs in the individuals-api collection: its deposits and withdrawals go through the provider and come back through webhook-service. This collection checks every refusal and the signed notifications that are kept for support without an event.\n\nbaseUrl is http://localhost:8089 - webhook-service in docker compose (make up); providerUrl is the provider, http://localhost:8086.\nwebhookSecret is PROVIDER_WEBHOOK_SECRET from .env: the provider signs every notification with it - HMAC-SHA256 of \"timestamp.body\", hex, in X-Webhook-Signature, the epoch seconds in X-Webhook-Timestamp; the collection signs the same way.\n\nOn an empty provider database the platform's merchant does not exist yet. With webhookSecret empty, \"0. Platform merchant\" registers it as the provider's admin and prints the three lines for .env; put them there, restart payment-service and webhook-service (docker compose up -d payment-service webhook-service) and run the collection again. With webhookSecret set that request is skipped.\n\nnpx newman run postman/webhook-service.postman_collection.json",
+    "description": "The platform's door for the provider's notifications: a signed notification is stored together with the PaymentStatusUpdated event it becomes, and the provider gets 200; a scheduler sends the event to Kafka.\n\nNothing here creates an event. A notification with an invented transaction id would reach payment-service and transaction-service as an unknown payment and end in their dead letters, so the accepted path - the provider's SUCCESS or FAILED turning into PaymentStatusUpdated - runs in the individuals-api collection: its deposits and withdrawals go through the provider and come back through webhook-service. This collection checks every refusal and the signed notifications that are kept for support without an event.\n\nbaseUrl is http://localhost:8087 - webhook-service in docker compose (make up); providerUrl is the provider, http://localhost:8086.\nwebhookSecret is PROVIDER_WEBHOOK_SECRET from .env: the provider signs every notification with it - HMAC-SHA256 of \"timestamp.body\", hex, in X-Webhook-Signature, the epoch seconds in X-Webhook-Timestamp; the collection signs the same way.\n\nOn an empty provider database the platform's merchant does not exist yet. With webhookSecret empty, \"0. Platform merchant\" registers it as the provider's admin and prints the three lines for .env; put them there, restart payment-service and webhook-service (docker compose up -d payment-service webhook-service) and run the collection again. With webhookSecret set that request is skipped.\n\nnpx newman run postman/webhook-service.postman_collection.json",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "event": [
@@ -215,8 +215,8 @@
                   "pm.test('401 (unknown caller: not signed with our secret)', () => pm.response.to.have.status(401));",
                   "pm.test('RFC 9457 problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "const body = pm.response.json();",
-                  "pm.test('type, title, status, detail, instance, error, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('SIGNATURE_INVALID', () => pm.expect(body.error).to.eql('SIGNATURE_INVALID'));"
+                  "pm.test('type, title, status, detail, instance, code, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'code', 'traceId'));",
+                  "pm.test('SIGNATURE_INVALID', () => pm.expect(body.code).to.eql('SIGNATURE_INVALID'));"
                 ]
               }
             }
@@ -254,7 +254,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             },
             "description": "The collection signs the body, then this request replaces the signature with 64 zeros."
           }
@@ -270,8 +270,8 @@
                   "pm.test('401 (unknown caller)', () => pm.response.to.have.status(401));",
                   "pm.test('RFC 9457 problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "const body = pm.response.json();",
-                  "pm.test('type, title, status, detail, instance, error, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('SIGNATURE_INVALID', () => pm.expect(body.error).to.eql('SIGNATURE_INVALID'));"
+                  "pm.test('type, title, status, detail, instance, code, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'code', 'traceId'));",
+                  "pm.test('SIGNATURE_INVALID', () => pm.expect(body.code).to.eql('SIGNATURE_INVALID'));"
                 ]
               }
             }
@@ -301,7 +301,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         },
@@ -325,8 +325,8 @@
                   "pm.test('401 (the signature belongs to another body)', () => pm.response.to.have.status(401));",
                   "pm.test('RFC 9457 problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "const body = pm.response.json();",
-                  "pm.test('type, title, status, detail, instance, error, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('SIGNATURE_INVALID', () => pm.expect(body.error).to.eql('SIGNATURE_INVALID'));"
+                  "pm.test('type, title, status, detail, instance, code, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'code', 'traceId'));",
+                  "pm.test('SIGNATURE_INVALID', () => pm.expect(body.code).to.eql('SIGNATURE_INVALID'));"
                 ]
               }
             }
@@ -364,7 +364,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             },
             "description": "The collection signs a SUCCESS, then this request turns it into FAILED: someone changed the notification on the way."
           }
@@ -380,8 +380,8 @@
                   "pm.test('401 (a captured notification cannot be replayed later)', () => pm.response.to.have.status(401));",
                   "pm.test('RFC 9457 problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "const body = pm.response.json();",
-                  "pm.test('type, title, status, detail, instance, error, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('TIMESTAMP_OUT_OF_RANGE', () => pm.expect(body.error).to.eql('TIMESTAMP_OUT_OF_RANGE'));"
+                  "pm.test('type, title, status, detail, instance, code, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'code', 'traceId'));",
+                  "pm.test('TIMESTAMP_OUT_OF_RANGE', () => pm.expect(body.code).to.eql('TIMESTAMP_OUT_OF_RANGE'));"
                 ]
               }
             }
@@ -419,7 +419,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             },
             "description": "A valid signature made 600 s ago: outside the 5 minute window."
           }
@@ -444,8 +444,8 @@
                   "pm.test('413 (body too large)', () => pm.response.to.have.status(413));",
                   "pm.test('RFC 9457 problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "const body = pm.response.json();",
-                  "pm.test('type, title, status, detail, instance, error, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('PAYLOAD_TOO_LARGE', () => pm.expect(body.error).to.eql('PAYLOAD_TOO_LARGE'));"
+                  "pm.test('type, title, status, detail, instance, code, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'code', 'traceId'));",
+                  "pm.test('PAYLOAD_TOO_LARGE', () => pm.expect(body.code).to.eql('PAYLOAD_TOO_LARGE'));"
                 ]
               }
             }
@@ -483,7 +483,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid,\"reason\":\"{{padding}}\"}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid,\"reason\":\"{{padding}}\"}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         },
@@ -498,8 +498,8 @@
                   "pm.test('404 (not found: no settings for this provider)', () => pm.response.to.have.status(404));",
                   "pm.test('RFC 9457 problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
                   "const body = pm.response.json();",
-                  "pm.test('type, title, status, detail, instance, error, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('PROVIDER_NOT_FOUND', () => pm.expect(body.error).to.eql('PROVIDER_NOT_FOUND'));"
+                  "pm.test('type, title, status, detail, instance, code, traceId', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'code', 'traceId'));",
+                  "pm.test('PROVIDER_NOT_FOUND', () => pm.expect(body.code).to.eql('PROVIDER_NOT_FOUND'));"
                 ]
               }
             }
@@ -537,7 +537,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         },
@@ -578,7 +578,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         }
@@ -685,7 +685,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         },
@@ -736,12 +736,12 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"{{$guid}}\",\"status\":\"DONE\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"{{$guid}}\",\"status\":\"DONE\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         },
         {
-          "name": "externalId is not a payment key - 200",
+          "name": "transactionUid is not a transaction id - 200",
           "event": [
             {
               "listen": "test",
@@ -787,7 +787,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"id\":\"{{$guid}}\",\"externalId\":\"order-1\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
+              "raw": "{\"eventId\":\"{{$guid}}\",\"type\":\"PAYMENT\",\"uid\":\"{{$guid}}\",\"transactionUid\":\"order-1\",\"status\":\"SUCCESS\",\"occurredAt\":\"2026-12-11T10:00:00Z\"}"
             }
           }
         }
@@ -835,7 +835,7 @@
   "variable": [
     {
       "key": "baseUrl",
-      "value": "http://localhost:8089"
+      "value": "http://localhost:8087"
     },
     {
       "key": "providerUrl",

@@ -17,36 +17,36 @@ class ServiceAuthIT extends IntegrationTest {
     @DisplayName("given no token, when creating a payment, then 401 AUTHENTICATION_REQUIRED, no row and no provider call")
     void refusesWithoutToken() {
         // given
-        UUID paymentKey = UUID.randomUUID();
+        UUID transactionUid = UUID.randomUUID();
 
         // when, then
         anonymousClient.post().uri(PAYMENTS)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(deposit(paymentKey, "500.00"))
+                .body(deposit(transactionUid, "500.00"))
                 .exchange()
                 .expectStatus().isUnauthorized()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("AUTHENTICATION_REQUIRED");
-        assertThat(paymentRows(paymentKey)).isZero();
-        assertThat(providerCalls(TRANSACTIONS, paymentKey)).isEmpty();
+        assertThat(paymentRows(transactionUid)).isZero();
+        assertThat(providerCalls(TRANSACTIONS, transactionUid)).isEmpty();
     }
 
     @Test
     @DisplayName("given a user's token, not a service's, when creating a payment, then 403 ACCESS_DENIED and no row")
     void refusesUserToken() {
         // given
-        UUID paymentKey = UUID.randomUUID();
+        UUID transactionUid = UUID.randomUUID();
 
         // when, then
         anonymousClient.post().uri(PAYMENTS)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + TestTokens.user())
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(deposit(paymentKey, "500.00"))
+                .body(deposit(transactionUid, "500.00"))
                 .exchange()
                 .expectStatus().isForbidden()
                 .expectBody()
                 .jsonPath("$.error").isEqualTo("ACCESS_DENIED");
-        assertThat(paymentRows(paymentKey)).isZero();
+        assertThat(paymentRows(transactionUid)).isZero();
     }
 
     @Test

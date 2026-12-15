@@ -14,22 +14,22 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
-@DisplayName("FakePaymentProviderAdapter: the provider's bytes become our callback, or the cause they are not understood")
+@DisplayName("Reading the body of a notification")
 class FakePaymentProviderAdapterTest {
 
     private static final UUID EVENT_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
 
-    private static final UUID PROVIDER_PAYMENT_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d90");
+    private static final UUID EXTERNAL_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d90");
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("5b1f8a52-1f3c-4c5d-9a0e-6f7b8c9d0e1f");
+    private static final UUID TRANSACTION_UID = UUID.fromString("5b1f8a52-1f3c-4c5d-9a0e-6f7b8c9d0e1f");
 
     private final FakePaymentProviderAdapter adapter = new FakePaymentProviderAdapter(JsonMapper.builder().build());
 
     @Test
-    @DisplayName("given a full notification with an unknown extra field, when parsing, then every field lands in the callback and the extra one is ignored")
+    @DisplayName("Every field is read, an unknown extra field is ignored")
     void parsesNotification() {
         // given
-        String body = notification("\"" + PAYMENT_KEY + "\"", "\"PAYMENT\"", "\"FAILED\"")
+        String body = notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"FAILED\"")
                 .replace("}", ",\"reason\":\"Card declined\",\"newField\":1}");
 
         // when
@@ -39,35 +39,50 @@ class FakePaymentProviderAdapterTest {
         assertThat(callback.getProvider()).isEqualTo("fake-payment-provider");
         assertThat(callback.getProviderEventId()).isEqualTo(EVENT_ID);
         assertThat(callback.getType()).isEqualTo("PAYMENT");
-        assertThat(callback.getProviderPaymentId()).isEqualTo(PROVIDER_PAYMENT_ID);
-        assertThat(callback.getPaymentKey()).isEqualTo(PAYMENT_KEY);
+        assertThat(callback.getExternalId()).isEqualTo(EXTERNAL_ID);
+        assertThat(callback.getTransactionUid()).isEqualTo(TRANSACTION_UID);
         assertThat(callback.getStatus()).isEqualTo("FAILED");
         assertThat(callback.getReason()).isEqualTo("Card declined");
         assertThat(callback.getOccurredAt()).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
     }
 
     @Test
-    @DisplayName("given bytes that are not JSON, when parsing, then MALFORMED_JSON")
+    @DisplayName("A body that is not JSON, or an empty one, is not understood")
     void refusesNotJson() {
+        assertCause("", UnknownCallbackCause.MALFORMED_JSON);
         assertCause("{\"eventId\":", UnknownCallbackCause.MALFORMED_JSON);
     }
 
     @Test
-    @DisplayName("given a notification without externalId, or the JSON null, when parsing, then MISSING_FIELD")
+    @DisplayName("A body without a required field is not understood")
     void refusesMissingField() {
-        assertCause(notification("\"" + PAYMENT_KEY + "\"", "\"PAYMENT\"", "\"SUCCESS\"")
-                .replace(",\"externalId\":\"" + PAYMENT_KEY + "\"", ""), UnknownCallbackCause.MISSING_FIELD);
+        assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"SUCCESS\"")
+                .replace(",\"transactionUid\":\"" + TRANSACTION_UID + "\"", ""), UnknownCallbackCause.MISSING_FIELD);
         assertCause("null", UnknownCallbackCause.MISSING_FIELD);
     }
 
     @Test
-    @DisplayName("given externalId not a UUID, type REFUND or status PENDING, when parsing, then UNKNOWN_VALUE")
+    @DisplayName("A body with an unknown value is not understood")
     void refusesUnknownValues() {
         assertCause(notification("\"order-1\"", "\"PAYMENT\"", "\"SUCCESS\""), UnknownCallbackCause.UNKNOWN_VALUE);
-        assertCause(notification("\"" + PAYMENT_KEY + "\"", "\"REFUND\"", "\"SUCCESS\""),
+        assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"REFUND\"", "\"SUCCESS\""),
                 UnknownCallbackCause.UNKNOWN_VALUE);
-        assertCause(notification("\"" + PAYMENT_KEY + "\"", "\"PAYMENT\"", "\"PENDING\""),
+        assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"PENDING\""),
                 UnknownCallbackCause.UNKNOWN_VALUE);
+    }
+
+    @Test
+    @DisplayName("A reason the database cannot hold is not understood")
+    void refusesReasonTheDatabaseCannotHold() {
+        assertThat(adapter.parse(bytes(failedWith("x".repeat(255)))).getReason()).hasSize(255);
+        assertThat(adapter.parse(bytes(failedWith("\uD83D\uDCB3".repeat(255)))).getReason()).hasSize(510);
+        assertCause(failedWith("x".repeat(256)), UnknownCallbackCause.UNKNOWN_VALUE);
+        assertCause(failedWith("declined\\u0000"), UnknownCallbackCause.UNKNOWN_VALUE);
+    }
+
+    private static String failedWith(String reason) {
+        return notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"FAILED\"")
+                .replace("}", ",\"reason\":\"" + reason + "\"}");
     }
 
     private void assertCause(String body, UnknownCallbackCause cause) {
@@ -76,9 +91,9 @@ class FakePaymentProviderAdapterTest {
                         ex -> assertThat(ex.getCallbackCause()).isEqualTo(cause));
     }
 
-    private static String notification(String externalId, String type, String status) {
-        return "{\"eventId\":\"" + EVENT_ID + "\",\"type\":" + type + ",\"id\":\"" + PROVIDER_PAYMENT_ID
-                + "\",\"externalId\":" + externalId + ",\"status\":" + status
+    private static String notification(String transactionUid, String type, String status) {
+        return "{\"eventId\":\"" + EVENT_ID + "\",\"type\":" + type + ",\"uid\":\"" + EXTERNAL_ID
+                + "\",\"transactionUid\":" + transactionUid + ",\"status\":" + status
                 + ",\"occurredAt\":\"2026-12-11T10:00:00Z\"}";
     }
 

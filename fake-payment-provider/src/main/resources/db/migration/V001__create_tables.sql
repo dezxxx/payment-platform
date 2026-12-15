@@ -57,7 +57,6 @@ CREATE INDEX idx_payouts_pending ON payouts (created_at) WHERE status = 'PENDING
 
 CREATE TABLE webhooks (
     id BIGSERIAL PRIMARY KEY,
-    event_id UUID NOT NULL DEFAULT uuidv7() UNIQUE,
     merchant_id BIGINT NOT NULL REFERENCES merchants (id),
     direction VARCHAR(10) NOT NULL,
     event_type VARCHAR(50) NOT NULL,

@@ -102,19 +102,19 @@ public abstract class IntegrationTest {
                 .getResponseBody();
     }
 
-    protected static TransactionRequestDto depositRequest(String externalId, String amount,
+    protected static TransactionRequestDto depositRequest(String transactionUid, String amount,
                                                    TransactionRequestDto.MethodEnum method) {
         return new TransactionRequestDto()
-                .externalId(externalId)
+                .transactionUid(transactionUid)
                 .amount(new BigDecimal(amount))
                 .currency("USD")
                 .method(method)
                 .notificationUrl(FAKE_WEBHOOK_RECEIVER.url("/webhook/transaction"));
     }
 
-    protected static PayoutRequestDto payoutRequest(String externalId, String amount) {
+    protected static PayoutRequestDto payoutRequest(String transactionUid, String amount) {
         return new PayoutRequestDto()
-                .externalId(externalId)
+                .transactionUid(transactionUid)
                 .amount(new BigDecimal(amount))
                 .currency("USD")
                 .notificationUrl(FAKE_WEBHOOK_RECEIVER.url("/webhook/payout"));

@@ -34,7 +34,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     // errors Spring MVC raises itself: every 400 is VALIDATION_ERROR, every 5xx INTERNAL_ERROR;
-    // 404 of an unknown path, 405 and 415 keep their status and its name as the error
+    // 404 of an unknown path, 405 and 415 keep their status and its name as the code
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
                                                              HttpStatusCode statusCode, WebRequest request) {

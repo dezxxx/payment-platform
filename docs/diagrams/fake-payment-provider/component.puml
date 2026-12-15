@@ -17,12 +17,12 @@ Container_Boundary(provider, "fake-payment-provider") {
     Component(errors, "GlobalExceptionHandler", "@RestControllerAdvice", "ErrorResponse {error, message}: 400, 401, 403, 404")
 
     Component(merchantController, "MerchantRestControllerV1", "implements the generated MerchantsApi", "POST /api/v1/merchants — ADMIN only")
-    Component(transactionController, "TransactionRestControllerV1", "implements the generated TransactionsApi", "POST / GET /api/v1/transactions, GET /{id}")
-    Component(payoutController, "PayoutRestControllerV1", "implements the generated PayoutsApi", "POST / GET /api/v1/payouts, GET /{id}")
+    Component(transactionController, "TransactionRestControllerV1", "implements the generated TransactionsApi", "POST / GET /api/v1/transactions, GET /{uid}")
+    Component(payoutController, "PayoutRestControllerV1", "implements the generated PayoutsApi", "POST / GET /api/v1/payouts, GET /{uid}")
     Component(operationOutcomeController, "OperationOutcomeRestControllerV1", "implements the generated WebhooksApi", "POST /webhook/transaction, /webhook/payout — incoming outcome from the network")
 
     Component(merchantService, "MerchantService", "business logic", "Generates merchantId, secretKey and the webhook secret; shows them once; stores a hash and a cipher")
-    Component(transactionService, "TransactionService", "business logic", "Method limit, repeat by externalId (200 / 400 IDEMPOTENCY_CONFLICT), PENDING; only the merchant's own operations (another's → 404)")
+    Component(transactionService, "TransactionService", "business logic", "Method limit, repeat by transactionUid (200 / 400 IDEMPOTENCY_CONFLICT), PENDING; only the merchant's own operations (another's → 404)")
     Component(payoutService, "PayoutService", "business logic", "The same for payouts, method BANK_TRANSFER")
     Component(webhookSvc, "OperationOutcomeService", "business logic", "Sets the outcome once (only from PENDING) + an OUTBOUND row in webhooks; an incoming one — an INBOUND row (audit)")
 

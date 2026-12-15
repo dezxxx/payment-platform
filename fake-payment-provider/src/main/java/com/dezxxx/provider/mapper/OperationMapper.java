@@ -26,7 +26,7 @@ public class OperationMapper {
 
     public TransactionDto toTransactionDto(Transaction transaction) {
         return new TransactionDto()
-                .id(transaction.getUid())
+                .uid(transaction.getUid())
                 .merchantId(transaction.getMerchant().getLogin())
                 .amount(transaction.getAmount())
                 .currency(transaction.getCurrency())
@@ -35,19 +35,19 @@ public class OperationMapper {
                 .createdAt(utc(transaction.getCreatedAt()))
                 .updatedAt(utc(transaction.getUpdatedAt()))
                 .description(transaction.getDescription())
-                .externalId(transaction.getExternalId());
+                .transactionUid(transaction.getTransactionUid());
     }
 
     public PayoutDto toPayoutDto(Payout payout) {
         return new PayoutDto()
-                .id(payout.getUid())
+                .uid(payout.getUid())
                 .merchantId(payout.getMerchant().getLogin())
                 .amount(payout.getAmount())
                 .currency(payout.getCurrency())
                 .status(StatusDto.fromValue(payout.getStatus().name()))
                 .createdAt(utc(payout.getCreatedAt()))
                 .updatedAt(utc(payout.getUpdatedAt()))
-                .externalId(payout.getExternalId());
+                .transactionUid(payout.getTransactionUid());
     }
 
     public String toOutboundPayload(Webhook webhook, Operation operation, OperationStatus status, String reason,
@@ -55,8 +55,8 @@ public class OperationMapper {
         WebhookNotificationDto notification = new WebhookNotificationDto()
                 .eventId(webhook.getEventId())
                 .type(notificationType(webhook.getEventType()))
-                .id(operation.getUid())
-                .externalId(operation.getExternalId())
+                .uid(operation.getUid())
+                .transactionUid(operation.getTransactionUid())
                 .status(WebhookNotificationDto.StatusEnum.fromValue(status.name()))
                 .reason(reason)
                 .occurredAt(utc(occurredAt));

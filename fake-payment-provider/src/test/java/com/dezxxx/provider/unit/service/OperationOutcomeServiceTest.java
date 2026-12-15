@@ -43,7 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
 @DisplayName("OperationOutcomeService: the outcome is set once and queues one webhook to the merchant")
 class OperationOutcomeServiceTest {
 
-    private static final UUID UID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
+    private static final UUID OPERATION_UID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
 
     private static final String URL = "http://merchant/webhook/transaction";
 
@@ -72,7 +72,7 @@ class OperationOutcomeServiceTest {
     }
 
     @Test
-    @DisplayName("given a PENDING deposit, when finishing it with SUCCESS, then one OUTBOUND webhook to its notificationUrl, due now, with its event id, type, outcome and externalId in the body, and the counter after commit")
+    @DisplayName("given a PENDING deposit, when finishing it with SUCCESS, then one OUTBOUND webhook to its notificationUrl, due now, with its event id, type, outcome and transactionUid in the body, and the counter after commit")
     void queuesOutboundWhenStatusChanges() {
         // given
         Transaction transaction = pendingTransaction();
@@ -92,8 +92,8 @@ class OperationOutcomeServiceTest {
         assertThat(webhook.getNextAttemptAt()).isBetween(before, Instant.now().plus(1, ChronoUnit.SECONDS));
         assertThat(webhook.getEventId()).isNotNull();
         assertThat(webhook.getPayload()).contains("\"eventId\":\"" + webhook.getEventId() + "\"",
-                "\"type\":\"PAYMENT\"", "\"id\":\"" + UID + "\"", "\"status\":\"SUCCESS\"",
-                "\"externalId\":\"order-100\"", "\"occurredAt\"");
+                "\"type\":\"PAYMENT\"", "\"uid\":\"" + OPERATION_UID + "\"", "\"status\":\"SUCCESS\"",
+                "\"transactionUid\":\"order-100\"", "\"occurredAt\"");
         verify(metrics).operationFinishedAfterCommit(WebhookEventType.TRANSACTION, OperationStatus.SUCCESS);
     }
 
@@ -115,9 +115,9 @@ class OperationOutcomeServiceTest {
     @DisplayName("given an incoming FAILED for a PENDING deposit, when applying it, then the INBOUND row keeps the body and the OUTBOUND carries the reason")
     void appliesIncomingTransactionOutcome() {
         // given
-        when(transactionRepository.findWithLockByUid(UID)).thenReturn(Optional.of(pendingTransaction()));
+        when(transactionRepository.findWithLockByUid(OPERATION_UID)).thenReturn(Optional.of(pendingTransaction()));
         when(transactionRepository.finishPending(5L, OperationStatus.FAILED, OperationStatus.PENDING)).thenReturn(1);
-        StatusUpdateDto update = new StatusUpdateDto(UID, StatusUpdateDto.StatusEnum.FAILED).reason("Card declined");
+        StatusUpdateDto update = new StatusUpdateDto(OPERATION_UID, StatusUpdateDto.StatusEnum.FAILED).reason("Card declined");
 
         // when
         service.applyIncomingTransaction(update);
@@ -137,14 +137,14 @@ class OperationOutcomeServiceTest {
         // given
         Payout payout = new Payout();
         payout.setId(9L);
-        payout.setUid(UID);
+        payout.setUid(OPERATION_UID);
         payout.setMerchant(merchant);
         payout.setNotificationUrl(URL);
-        when(payoutRepository.findWithLockByUid(UID)).thenReturn(Optional.of(payout));
+        when(payoutRepository.findWithLockByUid(OPERATION_UID)).thenReturn(Optional.of(payout));
         when(payoutRepository.finishPending(9L, OperationStatus.SUCCESS, OperationStatus.PENDING)).thenReturn(1);
 
         // when
-        service.applyIncomingPayout(new StatusUpdateDto(UID, StatusUpdateDto.StatusEnum.SUCCESS));
+        service.applyIncomingPayout(new StatusUpdateDto(OPERATION_UID, StatusUpdateDto.StatusEnum.SUCCESS));
 
         // then
         List<Webhook> saved = savedWebhooks(2);
@@ -158,11 +158,11 @@ class OperationOutcomeServiceTest {
     @DisplayName("given an unknown id, when an incoming outcome is applied, then NOT_FOUND and nothing stored")
     void refusesUnknownOperation() {
         // given
-        when(transactionRepository.findWithLockByUid(UID)).thenReturn(Optional.empty());
+        when(transactionRepository.findWithLockByUid(OPERATION_UID)).thenReturn(Optional.empty());
 
         // when, then
         assertThatThrownBy(() -> service.applyIncomingTransaction(
-                new StatusUpdateDto(UID, StatusUpdateDto.StatusEnum.FAILED)))
+                new StatusUpdateDto(OPERATION_UID, StatusUpdateDto.StatusEnum.FAILED)))
                 .isInstanceOfSatisfying(ProviderException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND));
         verify(webhookRepository, never()).save(any());
@@ -171,9 +171,9 @@ class OperationOutcomeServiceTest {
     private Transaction pendingTransaction() {
         Transaction transaction = new Transaction();
         transaction.setId(5L);
-        transaction.setUid(UID);
+        transaction.setUid(OPERATION_UID);
         transaction.setMerchant(merchant);
-        transaction.setExternalId("order-100");
+        transaction.setTransactionUid("order-100");
         transaction.setNotificationUrl(URL);
         transaction.setMetadata(Map.of("userId", "u-1"));
         return transaction;

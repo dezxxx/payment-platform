@@ -18,25 +18,32 @@ public class FakePaymentProviderAdapter {
 
     public static final String PROVIDER = "fake-payment-provider";
 
+    // maxLength of reason in the provider's contract, the width of provider_callbacks.reason
+    private static final int REASON_MAX_LENGTH = 255;
+
     private final ObjectMapper objectMapper;
 
     public ProviderCallback parse(byte[] body) {
         WebhookNotificationDto notification = readNotification(body);
         requireFields(notification);
+        requireStorableReason(notification.getReason());
         ProviderCallback callback = new ProviderCallback();
         callback.setProvider(PROVIDER);
         callback.setProviderEventId(notification.getEventId());
         callback.setType(notification.getType().getValue());
-        callback.setProviderPaymentId(notification.getId());
-        callback.setPaymentKey(paymentKeyOf(notification.getExternalId()));
+        callback.setExternalId(notification.getUid());
+        callback.setTransactionUid(transactionUidOf(notification.getTransactionUid()));
         callback.setStatus(notification.getStatus().getValue());
         callback.setReason(notification.getReason());
         callback.setOccurredAt(notification.getOccurredAt().toInstant());
         return callback;
     }
 
-    // not JSON at all is MALFORMED_JSON; JSON with a value of the wrong kind (not a UUID, an unknown enum) is UNKNOWN_VALUE
+    // not JSON at all or an empty body is MALFORMED_JSON; JSON with a value of the wrong kind (not a UUID, an unknown enum) is UNKNOWN_VALUE
     private WebhookNotificationDto readNotification(byte[] body) {
+        if (body.length == 0) {
+            throw new CallbackNotUnderstoodException(UnknownCallbackCause.MALFORMED_JSON, "the body is empty");
+        }
         try {
             return objectMapper.readValue(body, WebhookNotificationDto.class);
         } catch (StreamReadException ex) {
@@ -48,19 +55,30 @@ public class FakePaymentProviderAdapter {
 
     private static void requireFields(WebhookNotificationDto notification) {
         if (notification == null || notification.getEventId() == null || notification.getType() == null
-                || notification.getId() == null || notification.getExternalId() == null
+                || notification.getUid() == null || notification.getTransactionUid() == null
                 || notification.getStatus() == null || notification.getOccurredAt() == null) {
             throw new CallbackNotUnderstoodException(UnknownCallbackCause.MISSING_FIELD,
-                    "eventId, type, id, externalId, status and occurredAt are required");
+                    "eventId, type, uid, transactionUid, status and occurredAt are required");
         }
     }
 
-    // externalId carries the paymentKey payment-service created the payment with
-    private static UUID paymentKeyOf(String externalId) {
+    // the database refuses a longer reason and the zero character on every resend: the answer would always be 503.
+    // Code points, as both PostgreSQL and the contract count characters
+    private static void requireStorableReason(String reason) {
+        if (reason == null) {
+            return;
+        }
+        if (reason.codePointCount(0, reason.length()) > REASON_MAX_LENGTH || reason.indexOf('\0') >= 0) {
+            throw new CallbackNotUnderstoodException(UnknownCallbackCause.UNKNOWN_VALUE,
+                    "reason is longer than " + REASON_MAX_LENGTH + " characters or holds the zero character");
+        }
+    }
+
+    private static UUID transactionUidOf(String transactionUid) {
         try {
-            return UUID.fromString(externalId);
+            return UUID.fromString(transactionUid);
         } catch (IllegalArgumentException ex) {
-            throw new CallbackNotUnderstoodException(UnknownCallbackCause.UNKNOWN_VALUE, "externalId is not a payment key");
+            throw new CallbackNotUnderstoodException(UnknownCallbackCause.UNKNOWN_VALUE, "transactionUid is not a UUID");
         }
     }
 }

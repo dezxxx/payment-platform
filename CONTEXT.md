@@ -20,7 +20,7 @@ read next.
 |---|---|---|
 | individuals-api | the single entry and the orchestrator: registration, login, wallets, transactions, the payment saga | [`individuals-api/CONTEXT.md`](individuals-api/CONTEXT.md) |
 | person-service | the individual, the user account, the address; issues `user_uid` | [`person-service/CONTEXT.md`](person-service/CONTEXT.md) |
-| transaction-service | wallets, balances, transactions, the payment key | [`transaction-service/CONTEXT.md`](transaction-service/CONTEXT.md) |
+| transaction-service | wallets, balances, transactions | [`transaction-service/CONTEXT.md`](transaction-service/CONTEXT.md) |
 | currency-rate-service | exchange rates | [`currency-rate-service/CONTEXT.md`](currency-rate-service/CONTEXT.md) |
 | payment-service | payment methods, payments at the provider, the reconciliation | [`payment-service/CONTEXT.md`](payment-service/CONTEXT.md) |
 | webhook-service | the provider's signed notifications → events in Kafka | [`webhook-service/CONTEXT.md`](webhook-service/CONTEXT.md) |
@@ -31,7 +31,7 @@ Where a question that crosses services is answered:
 | Question | Read |
 |---|---|
 | how a deposit or a withdrawal goes from the click to the final status | §1 "How money moves"; the saga: individuals-api §6; the money: transaction-service §1, §3; the provider call: payment-service §3; the notification: webhook-service §3, §4 |
-| what links one payment in every service | rule 8 of §3, "The payment key" |
+| what links one payment in every service | rule 8 of §3, "The id of a payment" |
 | what happens when the provider's answer is unknown | payment-service §3a, individuals-api §6 step 4 |
 | how a transfer between currencies is computed | the order of calls: individuals-api §5; the rate: currency-rate-service §3, §4; the money: transaction-service §2 |
 | how a registration is rolled back | individuals-api §1 "Compensation policy", §2; person-service §3 |
@@ -76,7 +76,7 @@ Service (webhook-service). Not built yet: Notification Service.
 | **Keycloak** | external IAM | credentials, roles, JWT issuing and validation | - |
 | **Users Service** (person-service) | domain | the business profile: name, country, address | called only through Individuals API |
 | **Wallets** (transaction-service) | domain | wallets and balances, internal transfers | called only by Individuals API |
-| **Transactions** (transaction-service) | domain | deposit, transfer and withdrawal transactions, the payment key | called only by Individuals API; reads the outcome from Kafka; gets the rates from Individuals API |
+| **Transactions** (transaction-service) | domain | deposit, transfer and withdrawal transactions | called only by Individuals API; reads the outcome from Kafka; gets the rates from Individuals API |
 | **Payment Service** | domain | payment methods and payments at the provider | called only by Individuals API; calls the provider over REST; reads the outcome from Kafka |
 | **Currency Service** | utility | exchange rates from an external provider | called only by Individuals API |
 | **Webhook Service** | integration | the provider's signed notification → the event `PaymentStatusUpdated` in Kafka | Kafka, its own PostgreSQL (inbox and outbox); calls nobody, processes no money |
@@ -92,28 +92,40 @@ The diagrams of the whole chain: `docs/diagrams/sequence-deposit.puml`, `docs/di
 - **Transfer** (one currency or two): `/confirm` debits the source and credits
   the target in one database transaction and answers `COMPLETED`. No Kafka.
 - **Deposit**: the user picks a payment method (payment-service, by currency and
-  country); `/confirm` writes a `PENDING` transaction with a new `paymentKey`;
-  individuals-api then creates the payment in payment-service with that key. The
+  country); `/confirm` writes a `PENDING` transaction;
+  individuals-api then creates the payment in payment-service by the transaction's id. The
   balance grows only on `PaymentStatusUpdated SUCCESS` from Kafka; `FAILED` leaves
   it unchanged.
 - **Withdrawal**: `/confirm` debits `amount + fee` as a reserve and writes a
-  `PENDING` transaction with a `paymentKey` in one database transaction; then the
+  `PENDING` transaction in one database transaction; then the
   payout is created the same way. `SUCCESS` keeps the reserve, `FAILED` returns it.
 - **The payment refused for sure** (a refused method, a provider refusal, the
   provider not reached): individuals-api cancels the transaction (`/cancel`:
   `FAILED`, reason `CANCELLED`, the reserve returned) - the compensation of the
   saga. A failed cancel answers `503 PAYMENT_NOT_COMPENSATED` and is counted and
   alerted.
-- **The outcome unknown** (no answer, a 5xx, payment-service could not learn the
+- **The outcome unknown** (no answer, a 5xx, a 401, payment-service could not learn the
   provider's answer - `202`): nothing is cancelled, the transaction stays
-  `PENDING`; payment-service asks the provider again by `paymentKey`
-  (reconciliation) and the webhook or the check finishes it.
+  `PENDING`. payment-service asks the provider until it answers (the
+  reconciliation); individuals-api repeats the payment step for every transaction
+  still `PENDING` (the recovery, below).
 - **The payment created**: individuals-api keeps the provider's id with the
   transaction (`/provider-payment`, once); the outcome event fills it too.
 
-One link for the whole chain: `externalId = paymentKey`. payment-service sends the
-key to the provider as `externalId`; the provider's signed notification reaches
-webhook-service, which publishes `PaymentStatusUpdated` keyed by `paymentKey` to
+**The recovery.** `PaymentRecoveryScheduler` in individuals-api takes the
+`PENDING` deposits and withdrawals without an outcome from transaction-service
+every 30 s and repeats the same payment step for each, with the same id: a payment
+that was never created is created, a refused one cancels the transaction, a paid one
+completes it (`/complete`). So a payment-service that was down at confirm, a failed
+cancel, a refusal learned later and a lost notification all end without the client.
+Why in individuals-api: it is the only service that may call both sides. Rejected: a
+call from payment-service to transaction-service (inner services never call each
+other); support by hand (a withdrawal stays debited until somebody looks).
+
+One id for the whole chain: the transaction's `uid`. payment-service,
+webhook-service, the events and the provider call it `transactionUid`; the
+provider's signed notification brings it back to webhook-service, which
+publishes `PaymentStatusUpdated` keyed by `transactionUid` to
 `payment.status.updated`; payment-service and transaction-service each read it in
 their own consumer group and finish their row only from a non-final status.
 transaction-service then publishes each final status of a deposit or a withdrawal,
@@ -127,7 +139,7 @@ incompatible change. A topic is created by its publisher.
 
 | Topic | Event, key | Written by | Read by |
 |---|---|---|---|
-| `payment.status.updated` | `PaymentStatusUpdated`, `paymentKey` | webhook-service, from its outbox | payment-service, transaction-service, each in its own consumer group |
+| `payment.status.updated` | `PaymentStatusUpdated`, `transactionUid` | webhook-service, from its outbox | payment-service, transaction-service, each in its own consumer group |
 | `payment.status.updated.payment-service.dlt`, `payment.status.updated.transaction-service.dlt` | the events a reader gave up on (DLT, dead letter topic) | that reader | nobody: an alert, then support republishes the event |
 | `transaction.status.changed` | `TransactionStatusChanged`, `userUid` | transaction-service, from its outbox | nobody yet: meant for Notification Service |
 
@@ -316,30 +328,45 @@ which module runs which Gradle, Boot or generator.
    Rejected: the bank as a package inside transaction-service (a modular
    monolith) - it keeps reasons 1 and 3 open.
 
-   **The payment key.** payment-service knows nothing about transactions: no
-   transaction id is stored or looked up there. A payment is found by
-   `paymentKey`, a random UUID that transaction-service creates at the deposit
-   or withdrawal confirm and stores in `transactions.payment_key`, in the same
-   DB transaction as the transaction itself. It leaves transaction-service only
-   as a field of the confirm answer; individuals-api maps it into the
-   payment-service request. The offerToken stays inside transaction-service: it
-   guards the expiry and the fee and carries nothing to other services.
-   - A repeated confirm finds the same row and returns the same `paymentKey`,
-     so a repeated `POST /api/v1/payments` finds the same payment
-     (`uk_payments_payment_key`): no second charge.
-   - The provider gets `paymentKey` as `externalId`; the outcome event
-     `payment.status.updated` carries it and is keyed by it. payment-service and
-     transaction-service, each with its own consumer group, find their row by it.
-   - The key is committed before payment-service is called, so the event always
-     finds the transaction and no "attach the payment id" call exists.
+   **The id of a payment.** A payment is known everywhere by the `uid` of its
+   transaction. payment-service knows nothing else about transactions and never
+   calls transaction-service. The id is called `transactionUid` in
+   payment-service (`payments.transaction_uid`), webhook-service
+   (`provider_callbacks.transaction_uid`), the event, the provider's JSON and its
+   tables (`transaction_uid`). transaction-service calls its own id
+   `transactionId`.
+   The provider's id of the same payment is `uid` at the provider and
+   `externalId` (`external_id`) in payment-service, webhook-service,
+   transaction-service and the event. It stands next to the transaction's id and
+   never replaces it.
+   - A repeated confirm, the recovery and a repeated `POST /api/v1/payments`
+     carry the same id and find the same payment
+     (`uk_payments_transaction_uid`): no second charge.
+   - The transaction is committed before payment-service is called, so the event
+     always finds it and no "attach the payment id" call exists.
    - `paymentId` (column `payments.payment_id`) is the payment's own id, created by
      payment-service and returned in its answer; nobody looks a payment up by it.
+   - The offerToken stays inside transaction-service: it guards the expiry and the
+     fee and carries nothing to other services.
 
-   Rejected: the transaction id as the key (payment-service would know the
-   transactions); the payment id created by payment-service plus a later attach
-   call (a repeat creates a second charge, a crash before the attach leaves the
-   event without its transaction); the key inside the offerToken (the token
-   would carry data to other services).
+   **External means: came from outside the platform.** The rule for every
+   service:
+   - an id created by a system that is not ours - a payment provider, a bank, a
+     shop, any other - is always `externalId` / `external_id` here. The adapter
+     that receives it translates the name on entry (`FakePaymentProviderAdapter`
+     in payment-service and webhook-service: `uid` → `externalId`), so the name
+     shows that the id is not ours;
+   - an id created by a service of the platform is never external: `uid` at its
+     owner, `transactionUid`, `userUid` and so on at everybody else, also in a
+     request to an external system.
+
+   Rejected: one word for both ids (the provider's API taking our id as
+   `externalId`) - a reader cannot tell which of the two a row holds.
+
+   Rejected: a separate payment key next to the transaction id (two ids of one
+   thing, support has to map one to the other); the payment id created by
+   payment-service plus a later attach call (a repeat creates a second charge, a
+   crash before the attach leaves the event without its transaction).
 
 9. **No shared code between the services.** `SecurityConfig`, `ErrorCode`,
    `GlobalExceptionHandler`, `TestTokens` are each service's own files, even where
@@ -349,13 +376,13 @@ which module runs which Gradle, Boot or generator.
    `event-contracts`. Rejected: a common library - one change in it touches and
    redeploys every service at once.
 
-10. **One error shape per audience**, always with a stable machine-readable code
-    in `error`:
+10. **One error shape per audience**, always with a stable machine-readable code:
 
     | Who answers | Body |
     |---|---|
     | individuals-api, to the user's client | `ErrorResponse`: `timestamp`, `path`, `status`, `error`, `message`, `traceId`, `details` |
-    | the inner services and webhook-service | RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `instance`) plus `timestamp`, `error`, `traceId`, `details` |
+    | the inner services, to individuals-api | RFC 9457 `application/problem+json` (`type`, `title`, `status`, `detail`, `instance`) plus `timestamp`, `error`, `traceId`, `details` |
+    | webhook-service, to a provider | the same RFC 9457 body with the code in `code` instead of `error`: its contract faces callers outside the platform |
     | fake-payment-provider | its own `{error, message}`: a foreign system |
 
     individuals-api translates a foreign error by its code, never passes the body
@@ -364,9 +391,11 @@ which module runs which Gradle, Boot or generator.
 11. **Databases.** Every service with data has its own PostgreSQL, the schema
     comes from Flyway only (`ddl-auto: validate`). Times are UTC. Rows are kept:
     a DELETE of an API is a soft delete; the one hard delete is the compensation of
-    an unfinished registration (person-service §3). Until a stand exists, a
-    migration is edited in place and the local database is reset
-    (`make reset-db`); after that, only new migrations.
+    an unfinished registration (person-service §3). A migration that is in `main`
+    is never edited: Flyway compares checksums, and a service on an existing
+    database would not start. A change is the next `V00N`, and it has to work on
+    tables that already hold rows (`SchemaUpgradeIT` of a service checks it).
+    Only a migration of a branch not merged yet may be edited in place.
 
 ### Observability
 
@@ -478,13 +507,13 @@ Host ports of the whole stack. Values live in `.env`, never in
 | kafka | 9092 | 9092 (19092 inside the network) |
 | schema-registry | 8085 | 8081 |
 | fake-payment-provider | 8086 | 8086 |
-| kafka-ui | 8087 | 8080 |
+| kafka-ui | 8091 | 8080 |
 | nexus | 8083 | 8081 |
 | currency-rate-service | 8088 | 8088 |
 | currency-postgres | 5437 | 5432 |
 | provider-postgres | 5438 | 5432 |
 | webhook-postgres | 5439 | 5432 |
-| webhook-service | 8089 | 8089 |
+| webhook-service | 8087 | 8087 |
 | payment-service | 8090 | 8090 |
 | payment-postgres | 5440 | 5432 |
 | transaction-postgres-0-exporter, -1-exporter | - | 9187 |
@@ -528,7 +557,7 @@ payment-platform/              a Git root, NOT a Gradle project
 │   ├── diagrams/              C4 diagrams: one folder per service (container, component, its sequences);
 │   │                          sequences that cross several services lie in diagrams/ itself
 │   ├── ai/usage.md            how the AI assistant was used
-│   └── quests/30-problems-map.ru.md   problems and their solutions, per service (the one Russian file)
+│   └── quests/30-problems-map.ru.md   problems and their solutions, per service
 ├── individuals-api/           the orchestrator
 ├── person-service/            the individual aggregate; also publishes person-service-client -> Nexus
 ├── transaction-service/       wallets and transactions; also publishes transaction-service-client -> Nexus
@@ -747,12 +776,12 @@ flowchart LR
     PAY -->|19092| KAFKA
     PAY -->|8081| SR
     PROM -->|scrape 8090| PAY
-    FPP -->|8089 signed webhook| WS
+    FPP -->|8087 signed webhook| WS
     FPP -->|5432| FPPDB[("provider-postgres")]
     WS -->|5432| WSDB[("webhook-postgres")]
     PROM -->|scrape 8084| TS
     PROM -->|scrape 8086| FPP
-    PROM -->|scrape 8089| WS
+    PROM -->|scrape 8087| WS
     API -->|8088 service token| CRS["currency-rate-service"]
     CRS -->|8080 JWKS| KC
     CRS -->|5432| CRSDB[("currency-postgres")]
@@ -805,7 +834,7 @@ error anywhere.
 | Kafka inside compose | compose `KAFKA_BOOTSTRAP_SERVERS: kafka:19092` of transaction-service, payment-service and webhook-service | `KAFKA_ADVERTISED_LISTENERS` `PLAINTEXT://kafka:19092` | host and port |
 | Schema Registry | compose `SCHEMA_REGISTRY_URL: http://schema-registry:8081` of transaction-service, payment-service and webhook-service | `SCHEMA_REGISTRY_LISTENERS` | the port |
 | gateway merchant | `.env` `PROVIDER_MERCHANT_ID`, `PROVIDER_SECRET_KEY` (payment-service), `PROVIDER_WEBHOOK_SECRET` (webhook-service) | the row in `merchants` of `provider-postgres`, issued by `POST /api/v1/merchants` | all three; after a wipe of the gateway database register again, unless the stand keeps the local seed `db/seed-local` of fake-payment-provider |
-| gateway scrape | `prometheus.yml` targets `fake-payment-provider:8086`, `webhook-service:8089`, `payment-service:8090` | compose service names plus `server.port` | name and port |
+| gateway scrape | `prometheus.yml` targets `fake-payment-provider:8086`, `webhook-service:8087`, `payment-service:8090` | compose service names plus `server.port` | name and port |
 
 How this bites: change `server.port` to 8080 and forget `prometheus.yml`. The
 application starts, `/actuator/prometheus` answers, and Prometheus quietly
@@ -831,13 +860,10 @@ scripts: every `build.gradle.kts` shows as unresolved in the editor while
 
 ---
 
-## 10. Working agreements
+## 10. Rules for a change
 
-- No commit or push without explicit approval, every time.
-- Commit author is always `Sergey Zatulsky`.
-- Commit messages in English, `type: short description`.
-- Communication in Russian, code and comments in English.
-- The repository is in English. A context describes the current state: decisions with
-  their reasons and the rejected options, no history of changes.
-- A change that touches a contract, a port, a rule or a flow updates the context of
-  the service, and this file when more than one service is affected, in the same commit.
+- Before a change, read this file and the context of the service; a decision recorded there is kept, its reason and the
+  rejected options stand next to it.
+- A change that touches a contract, a port, a rule or a flow updates the context of the service in the same change, and
+  this file too when more than one service is affected.
+- A context describes the current state: decisions with their reasons and the rejected options, no history of changes.

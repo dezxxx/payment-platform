@@ -1,6 +1,7 @@
 package com.dezxxx.webhook.unit.kafka;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
@@ -40,7 +41,7 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("OutboxEventPublisher: sent_at only after the broker's ack; the first failure stops the batch")
+@DisplayName("One run of the outbox publisher")
 class OutboxEventPublisherTest {
 
     private static final Instant NOW = Instant.parse("2026-12-11T10:00:00Z");
@@ -75,7 +76,7 @@ class OutboxEventPublisherTest {
     }
 
     @Test
-    @DisplayName("given two unsent rows, when Kafka acknowledges both, then both are sent keyed by paymentKey and marked sent")
+    @DisplayName("Events confirmed by Kafka are marked as sent")
     void marksAcknowledgedRowsSent() throws Exception {
         // given
         OutboxEvent first = row();
@@ -94,7 +95,7 @@ class OutboxEventPublisherTest {
     }
 
     @Test
-    @DisplayName("given two unsent rows, when Kafka does not acknowledge the first, then nothing is marked and the second is not sent: order is kept")
+    @DisplayName("When Kafka does not confirm an event, the next ones are not sent")
     void stopsBatchOnFirstFailure() {
         // given
         OutboxEvent first = row();
@@ -108,15 +109,36 @@ class OutboxEventPublisherTest {
 
         // then
         verify(outboxEventRepository, never()).markSent(any(), any());
+        verify(outboxEventRepository, never()).markFailed(any(), any(), any());
         verify(kafkaTemplate, never()).send(any(), eq(second.getEventKey()), any());
     }
 
+    @Test
+    @DisplayName("A broken event is set aside, the next one is sent")
+    void setsUndecodableRowAside() {
+        // given
+        OutboxEvent broken = row();
+        broken.setPayload(new byte[] {1, 2, 3});
+        OutboxEvent second = row();
+        when(outboxEventRepository.lockUnsent(100)).thenReturn(List.of(broken, second));
+        when(kafkaTemplate.send(eq("payment.status.updated"), eq(second.getEventKey()), any()))
+                .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
+
+        // when
+        publisher.publishUnsentEvents();
+
+        // then
+        verify(outboxEventRepository).markFailed(eq(broken.getUid()), eq(NOW), anyString());
+        verify(outboxEventRepository, never()).markSent(eq(broken.getUid()), any());
+        verify(outboxEventRepository).markSent(second.getUid(), NOW);
+    }
+
     private static OutboxEvent row() {
-        UUID paymentKey = UUID.randomUUID();
+        UUID transactionUid = UUID.randomUUID();
         PaymentStatusUpdated event = PaymentStatusUpdated.newBuilder()
                 .setEventId(UUID.randomUUID())
-                .setPaymentKey(paymentKey)
-                .setProviderPaymentId(UUID.randomUUID())
+                .setTransactionUid(transactionUid)
+                .setExternalId(UUID.randomUUID())
                 .setStatus(PaymentOutcome.SUCCESS)
                 .setReason(null)
                 .setOccurredAt(NOW)
@@ -124,7 +146,7 @@ class OutboxEventPublisherTest {
         OutboxEvent row = new OutboxEvent();
         row.setUid(UUID.randomUUID());
         row.setTopic("payment.status.updated");
-        row.setEventKey(paymentKey.toString());
+        row.setEventKey(transactionUid.toString());
         row.setPayload(bytes(event));
         return row;
     }

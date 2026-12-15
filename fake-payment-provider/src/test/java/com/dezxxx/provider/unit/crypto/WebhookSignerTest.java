@@ -37,7 +37,8 @@ class WebhookSignerTest {
         String signature = signer.signTimestampedBody("key", 1765400000L, BODY);
 
         // then
-        assertThat(signature).isEqualTo(signer.sign("key", timestampedBody))
+        assertThat(signature).isEqualTo("133a1a981d200cffbee75bfd2e0da80a517074cc86e2fceb7e33081b2e87ad2b")
+                .isEqualTo(signer.sign("key", timestampedBody))
                 .isNotEqualTo(signer.signTimestampedBody("key", 1765400001L, BODY))
                 .isNotEqualTo(SIGNATURE);
     }

@@ -14,7 +14,7 @@ token. It has no database and is the source of truth for nothing.
 | person-service | `person-service-client`: creates and compensates an individual, the profile for `/me`, the user's country | [`person-service/CONTEXT.md`](../person-service/CONTEXT.md) §3; here §2, §3, §6 |
 | transaction-service | `transaction-service-client`: wallets, transactions, the cancel, the provider's payment id | [`transaction-service/CONTEXT.md`](../transaction-service/CONTEXT.md) §1-§4; here §4-§6 |
 | currency-rate-service | `currency-rate-service-client`: the rate of a pair | [`currency-rate-service/CONTEXT.md`](../currency-rate-service/CONTEXT.md) §4; here §5 |
-| payment-service | `payment-service-client`: payment methods, the payment by `paymentKey` | [`payment-service/CONTEXT.md`](../payment-service/CONTEXT.md) §3, §5; here §6 |
+| payment-service | `payment-service-client`: payment methods, the payment by `transactionUid` | [`payment-service/CONTEXT.md`](../payment-service/CONTEXT.md) §3, §5; here §6 |
 | webhook-service, fake-payment-provider, Kafka | no link: the outcome of a payment reaches the user through the transaction's status | root, §1 |
 
 Diagrams: `docs/diagrams/individuals-api/`, the cross-service `docs/diagrams/sequence-deposit.puml` and
@@ -73,7 +73,7 @@ Each external system has exactly one client:
 The services behind the controllers: `UserService` (registration, `/me`; its last
 registration step takes the tokens through `TokenService.issueTokens`), `TokenService`
 (login, refresh), `WalletService`, `TransactionService` (transactions, rates, the
-payment saga), `PaymentMethodService`.
+payment saga and its recovery, started by `scheduler/PaymentRecoveryScheduler`), `PaymentMethodService`.
 
 Each client turns the other side's errors into our `ApiException` itself, in a
 private `translate` method - there are no separate translator classes.
@@ -446,7 +446,7 @@ the single place where the token is checked, so it is also the single place
 | Trust boundary | transaction-service lets in only a caller with the service token and trusts `X-User-Uid` only from such a caller. | with the port published and no check, anyone could call transaction-service with any `X-User-Uid`; the decision and the rejected options are rule 7 in §3 of the root `CONTEXT.md` |
 | Endpoints | transaction-service's operations for the user under the same paths; own wallets are `GET /api/v1/wallets` (→ `/api/v1/wallets/user/{user_uid}`), search takes no `userUid` (added from the token) | the client never names a user |
 | Client | `TransactionClient` in `gateway/transaction`, an adapter over the generated `transaction-service-client` (`WalletsApi`, `TransactionsApi` beans on `transactionWebClient`), like `PersonClient`; it sets `X-User-Uid` and translates errors | one client per external system |
-| Models | the endpoints take and return the client's classes (`com.dezxxx.transaction.client.model`, `com.dezxxx.payment.client.model`): the contract keeps the schemas for Swagger, `schemaMappings` in `build.gradle.kts` stops the generator from copying them; `@Valid` checks their annotations, `@DifferentWallets` included | the bodies are the same on both sides: copies would only be moved field by field; a new client version must be compared with the schemas in `individuals-api.yaml`. Our own classes where the client must not send or see a field: `TransferInitUserRequest` (no rate, §5), `DepositInitRequest` (no country, §6), `TransactionInitResponse` and `TransactionConfirmResponse` (no wallet currency, no `paymentKey`); `TransactionMapper` fills them |
+| Models | the endpoints take and return the client's classes (`com.dezxxx.transaction.client.model`, `com.dezxxx.payment.client.model`): the contract keeps the schemas for Swagger, `schemaMappings` in `build.gradle.kts` stops the generator from copying them; `@Valid` checks their annotations, `@DifferentWallets` included | the bodies are the same on both sides: copies would only be moved field by field; a new client version must be compared with the schemas in `individuals-api.yaml`. Our own classes where the client must not send or see a field: `TransferInitUserRequest` (no rate, §5), `DepositInitRequest` (no country, §6), `TransactionInitResponse` and `TransactionConfirmResponse` (no wallet currency); `TransactionMapper` fills them |
 | Classes | `WalletController`, `TransactionController` → `WalletService`, `TransactionService` → `TransactionClient` | `rest -> service -> gateway`, as in §1 |
 | Configuration | `individuals.transaction-service.base-url` from `TRANSACTION_SERVICE_URL` (`http://localhost:8084` locally, `http://transaction-service:8084` in Docker), `response-timeout` 5 s by default | only the address differs between environments; paths come from the contract |
 | Error body | our `ErrorResponse`, not transaction-service's RFC 9457 problem details; the `error` code is kept | one error format on every individuals-api endpoint |
@@ -596,24 +596,26 @@ the provider, and only individuals-api calls both (`PaymentClient` in `gateway/p
    the `offerToken`; then `requireApplicableMethod` asks payment-service for the methods and checks that the chosen one
    takes the total with the fee (`isMethodAvailableFor`) → else **409** `PAYMENT_METHOD_NOT_APPLICABLE`. Nothing is
    stored at init, so a refusal here needs no compensation.
-3. **Confirm** (deposit or withdrawal) - transaction-service writes `PENDING` with a new `paymentKey` and commits.
+3. **Confirm** (deposit or withdrawal) - transaction-service writes `PENDING` and commits.
 4. **`createPaymentOrCancel`** - a transaction that is not `PENDING` (a repeated confirm of a finished one) is returned
-   as it is, payment-service is not called. Otherwise `CreatePaymentRequest` (`paymentKey`, `userUid`, the type, the
+   as it is, payment-service is not called. Otherwise `CreatePaymentRequest` (`transactionUid` = the confirm's `transactionId`, `userUid`, the type, the
    amount to pay: a deposit `amount + fee`, a withdrawal `amount`, the currency, for a deposit the method and the
    country). `PaymentClient.createPayment` never fails: it returns `PaymentCreationResult` with one of three outcomes,
    decided by payment-service's answer:
 
    | payment-service answers | Outcome | The saga |
    |---|---|---|
-   | 201 / 200 with the payment PENDING or SUCCESS | `CREATED` | `keepProviderPayment`, **200** `PENDING` |
-   | 200 with the payment FAILED (a repeat), 409 `PAYMENT_METHOD_NOT_APPLICABLE`, 502 `PROVIDER_REJECTED`, 503 `PROVIDER_UNAVAILABLE` (payment-service did not reach the provider and marked the payment FAILED), any other 4xx (nothing stored) | `REFUSED` | `cancel` (step 5) |
-   | 202 (the payment stays NEW, payment-service checks it later), 409 `PAYMENT_KEY_REUSED` (ERROR), 500 and any other 5xx, no answer in 8 s, a connection not made, the breaker open | `OUTCOME_UNKNOWN` | WARN, nothing cancelled, **200** `PENDING` |
+   | 201 / 200 with the payment PENDING | `CREATED` | `keepProviderPayment`, **200** `PENDING` |
+   | 200 with the payment SUCCESS (a repeat) | `CREATED` | `complete`: `POST /transactions/{id}/complete`, **200** `COMPLETED`; a failure is an ERROR and **200** `PENDING`, the recovery completes it |
+   | 200 with the payment FAILED (a repeat), 409 `PAYMENT_METHOD_NOT_APPLICABLE`, 502 `PROVIDER_REJECTED`, 503 `PROVIDER_UNAVAILABLE` (the provider did not handle the request, the payment is FAILED) | `REFUSED` | `cancel` (step 5) |
+   | everything else: 202 (the payment stays NEW, payment-service checks it later), 400, 401, 403 or 409 `TRANSACTION_UID_REUSED` (ERROR), any 5xx, no answer in 8 s, a connection not made, the breaker open | `OUTCOME_UNKNOWN` | WARN, nothing cancelled, **200** `PENDING` |
 
+   Why a list of refusals and not "any 4xx": a 400, 401 or 403 is answered before payment-service looks for the payment; on
+   a repeat the payment may exist, and a cancel would return the money of a payout that goes on.
    Why the unknown outcome is not cancelled: the payment may exist at the provider; a cancel would return the money of
-   a withdrawal that is paid out after all. The webhook or the reconciliation of payment-service finishes it, a repeated
-   confirm by the client reuses the same `paymentKey` (no second payment); a payment-service that never stored the
-   row leaves the transaction to `TransactionPendingTooLong` and support.
-   **`keepProviderPayment`** - `POST /transactions/{id}/provider-payment` with `providerPaymentId`, once, no retries:
+   a withdrawal that is paid out after all. The event, the reconciliation of payment-service or the recovery (step 8)
+   finishes it, a repeated confirm by the client carries the same id (no second payment).
+   **`keepProviderPayment`** - `POST /transactions/{id}/provider-payment` with `externalId`, once, no retries:
    a failure is a WARN, `409 PROVIDER_PAYMENT_MISMATCH` an ERROR, and the client still gets **200** `PENDING`; the
    outcome event fills the empty column in transaction-service, so nothing is lost. `PROVIDER_PAYMENT_MISMATCH` is in
    `ErrorCode` only to recognise the answer, the client never gets it.
@@ -622,8 +624,8 @@ the provider, and only individuals-api calls both (`PaymentClient` in `gateway/p
    - The cancel answers **409** `TRANSACTION_NOT_CANCELLABLE` → the outcome event came first: the status is read and
      returned.
    - The cancel fails → **503** `PAYMENT_NOT_COMPENSATED`, ERROR with the transaction id, the counter
-     `{result="failed"}`, the alert `PaymentCompensationFailed` (critical); the transaction stays `PENDING` and
-     `TransactionPendingTooLong` fires too.
+     `{result="failed"}`, the alert `PaymentCompensationFailed` (critical); the transaction stays `PENDING` and the
+     recovery cancels it again.
 6. **The client left mid-way** - a closed connection cancels the subscription, and no error handler runs on a cancel.
    The whole confirm of a deposit or a withdrawal therefore runs under `finishEvenIfClientLeaves` (`Mono.cache()`): the
    work keeps its own subscription and goes on to the end - the payment created and its provider id kept, or the
@@ -632,11 +634,18 @@ the provider, and only individuals-api calls both (`PaymentClient` in `gateway/p
    payment exists, so a refusal that comes after the client left would leave the money reserved.
 7. **The outcome** comes later: the provider's notification through webhook-service, or the reconciliation of
    payment-service, then Kafka to transaction-service and payment-service; the client polls the status.
+8. **The recovery** - `PaymentRecoveryScheduler`, every `individuals.payment-recovery.interval` (30 s):
+   `claimPendingTransactions` gives the `PENDING` deposits and withdrawals without an outcome (a minute after the confirm,
+   then with growing pauses, transaction-service §3), and `createPaymentOrCancel` runs for each with the same data, 4
+   at once. Each result is handled as in the confirm: never created → created now, refused → cancelled, SUCCESS →
+   completed, unknown → left for the next time. An error of one transaction is a WARN and does not stop the others.
+   The run returns a `Mono`, and with `fixedDelay` Spring starts the next one only after it ends. Two instances are
+   safe: the claim is a lease in the database. Diagram: `docs/diagrams/sequence-payment-recovery.puml`.
+   Rejected: ShedLock or a queue in this service - it has no database, and the lease already lives with the rows.
 
 Why a saga in the orchestrator and not a call from transaction-service to payment-service: inner services never call
 each other (only the orchestrator holds a token), and payment-service must not know transactions. Rejected: retrying
-the cancel in a loop - the request would hang; a repeated confirm by the client repeats the whole step with the same
-key, and the alerts cover a lost cancel.
+the cancel in a loop - the request would hang; the recovery repeats the whole step.
 
 ### What the client is told
 
@@ -644,6 +653,7 @@ key, and the alerts cover a lost cancel.
 |---|---|
 | the method does not fit the total, the currency or the country | **409** `PAYMENT_METHOD_NOT_APPLICABLE` at init |
 | the payment created | **200** `PENDING` |
+| the payment already paid (a repeated confirm) | **200** `COMPLETED` |
 | the outcome of the payment unknown | **200** `PENDING` |
 | the payment refused, the cancel done | **200** `FAILED` |
 | the payment refused, the cancel failed | **503** `PAYMENT_NOT_COMPENSATED` |
@@ -711,6 +721,7 @@ trace id.
 | `WalletTransactionIT` | wallets and transactions: the token's user, the service token, every error of §4 |
 | `CurrencyRateIT` | §5: which rates are asked, a client's `rate` ignored, 422, 503, the breaker opens |
 | `PaymentMethodIT` | the country from person-service, an empty list, 401 and 400 without a call to payment-service |
+| `PaymentRecoveryIT` | §6 step 8: a payment never created, a late refusal, a failed cancel repeated, a paid payment, an unknown outcome |
 | `PaymentSagaIT` | §6: every outcome of a payment, one cancel, the provider's id kept once, a cancel that fails, a client that leaves |
 
 Unit: one class per client (every answer mapped to its error or outcome, the breaker with the production settings), the

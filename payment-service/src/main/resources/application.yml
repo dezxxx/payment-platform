@@ -65,21 +65,25 @@ payment:
       delay: 300ms
   # where the bank sends the outcome of a deposit and of a payout: webhook-service, as the bank reaches it
   notification:
-    url: ${WEBHOOK_PUBLIC_URL:http://localhost:8089}/api/v1/webhooks/fake-payment-provider
-  # an unknown outcome (no answer, 5xx, open breaker): the same create again with the same externalId;
-  # 5 attempts as the bank's webhook: the first call, then checks after 10, 20, 40, 80 s
+    url: ${WEBHOOK_PUBLIC_URL:http://localhost:8087}/api/v1/webhooks/fake-payment-provider
+  # an unknown outcome (no answer, 5xx, open breaker): the same create again with the same transactionUid, after
+  # 10, 20, 40, 80 s and on until the bank answers, at most max-check-delay apart.
+  # An accepted payment without its notification: the bank is asked for the status, first after pending-check-delay -
+  # the bank sends its notification 5 times within 150 s
   reconciliation:
     interval: 5s
     batch-size: 50
     first-check-delay: 10s
-    max-checks: 4
+    pending-check-delay: 3m
+    max-check-delay: 10m
+    stale-after-checks: 4
   kafka:
     dead-letter-topic: payment.status.updated.payment-service.dlt
     # the pause grows from the first delay; a payment that is not found goes to the dead letters at once
     retry-attempts: 3
     retry-first-delay: 1s
   metrics:
-    # payment.new.stale counts NEW rows whose checks are used up: the outcome goes to support
+    # payment.new.stale counts NEW rows after stale-after-checks checks: support looks at the bank
     # how often the gauge reads the database; a scrape itself never queries it
     refresh-interval: 15s
 

@@ -28,15 +28,15 @@ public class ProblemBodyFactory {
         return problemBody(code.getStatus(), code.name(), code.getDefaultMessage(), path);
     }
 
-    public Map<String, Object> problemBody(HttpStatus status, String error, String detail, String path) {
+    public Map<String, Object> problemBody(HttpStatus status, String code, String detail, String path) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", PROBLEM_TYPE_BASE + error.toLowerCase(Locale.ROOT).replace('_', '-'));
+        body.put("type", PROBLEM_TYPE_BASE + code.toLowerCase(Locale.ROOT).replace('_', '-'));
         body.put("title", status.getReasonPhrase());
         body.put("status", status.value());
         body.put("detail", detail);
         body.put("instance", path);
         body.put("timestamp", OffsetDateTime.now(clock));
-        body.put("error", error);
+        body.put("code", code);
         body.put("traceId", currentTraceId());
         body.put("details", List.of());
         return body;

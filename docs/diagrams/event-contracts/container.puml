@@ -9,7 +9,7 @@ Container_Ext(collector, "webhook-service", "Spring Boot MVC", "Publishes outcom
 Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Finishes transactions")
 Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Finishes payments")
 
-ContainerQueue_Ext(topic, "payment.status.updated", "Kafka topic", "Key paymentKey")
+ContainerQueue_Ext(topic, "payment.status.updated", "Kafka topic", "Key transactionUid")
 ContainerQueue_Ext(dltTransaction, "payment.status.updated.transaction-service.dlt", "Kafka topic", "transaction-service dead letters")
 ContainerQueue_Ext(dltPayment, "payment.status.updated.payment-service.dlt", "Kafka topic", "payment-service dead letters")
 

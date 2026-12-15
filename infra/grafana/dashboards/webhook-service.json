@@ -17,7 +17,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Webhooks per minute, by provider path and status",
-      "description": "200: the outcome is in Kafka; 400: invalid body; 401: wrong signature; 503: Kafka did not confirm, the bank sends again.",
+      "description": "200: stored, a repeat, or kept as not understood; 401: wrong signature or timestamp; 404: unknown provider; 413: body too large; 503: the database is down, the provider sends again.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -35,7 +35,38 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )2\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )[45]\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -67,7 +98,38 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ none$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(?!.* none$).+/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -80,8 +142,8 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Notifications stored per minute, by result",
-      "description": "A signed notification of the provider that became PaymentStatusUpdated in Kafka; DEPOSIT from /webhook/transaction, WITHDRAWAL from /webhook/payout.",
+      "title": "Notifications per minute, by result",
+      "description": "accepted: stored with its event; duplicate: the same eventId again, nothing written; unknown: signed but not understood, kept in unknown_callbacks; rejected: wrong signature, timestamp or size, nothing stored.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -99,7 +161,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ accepted$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ duplicate$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ (unknown|rejected)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -112,8 +220,8 @@
     {
       "id": 14,
       "type": "timeseries",
-      "title": "Unsent outbox events",
-      "description": "Kafka did not confirm the event: the provider got 503 and repeats the notification.",
+      "title": "Outbox events: unsent and set aside",
+      "description": "Unsent: Kafka has not confirmed the event yet, the next run sends it again. Set aside: the payload cannot be decoded, support reads failure_reason.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -131,13 +239,49 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^unsent$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^set aside$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
           "refId": "A",
           "expr": "max(outbox_unsent{job=\"webhook-service\"})",
           "legendFormat": "unsent"
+        },
+        {
+          "refId": "B",
+          "expr": "max(outbox_failed{job=\"webhook-service\"})",
+          "legendFormat": "set aside"
         }
       ]
     },
@@ -163,7 +307,42 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )used$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )max$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -235,7 +414,7 @@
       "id": 9,
       "type": "stat",
       "title": "Webhooks rejected (1 h)",
-      "description": "Wrong signature or body too large, last hour.",
+      "description": "Wrong signature, timestamp outside 5 minutes or body too large, last hour.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -292,7 +471,7 @@
       "id": 16,
       "type": "stat",
       "title": "Not understood",
-      "description": "Notifications answered 503; each one is repeated by the provider.",
+      "description": "Signed notifications answered 200 and kept in unknown_callbacks, no event is made; support reads the cause.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -397,7 +576,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(ALERTS{alertstate=\"firing\", alertname=~\"WebhookSignatureRejected|WebhookUnknownCallback|OutboxNotDrained\"}) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\", alertname=~\"WebhookSignatureRejected|WebhookUnknownCallback|OutboxNotDrained|OutboxEventFailed\"}) or vector(0)",
           "instant": true
         }
       ]

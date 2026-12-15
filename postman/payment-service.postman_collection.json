@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "payment-service",
-    "description": "payment-service step by step, as individuals-api drives it: the payment methods, then a payment for a real transaction of transaction-service, the outcome coming back through the provider and webhook-service, and every refusal.\n\nOne link for the whole chain: externalId = paymentKey. transaction-service creates paymentKey at the confirm; this collection sends it to payment-service, payment-service sends it to the provider as externalId, the provider notifies webhook-service, and the event payment.status.updated carries it back to payment-service and transaction-service.\n\nThe collection plays individuals-api: it takes the service token of individuals-api, creates the transaction in transaction-service first and cancels it there when its payment is refused, so no payment is left without its transaction. Every run makes a fresh user and fresh keys, so it can be run again on the same databases.\n\nbaseUrl is http://localhost:8090 - payment-service in docker compose (make up); transactionServiceUrl is transaction-service, http://localhost:8084.\nclientSecret is KEYCLOAK_CLIENT_SECRET from .env - pass it with the local environment file or --env-var clientSecret=...; it is never stored in the collection.",
+    "description": "payment-service step by step, as individuals-api drives it: the payment methods, then a payment for a real transaction of transaction-service, the outcome coming back through the provider and webhook-service, and every refusal.\n\nOne link for the whole chain: transactionUid. transactionUid is the id of the transaction, created at the confirm; this collection sends it to payment-service, payment-service sends it to the provider, the provider notifies webhook-service, and the event payment.status.updated carries it back to payment-service and transaction-service.\n\nThe collection plays individuals-api: it takes the service token of individuals-api, creates the transaction in transaction-service first and cancels it there when its payment is refused, so no payment is left without its transaction. Every run makes a fresh user and fresh transactions, so it can be run again on the same databases.\n\nbaseUrl is http://localhost:8090 - payment-service in docker compose (make up); transactionServiceUrl is transaction-service, http://localhost:8084.\nclientSecret is KEYCLOAK_CLIENT_SECRET from .env - pass it with the local environment file or --env-var clientSecret=...; it is never stored in the collection.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -294,7 +294,7 @@
           }
         },
         {
-          "name": "transaction-service - deposit confirm: PENDING, the payment key is created here",
+          "name": "transaction-service - deposit confirm: PENDING, the transaction uid is created here",
           "event": [
             {
               "listen": "test",
@@ -303,9 +303,9 @@
                 "exec": [
                   "pm.test('200 OK', () => pm.response.to.have.status(200));",
                   "const t = pm.response.json();",
-                  "pm.test('PENDING, with the payment key', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.paymentKey).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.test('PENDING, with the transaction uid', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.transactionId).to.match(/^[0-9a-f-]{36}$/); });",
                   "pm.collectionVariables.set('depositId', t.transactionId);",
-                  "pm.collectionVariables.set('depositKey', t.paymentKey);",
+                  "pm.collectionVariables.set('depositUid', t.transactionId);",
                   "pm.collectionVariables.set('depositAmount', t.amount);"
                 ]
               }
@@ -331,7 +331,7 @@
           }
         },
         {
-          "name": "Create the payment - 201, the provider got paymentKey as externalId",
+          "name": "Create the payment - 201, the provider got the transactionUid",
           "event": [
             {
               "listen": "test",
@@ -340,7 +340,7 @@
                 "exec": [
                   "pm.test('201 Created', () => pm.response.to.have.status(201));",
                   "const p = pm.response.json();",
-                  "pm.test('our key, our own paymentId', () => { pm.expect(p.paymentKey).to.eql(pm.collectionVariables.get('depositKey')); pm.expect(p.paymentId).to.not.eql(p.paymentKey); });",
+                  "pm.test('our transactionUid, our own paymentId', () => { pm.expect(p.transactionUid).to.eql(pm.collectionVariables.get('depositUid')); pm.expect(p.paymentId).to.not.eql(p.transactionUid); });",
                   "pm.test('PENDING at the provider, or its outcome came first', () => pm.expect(p.status).to.be.oneOf(['PENDING', 'SUCCESS']));",
                   "pm.collectionVariables.set('depositPaymentId', p.paymentId);"
                 ]
@@ -358,7 +358,7 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{depositKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{depositAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{depositUid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{depositAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
             }
           }
         },
@@ -387,12 +387,12 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{depositKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{depositAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{depositUid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{depositAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
             }
           }
         },
         {
-          "name": "The same paymentKey with another amount - 409 PAYMENT_KEY_REUSED",
+          "name": "The same transactionUid with another amount - 409 TRANSACTION_UID_REUSED",
           "event": [
             {
               "listen": "test",
@@ -402,7 +402,7 @@
                   "pm.test('409', () => pm.response.to.have.status(409));",
                   "const body = pm.response.json();",
                   "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
-                  "pm.test('PAYMENT_KEY_REUSED', () => pm.expect(body.error).to.eql('PAYMENT_KEY_REUSED'));"
+                  "pm.test('TRANSACTION_UID_REUSED', () => pm.expect(body.error).to.eql('TRANSACTION_UID_REUSED'));"
                 ]
               }
             }
@@ -418,7 +418,7 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{depositKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": 1.00,\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{depositUid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": 1.00,\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
             }
           }
         },
@@ -458,7 +458,7 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+            "url": "{{baseUrl}}/api/v1/payments/{{depositUid}}"
           }
         },
         {
@@ -535,9 +535,9 @@
                 "exec": [
                   "pm.test('200 OK', () => pm.response.to.have.status(200));",
                   "const t = pm.response.json();",
-                  "pm.test('PENDING, with the payment key', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.paymentKey).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.test('PENDING, with the transaction uid', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.transactionId).to.match(/^[0-9a-f-]{36}$/); });",
                   "pm.collectionVariables.set('withdrawalId', t.transactionId);",
-                  "pm.collectionVariables.set('withdrawalKey', t.paymentKey);",
+                  "pm.collectionVariables.set('withdrawalUid', t.transactionId);",
                   "pm.collectionVariables.set('withdrawalAmount', t.amount);"
                 ]
               }
@@ -572,7 +572,7 @@
                 "exec": [
                   "pm.test('201 Created', () => pm.response.to.have.status(201));",
                   "const p = pm.response.json();",
-                  "pm.test('our key, our own paymentId', () => { pm.expect(p.paymentKey).to.eql(pm.collectionVariables.get('withdrawalKey')); pm.expect(p.paymentId).to.not.eql(p.paymentKey); });",
+                  "pm.test('our transactionUid, our own paymentId', () => { pm.expect(p.transactionUid).to.eql(pm.collectionVariables.get('withdrawalUid')); pm.expect(p.paymentId).to.not.eql(p.transactionUid); });",
                   "pm.test('PENDING at the provider, or its outcome came first', () => pm.expect(p.status).to.be.oneOf(['PENDING', 'SUCCESS']));",
                   "pm.collectionVariables.set('withdrawalPaymentId', p.paymentId);"
                 ]
@@ -590,7 +590,7 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{withdrawalKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"WITHDRAWAL\",\n  \"amount\": {{withdrawalAmount}},\n  \"currencyCode\": \"UAH\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{withdrawalUid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"WITHDRAWAL\",\n  \"amount\": {{withdrawalAmount}},\n  \"currencyCode\": \"UAH\"\n}"
             }
           }
         },
@@ -629,7 +629,7 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/api/v1/payments/{{withdrawalKey}}"
+            "url": "{{baseUrl}}/api/v1/payments/{{withdrawalUid}}"
           }
         },
         {
@@ -706,9 +706,9 @@
                 "exec": [
                   "pm.test('200 OK', () => pm.response.to.have.status(200));",
                   "const t = pm.response.json();",
-                  "pm.test('PENDING, with the payment key', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.paymentKey).to.match(/^[0-9a-f-]{36}$/); });",
+                  "pm.test('PENDING, with the transaction uid', () => { pm.expect(t.status).to.eql('PENDING'); pm.expect(t.transactionId).to.match(/^[0-9a-f-]{36}$/); });",
                   "pm.collectionVariables.set('refusedId', t.transactionId);",
-                  "pm.collectionVariables.set('refusedKey', t.paymentKey);",
+                  "pm.collectionVariables.set('refusedUid', t.transactionId);",
                   "pm.collectionVariables.set('refusedAmount', t.amount);"
                 ]
               }
@@ -760,7 +760,7 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{refusedKey}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{refusedAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{refusedUid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"DEPOSIT\",\n  \"amount\": {{refusedAmount}},\n  \"currencyCode\": \"UAH\",\n  \"paymentMethodId\": \"{{cardMethod}}\",\n  \"country\": \"UKR\"\n}"
             }
           }
         },
@@ -783,7 +783,7 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/api/v1/payments/{{refusedKey}}"
+            "url": "{{baseUrl}}/api/v1/payments/{{refusedUid}}"
           }
         },
         {
@@ -915,7 +915,7 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{$guid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"WITHDRAWAL\",\n  \"amount\": 0,\n  \"currencyCode\": \"UAH\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{$guid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"WITHDRAWAL\",\n  \"amount\": 0,\n  \"currencyCode\": \"UAH\"\n}"
             }
           }
         },
@@ -946,12 +946,12 @@
             "url": "{{baseUrl}}/api/v1/payments",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"paymentKey\": \"{{$guid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"REFUND\",\n  \"amount\": 10,\n  \"currencyCode\": \"UAH\"\n}"
+              "raw": "{\n  \"transactionUid\": \"{{$guid}}\",\n  \"userUid\": \"{{ivanUserUid}}\",\n  \"type\": \"REFUND\",\n  \"amount\": 10,\n  \"currencyCode\": \"UAH\"\n}"
             }
           }
         },
         {
-          "name": "400 - paymentKey is not a UUID",
+          "name": "400 - transactionUid is not a UUID",
           "event": [
             {
               "listen": "test",
@@ -1021,7 +1021,7 @@
             },
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+            "url": "{{baseUrl}}/api/v1/payments/{{depositUid}}"
           }
         },
         {
@@ -1053,7 +1053,7 @@
             },
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+            "url": "{{baseUrl}}/api/v1/payments/{{depositUid}}"
           }
         },
         {
@@ -1117,7 +1117,7 @@
             },
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/api/v1/payments/{{depositKey}}"
+            "url": "{{baseUrl}}/api/v1/payments/{{depositUid}}"
           }
         }
       ]
@@ -1196,7 +1196,7 @@
       "value": ""
     },
     {
-      "key": "depositKey",
+      "key": "depositUid",
       "value": ""
     },
     {
@@ -1216,7 +1216,7 @@
       "value": ""
     },
     {
-      "key": "withdrawalKey",
+      "key": "withdrawalUid",
       "value": ""
     },
     {
@@ -1236,7 +1236,7 @@
       "value": ""
     },
     {
-      "key": "refusedKey",
+      "key": "refusedUid",
       "value": ""
     },
     {

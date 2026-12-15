@@ -9,14 +9,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 
-// each rule of V001 is broken on purpose: a constraint lost from the migration turns its test red
-@DisplayName("Database rules of V001: the last line when the code misses a check")
+// each rule of the migrations is broken on purpose: a constraint lost from the migration turns its test red
+@DisplayName("Database rules: the last line when the code misses a check")
 class DatabaseConstraintsIT extends IntegrationTest {
 
-    private static final String TRANSACTION = "INSERT INTO transactions (merchant_id, external_id, amount, currency,"
+    private static final String TRANSACTION = "INSERT INTO transactions (merchant_id, transaction_uid, amount, currency,"
             + " method, status, notification_url) VALUES (?, ?, ?, ?, ?, ?, 'http://m/w')";
 
-    private static final String PAYOUT = "INSERT INTO payouts (merchant_id, external_id, amount, currency, status,"
+    private static final String PAYOUT = "INSERT INTO payouts (merchant_id, transaction_uid, amount, currency, status,"
             + " notification_url) VALUES (?, ?, ?, ?, ?, 'http://m/w')";
 
     private long merchantId;
@@ -66,8 +66,8 @@ class DatabaseConstraintsIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given an externalId the merchant already used, when inserting it again, then the unique key refuses it; another merchant may use it")
-    void keepsExternalIdUniquePerMerchant() {
+    @DisplayName("given a transactionUid the merchant already used, when inserting it again, then the unique key refuses it; another merchant may use it")
+    void keepsTransactionUidUniquePerMerchant() {
         // given
         long another = insertMerchant("m_2");
         jdbc.update(TRANSACTION, merchantId, "order-1", 1, "USD", "CARD", "PENDING");
@@ -75,9 +75,9 @@ class DatabaseConstraintsIT extends IntegrationTest {
 
         // when, then
         assertRefused(() -> jdbc.update(TRANSACTION, merchantId, "order-1", 2, "USD", "CARD", "PENDING"),
-                "uk_transactions_merchant_external_id");
+                "uk_transactions_merchant_transaction_uid");
         assertRefused(() -> jdbc.update(PAYOUT, merchantId, "payout-1", 2, "USD", "PENDING"),
-                "uk_payouts_merchant_external_id");
+                "uk_payouts_merchant_transaction_uid");
         assertThatCode(() -> jdbc.update(TRANSACTION, another, "order-1", 1, "USD", "CARD", "PENDING"))
                 .doesNotThrowAnyException();
     }

@@ -22,9 +22,9 @@ the topic `payment.status.updated`. It calls nobody: not the provider, not anoth
 place that knows the provider's notification format (an Anti-Corruption Layer on the way in); payment-service is the
 only place that knows the provider's request format (the way out).
 
-**The link of the payment chain is `externalId = paymentKey`** (root, rule 8 of §3, "The payment key"). Here the
-provider's `externalId` becomes `paymentKey` again - the event's key and the field the readers find their row by - and the
-provider's own `id` becomes `providerPaymentId`. The names change in one place only: `FakePaymentProviderAdapter`.
+**The link of the payment chain is `transactionUid`** (root, rule 8 of §3, "The id of a payment"). The
+provider's notification brings it back; here it becomes the event's key and the field the readers find their row by.
+The provider's own `uid` goes next to it as `externalId`: `FakePaymentProviderAdapter` translates the name.
 
 Why a separate service and not a controller in payment-service: the notification endpoint is open to the internet
 (the provider is a foreign system without a token of ours), so it lives apart from the service that holds the
@@ -40,7 +40,7 @@ delays the event. Rejected: a Kafka transaction - an HTTP request and a PostgreS
 | Item | Value |
 |---|---|
 | Stack | Java 25, Spring Boot 4.1, Spring MVC (blocking), Spring Kafka, Avro, Spring Data JPA, Flyway, PostgreSQL 18, Gradle per module |
-| Port | 8089; the database `webhook-postgres` 5439 on the host |
+| Port | 8087; the database `webhook-postgres` 5439 on the host |
 | Package | `com.dezxxx.webhook` |
 | Provider format | `fake-payment-provider-client` from Nexus: its `WebhookNotificationDto` is the notification body |
 | Events | `event-contracts`: `PaymentStatusUpdated`, `PaymentOutcome`, `EventTopics` |
@@ -53,8 +53,8 @@ delays the event. Rejected: a Kafka transaction - an HTTP request and a PostgreS
 | `rest/ProviderCallbackRestControllerV1` | `POST /api/v1/webhooks/{provider}`, body as bytes: adapter → service → 200 with no body |
 | `adapter/FakePaymentProviderAdapter` | bytes → `ProviderCallback`, or `CallbackNotUnderstoodException` with the cause; unknown fields ignored |
 | `service/ProviderCallbackService` | one DB transaction: `provider_callbacks` + `outbox_events`, or `unknown_callbacks` |
-| `kafka/OutboxEventPublisher` | every second: unsent rows under `FOR UPDATE SKIP LOCKED`, send, wait for the ack, `sent_at` |
-| `repository/*` | `ProviderCallbackRepository.insertIfNewEvent` (`ON CONFLICT DO NOTHING`), `UnknownCallbackRepository`, `OutboxEventRepository` (`lockUnsent`, `markSent`, `countUnsent`) |
+| `kafka/OutboxEventPublisher` | every second: unsent rows under `FOR UPDATE SKIP LOCKED`, send, wait for the ack, `sent_at`; a row that cannot be decoded is set aside |
+| `repository/*` | `ProviderCallbackRepository.insertIfNewEvent` (`ON CONFLICT DO NOTHING`), `UnknownCallbackRepository`, `OutboxEventRepository` (`lockUnsent`, `markSent`, `markFailed`, `countUnsent`, `countFailed`) |
 | `config/KafkaConfig` | creates `payment.status.updated` (4 partitions): the topic belongs to its publisher |
 | `exception/GlobalExceptionHandler` | RFC 9457 bodies: 503 database, 500 unexpected |
 | `metrics/WebhookMetrics` | the meters of §8 |
@@ -70,13 +70,14 @@ the provider, the body is the provider's `WebhookNotification`.
 
 ## 2. Database
 
-PostgreSQL `webhook-postgres`, tables from Flyway `db/migration/V001__create_tables.sql`, rows are never deleted.
+PostgreSQL `webhook-postgres`, tables from Flyway `V002__create_callbacks_and_outbox.sql`, rows are never deleted.
+`V001` made `provider_webhooks`, the journal of an earlier release: the table and its rows stay, no code reads them.
 
 | Table | Row | Key facts |
 |---|---|---|
-| `provider_callbacks` (inbox) | one per understood notification | `UNIQUE (provider, provider_event_id)` - a repeat inserts 0 rows; `type`, `provider_payment_id`, `payment_key` (indexed), `status`, `reason`, `occurred_at`, the raw `payload` |
+| `provider_callbacks` (inbox) | one per understood notification | `UNIQUE (provider, provider_event_id)` - a repeat inserts 0 rows; `type`, `external_id`, `transaction_uid` (indexed), `status`, `reason`, `occurred_at`, the raw `payload` |
 | `unknown_callbacks` | one per signed notification that was not understood | `cause` MALFORMED_JSON / MISSING_FIELD / UNKNOWN_VALUE, the raw `payload` |
-| `outbox_events` | one per event to send | `topic`, `event_key` (= paymentKey), `payload` BYTEA (Avro single-object encoding), `traceparent`, `sent_at` NULL until Kafka confirmed; partial index on unsent rows |
+| `outbox_events` | one per event to send | `uid` = the `eventId` inside `payload`: one id in the table, in Kafka and in the logs of the readers; `topic`, `event_key` (= transactionUid), `payload` BYTEA (Avro single-object encoding), `traceparent`, `sent_at` NULL until Kafka confirmed; `failed_at` + `failure_reason` (255) of a row set aside; partial indexes on the rows to send and on the rows set aside |
 
 The text payloads replace the zero character (PostgreSQL text cannot hold it). Refused notifications (404/413/401) are
 not stored: no journal of rejections, a WARN log line and a counter are enough.
@@ -90,13 +91,16 @@ not stored: no journal of rejections, a WARN log line and a counter are enough.
    missing, not a number or a wrong signature → **401** `SIGNATURE_INVALID`; a valid signature more than 5 min from the
    service clock (both ways) → **401** `TIMESTAMP_OUT_OF_RANGE`. The signature is checked first: an unsigned timestamp
    proves nothing. The window stops a captured notification from being replayed later.
-4. The controller hands the same bytes to the adapter. Not JSON → MALFORMED_JSON; one of `eventId`, `type`, `id`,
-   `externalId`, `status`, `occurredAt` missing → MISSING_FIELD; a value of the wrong kind (`externalId` not a UUID,
-   an unknown type or status) → UNKNOWN_VALUE. Such a notification goes into `unknown_callbacks` and the answer is
+4. The controller hands the same bytes to the adapter (read from the request's
+   `InputStream`: `@RequestBody byte[]` is rebuilt by Spring from the parameters when `Content-Type` says a form, and that
+   header is not signed; a signed request without a body is an empty array). Not JSON or empty → MALFORMED_JSON; one of `eventId`, `type`, `uid`,
+   `transactionUid`, `status`, `occurredAt` missing → MISSING_FIELD; a value of the wrong kind (`transactionUid` not a UUID,
+   an unknown type or status, a `reason` over 255 characters or with the zero character) → UNKNOWN_VALUE. The length is
+   checked here because the generated DTO does not check it and the column would refuse it on every resend (503). Such a notification goes into `unknown_callbacks` and the answer is
    **200**: the provider would send the same bytes five times, support reads the row.
 5. An understood notification, one DB transaction: `INSERT ... ON CONFLICT (provider, provider_event_id) DO NOTHING`.
-   1 row → an `outbox_events` row with `PaymentStatusUpdated` (a new `eventId`, `paymentKey`, `providerPaymentId`,
-   `status`, `reason`, `occurredAt`), key `paymentKey`, and the request's `traceparent`. 0 rows → a repeat, nothing
+   1 row → an `outbox_events` row with `PaymentStatusUpdated` (a new `eventId`, the `uid` of the row, `transactionUid`, `externalId`,
+   `status`, `reason`, `occurredAt`), key `transactionUid`, and the request's `traceparent`. 0 rows → a repeat, nothing
    more is written. **200** with an empty body after the COMMIT either way.
 6. The database unavailable → **503 (temporarily unavailable)** `SERVICE_UNAVAILABLE`, nothing stored; the provider
    sends the notification again (up to 5 attempts).
@@ -110,22 +114,28 @@ are open).
    transaction: `lockUnsent(100)` - the oldest unsent rows, `FOR UPDATE SKIP LOCKED`, so a second instance takes other
    rows (a DB row lock, released at the COMMIT).
 2. Each row in order: the Avro bytes are decoded, a producer span continues the trace from the row's `traceparent`,
-   `kafkaTemplate.send(topic, paymentKey, event)` waits for the ack up to `webhook.outbox.send-timeout` (10 s,
+   `kafkaTemplate.send(topic, transactionUid, event)` waits for the ack up to `webhook.outbox.send-timeout` (10 s,
    `acks: all`, idempotent producer); then `sent_at = now`.
-3. Kafka does not confirm → ERROR log, the batch stops (a later event never overtakes an earlier one of the same
+3. The bytes cannot be decoded (broken, or written with a schema this release does not know) → `failed_at`,
+   `failure_reason`, ERROR log, and the batch goes on: such a row fails on every run and would hold the outcomes of all
+   other payments. The gauge `outbox.failed` and the alert `OutboxEventFailed` stay until support fixes the cause and
+   clears both columns; then the row is sent as usual. The data of the event are also in `provider_callbacks`. Rejected:
+   a separate table for such rows - the same row would live in two places and a resend would copy it back.
+4. Kafka does not confirm → ERROR log, the batch stops (a later event never overtakes an earlier one of the same
    payment), `sent_at` stays NULL, the next run tries again. The gauge `outbox.unsent` shows the queue.
 
 **Delivery guarantee.** At-least-once: a crash between the ack and the COMMIT of `sent_at` sends the event again. The
 readers apply it idempotently - payment-service under a row lock from NEW/PENDING, transaction-service with
-`WHERE status = 'PENDING'` - so a repeated event changes nothing. The key `paymentKey` keeps the events of one payment
+`WHERE status = 'PENDING'` - so a repeated event changes nothing. The key `transactionUid` keeps the events of one payment
 in one partition, in order. payment-service and transaction-service read in their own consumer groups, each with its
 own dead letter topic.
 
 ## 5. Errors
 
-The shared RFC 9457 body: root, rule 10 of §3; `details` is always empty here.
+The RFC 9457 body with `code` and `traceId`: root, rule 10 of §3; `details` is always empty here. One
+`ProblemBodyFactory` builds it for the filter and for the exception handler.
 
-| Status | `error` | When |
+| Status | `code` | When |
 |---|---|---|
 | 404 (not found) | `PROVIDER_NOT_FOUND` | no settings for the provider in the path |
 | 413 (body too large) | `PAYLOAD_TOO_LARGE` | body over 64 KB |
@@ -165,22 +175,26 @@ at WARN without the body.
 
 | Meter | Tags | Counts |
 |---|---|---|
-| `webhook.received` | `provider`, `result` accepted / duplicate / unknown | stored notifications, counted after the COMMIT |
+| `webhook.received` | `provider`, `result` accepted / duplicate / unknown / rejected | handled requests: the stored ones after the COMMIT, `rejected` together with `webhook.rejected` |
 | `webhook.rejected` | `provider`, `cause` size / signature / timestamp | refused by the filter, nothing stored; 404 is not counted (the tag would take any path) |
-| `outbox.unsent` | - | gauge: rows of `outbox_events` without `sent_at` |
+| `outbox.unsent` | - | gauge: rows of `outbox_events` without `sent_at` that wait for Kafka |
+| `outbox.failed` | - | gauge: rows of `outbox_events` set aside |
 
 Alerts (`infra/prometheus/alerts.yml`, group `webhook-service`): `WebhookSignatureRejected`, `WebhookUnknownCallback`,
-`OutboxNotDrained`. Dashboard `infra/grafana/dashboards/webhook-service.json`.
+`OutboxNotDrained`, `OutboxEventFailed`. Dashboard `infra/grafana/dashboards/webhook-service.json`.
 
 ## 9. Tests
 
 - `src/test/.../unit/` - one class of code, one test class with the same name + `Test`, neighbours mocked.
 - `src/test/.../integration/` - the whole application, a real Kafka and PostgreSQL (Testcontainers `apache/kafka`,
   `postgres:18.2`, `mock://` Schema Registry, the real `KafkaAvroSerializer`); one class per interaction:
-  - `WebhookReceiveIT` - provider → webhook-service: the stored row and its outbox row, a resend writes nothing,
-    not JSON and a foreign `externalId` go to `unknown_callbacks`, wrong signature, old timestamp, unknown provider,
-    body over the limit, database paused → 503, other paths 403;
-  - `OutboxPublishIT` - webhook-service → Kafka: the event with its fields and `traceparent`, `sent_at`; Kafka paused
-    → the row waits and `outbox.unsent` shows it, the event goes out after Kafka is back.
+  - `WebhookReceiveIT` - provider → webhook-service: the stored row and its outbox row, a resend and two
+    simultaneous deliveries of one `eventId` give one event, an empty body, not JSON, a foreign `transactionUid` and a `reason`
+    of 256 characters go to `unknown_callbacks` (255 is an ordinary event), wrong signature, the same JSON with other
+    spaces, old timestamp, a signed body sent as a form, other spellings of the path, unknown provider, body over the limit, database paused → 503, other paths 403;
+  - `OutboxPublishIT` - webhook-service → Kafka: the event with its fields and `traceparent`, `sent_at`, a payout; Kafka paused
+    → the row waits and `outbox.unsent` shows it, the event goes out after Kafka is back; a row that
+    cannot be decoded is set aside and the next one is sent;
+  - `SchemaUpgradeIT` - a database at `V001` with a journal row → `V002`: the row stays, the new tables are empty.
 - Counters are checked as "value before + 1": the registry lives as long as the context, the test order is not promised.
 - JaCoCo line coverage at least 80 % (`./gradlew check`).

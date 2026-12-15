@@ -33,6 +33,9 @@ individuals:
     base-url: ${CURRENCY_RATE_SERVICE_URL:http://localhost:8088}
   payment-service:
     base-url: ${PAYMENT_SERVICE_URL:http://localhost:8090}
+  # how often the PENDING transactions without an outcome are taken from transaction-service
+  payment-recovery:
+    interval: 30s
 
 # one breaker per platform service: 5+ of the last 10 calls failed -> calls are refused at once for 30 s,
 # then a single trial call decides; a 4xx is a working service's answer and is not a failure

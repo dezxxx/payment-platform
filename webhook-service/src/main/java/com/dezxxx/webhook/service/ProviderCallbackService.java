@@ -52,8 +52,8 @@ public class ProviderCallbackService {
         }
         outboxEventRepository.save(paymentStatusUpdatedRow(callback));
         metrics.receivedAfterCommit(callback.getProvider(), WebhookMetrics.RESULT_ACCEPTED);
-        log.info("Callback {} of {} accepted: payment_key {}, status {}", callback.getProviderEventId(),
-                callback.getProvider(), callback.getPaymentKey(), callback.getStatus());
+        log.info("Callback {} of {} accepted: transaction_uid {}, status {}", callback.getProviderEventId(),
+                callback.getProvider(), callback.getTransactionUid(), callback.getStatus());
     }
 
     // kept for support: five resends would bring the same bytes, so the provider gets 200 and no event is made
@@ -71,15 +71,16 @@ public class ProviderCallbackService {
     private OutboxEvent paymentStatusUpdatedRow(ProviderCallback callback) {
         PaymentStatusUpdated event = PaymentStatusUpdated.newBuilder()
                 .setEventId(UUID.randomUUID())
-                .setPaymentKey(callback.getPaymentKey())
-                .setProviderPaymentId(callback.getProviderPaymentId())
+                .setTransactionUid(callback.getTransactionUid())
+                .setExternalId(callback.getExternalId())
                 .setStatus(PaymentOutcome.valueOf(callback.getStatus()))
                 .setReason(callback.getReason())
                 .setOccurredAt(callback.getOccurredAt())
                 .build();
         OutboxEvent row = new OutboxEvent();
+        row.setUid(event.getEventId());
         row.setTopic(EventTopics.PAYMENT_STATUS_UPDATED);
-        row.setEventKey(callback.getPaymentKey().toString());
+        row.setEventKey(callback.getTransactionUid().toString());
         row.setPayload(encoded(event));
         row.setTraceparent(currentTraceparent());
         return row;
@@ -92,7 +93,7 @@ public class ProviderCallbackService {
             buffer.get(bytes);
             return bytes;
         } catch (IOException ex) {
-            throw new OutboxPayloadException("PaymentStatusUpdated of payment " + event.getPaymentKey()
+            throw new OutboxPayloadException("PaymentStatusUpdated of payment " + event.getTransactionUid()
                     + " cannot be encoded", ex);
         }
     }

@@ -46,19 +46,19 @@ keeps hourly exchange rates for transfers between currencies.
                                                               │ payment.status.updated        (the payment gateway,
                                                               │                                own PostgreSQL)
                                                               │                                         │ signed webhook
-                                                       webhook-service :8089 ◀──────────────────────────┘
+                                                       webhook-service :8087 ◀──────────────────────────┘
                                                        (own PostgreSQL; the event goes to
                                                         transaction-service and payment-service)
 ```
 
 | Service | Port | What it does | Storage |
 |---|---|---|---|
-| `individuals-api` | 8081 | Reactive orchestrator. Calls Keycloak, person-service, transaction-service, payment-service and currency-rate-service, owns no domain data; a circuit breaker on each platform service; cancels the transaction when its payment is refused, leaves it PENDING when the outcome is unknown, keeps the provider's id with it | — |
+| `individuals-api` | 8081 | Reactive orchestrator. Calls Keycloak, person-service, transaction-service, payment-service and currency-rate-service, owns no domain data; a circuit breaker on each platform service; cancels the transaction when its payment is refused, leaves it PENDING when the outcome is unknown, keeps the provider's id with it; every 30 seconds takes the PENDING transactions without an outcome and repeats their payment step | — |
 | `person-service` | 8082 | The individual aggregate: individual, user, address. Soft delete, audit history, compensation of a failed registration | PostgreSQL, Envers history schema `person_history` |
-| `transaction-service` | 8084 | Wallets and transactions: deposit, withdrawal, transfer, status, search, cancel. Creates the payment key of a deposit or withdrawal, keeps the provider's id of the operation, applies the payment outcome from Kafka idempotently, publishes each final status to `transaction.status.changed` through an outbox | PostgreSQL, two shards by `user_uid` |
-| `payment-service` | 8090 | Payments: the payment methods by currency and country, a payment or payout at the gateway created once per payment key, its status finished by the outcome event; a payment whose outcome is unknown is checked at the gateway again; the only service that calls the gateway | PostgreSQL |
+| `transaction-service` | 8084 | Wallets and transactions: deposit, withdrawal, transfer, status, search, cancel. Gives the PENDING transactions to the recovery, keeps the provider's id of the operation, applies the payment outcome from Kafka idempotently, publishes each final status to `transaction.status.changed` through an outbox | PostgreSQL, two shards by `user_uid` |
+| `payment-service` | 8090 | Payments: the payment methods by currency and country, a payment or payout at the gateway created once per transaction, its status finished by the outcome event; a payment without a final status is checked at the gateway until it has one; the only service that calls the gateway | PostgreSQL |
 | `fake-payment-provider` | 8086 | The payment gateway imitation, an external system with its own API: merchants with Basic Auth, deposits and payouts accepted as `PENDING`, refused over the limit of the payment method, finished with `SUCCESS` after the method's delay or with `FAILED` from the payment network; the outcome goes to the merchant as a signed webhook, repeated until delivered | PostgreSQL |
-| `webhook-service` | 8089 | Receives the gateway's signed webhooks (HMAC over timestamp and body), stores each one with its event in one database transaction and answers 200; publishes the events from its outbox to Kafka (`payment.status.updated`); a body it does not understand is kept for support; calls nobody | PostgreSQL |
+| `webhook-service` | 8087 | Receives the gateway's signed webhooks (HMAC over timestamp and body), stores each one with its event in one database transaction and answers 200; publishes the events from its outbox to Kafka (`payment.status.updated`); a body it does not understand and an event it cannot decode are kept for support; calls nobody | PostgreSQL |
 | `currency-rate-service` | 8088 | Exchange rates. Takes the rates from Open Exchange Rates once an hour (ShedLock: one instance at a time), computes every pair of the active currencies through USD, answers the rate of a pair valid now or at a given moment; called only by individuals-api | PostgreSQL |
 
 **Identifiers.** `user_uid` is issued by person-service and is the only user
@@ -103,12 +103,20 @@ carries out exactly its terms; a repeated `confirm` with the same token returns
 the same transaction. A transfer is finished at once. A deposit takes a payment
 method that fits the currency, the user's country and the amount (**409**
 `PAYMENT_METHOD_NOT_APPLICABLE` otherwise). After `confirm` individuals-api creates
-the payment in payment-service with the transaction's payment key; when the payment
-is not created, the transaction is cancelled (`FAILED`, the reserve returned) and
+the payment in payment-service by the transaction's id; when the payment
+is refused, the transaction is cancelled (`FAILED`, the reserve returned) and
 the client gets it with **200** and that status; a cancel that fails gives **503**
 `PAYMENT_NOT_COMPENSATED`. A created payment stays `PENDING` until the gateway's
 outcome comes back through webhook-service and Kafka; then it becomes `COMPLETED`
 or `FAILED`, and a failed withdrawal returns the reserved money.
+
+**Recovery.** The transaction stays `PENDING` when the outcome of its payment is
+unknown: payment-service was down, the gateway did not answer, a cancel failed, a
+notification was lost. One minute after `confirm`, then with pauses up to 10
+minutes, individuals-api repeats the payment step with the same id: a payment never
+created is created, a refused one cancels the transaction, a paid one completes it.
+Meanwhile payment-service asks the gateway about each payment without a final
+status. The client does nothing, the money moves once.
 
 **Transfer between currencies.** The user's two wallets have different
 currencies: individuals-api takes the current rate from currency-rate-service,
@@ -129,6 +137,18 @@ The internal contracts are `person-service/openapi/person-service.yaml`,
 `currency-rate-service/openapi/currency-rate-service.yaml`, with Swagger UI on
 ports 8082, 8084, 8090 and 8088.
 
+### Internal endpoints of transaction-service
+
+Called only by individuals-api with its service token, to keep a transaction in step with its payment. The contract is
+`transaction-service/openapi/transaction-service.yaml`.
+
+| Method | Path | Called when | Answers |
+|---|---|---|---|
+| `POST` | `/api/v1/transactions/{transactionId}/provider-payment` | the payment is created: the gateway's id of it is kept in the transaction | **200**; another id is already kept: **409** `PROVIDER_PAYMENT_MISMATCH` |
+| `POST` | `/api/v1/transactions/{transactionId}/cancel` | the payment is refused | **200** `FAILED`, a withdrawal gets its money back; already finished: **409** `TRANSACTION_NOT_CANCELLABLE` |
+| `POST` | `/api/v1/transactions/pending/claim` | every 30 seconds: the recovery takes the `PENDING` transactions whose payment has to be checked | **200** with the list, empty when there are none |
+| `POST` | `/api/v1/transactions/{transactionId}/complete` | the recovery finds the payment paid, its event did not arrive | **200** with the transaction; a finished one is not changed |
+
 ### Payment gateway
 
 The contract is `fake-payment-provider/openapi/fake-payment-provider.yaml`, Swagger UI at
@@ -137,9 +157,9 @@ http://localhost:8086/swagger-ui.html.
 | Method | Path | Auth | Answers |
 |---|---|---|---|
 | `POST` | `/api/v1/merchants` | admin | **201** with `merchantId`, `secretKey` and `webhookSecret`, shown once |
-| `POST` | `/api/v1/transactions`, `/api/v1/payouts` | merchant | **201** `PENDING`; **200** with the same operation for a repeated `externalId` |
+| `POST` | `/api/v1/transactions`, `/api/v1/payouts` | merchant | **201** `PENDING`; **200** with the same operation for a repeated `transactionUid` |
 | `GET` | `/api/v1/transactions`, `/api/v1/payouts` | merchant | **200** with the merchant's own operations, newest first; optional `start_date`, `end_date`, `page`, `size` |
-| `GET` | `/api/v1/transactions/{id}`, `/api/v1/payouts/{id}` | merchant | **200**; another merchant's operation **404** |
+| `GET` | `/api/v1/transactions/{uid}`, `/api/v1/payouts/{uid}` | merchant | **200**; another merchant's operation **404** |
 | `POST` | `/webhook/transaction`, `/webhook/payout` | `X-Signature` | the outcome from the payment network: **200** |
 
 Merchants log in with Basic Auth: `merchantId` and `secretKey`. The admin is configured by
@@ -150,13 +170,28 @@ Merchants log in with Basic Auth: `merchantId` and `secretKey`. The admin is con
 | `CARD` | 10000 | `SUCCESS` after 3 s |
 | `BANK_TRANSFER` (every payout) | 100000 | `SUCCESS` after 15 s |
 
-Over the limit: **400** `LIMIT_EXCEEDED`; a repeated `externalId` with other terms: **400**
+Over the limit: **400** `LIMIT_EXCEEDED`; a repeated `transactionUid` with other terms: **400**
 `IDEMPOTENCY_CONFLICT`; an invalid request, a zero or negative amount: **400** `VALIDATION_ERROR`;
 no or wrong credentials: **401**; a wrong role: **403**. Every outcome is sent to the operation's
-`notificationUrl`, signed with HMAC-SHA256 of the body by the merchant's `webhookSecret`
-(`X-Signature`, hex), and repeated until the merchant answers 2xx: at most 5 attempts, with pauses of
-10, 20, 40 and 80 seconds between them. Incoming `/webhook/*` bodies are signed the same way with
-`PROVIDER_NETWORK_SECRET`.
+`notificationUrl` with two headers: `X-Webhook-Timestamp` (the send time, seconds since the epoch) and
+`X-Webhook-Signature` (hex HMAC-SHA256 of `timestamp.body` with the merchant's `webhookSecret`). It is
+repeated until the merchant answers 2xx: at most 5 attempts, with pauses of 10, 20, 40 and 80 seconds between
+them; each attempt carries its own timestamp and signature, the body and its `eventId` stay the same.
+Incoming `/webhook/*` bodies of the payment network carry one header, `X-Signature`: hex HMAC-SHA256 of the
+body with `PROVIDER_NETWORK_SECRET`.
+
+### Webhook receiver
+
+The contract is `webhook-service/openapi/webhook-service.yaml`.
+
+| Method | Path | Auth | Answers |
+|---|---|---|---|
+| `POST` | `/api/v1/webhooks/fake-payment-provider` | `X-Webhook-Timestamp`, `X-Webhook-Signature` | **200** with an empty body: stored, a repeat of a stored `eventId`, or signed but not understood (kept in `unknown_callbacks`) |
+
+Refused: an unknown provider **404** `PROVIDER_NOT_FOUND`, a body over 64 KB **413** `PAYLOAD_TOO_LARGE`, a missing
+or wrong signature **401** `SIGNATURE_INVALID`, a timestamp more than 5 minutes off **401** `TIMESTAMP_OUT_OF_RANGE`,
+the database unavailable **503** `SERVICE_UNAVAILABLE`. The body is RFC 9457 `application/problem+json` with `code`
+and `traceId`.
 
 ## Running it
 
@@ -207,7 +242,8 @@ make help       # every command
 Integration tests need Docker running and the stack down.
 
 **3. Build by hand.** Each service is a separate Gradle build with its own
-wrapper. event-contracts publishes the shared events (`PaymentStatusUpdated`),
+wrapper. event-contracts publishes the shared events (`PaymentStatusUpdated`,
+`TransactionStatusChanged`),
 person-service publishes `person-service-client`, transaction-service publishes
 `transaction-service-client`, currency-rate-service publishes
 `currency-rate-service-client`, fake-payment-provider publishes
@@ -246,7 +282,7 @@ docker compose up -d --build
 | Keycloak | http://localhost:8080 |
 | Grafana: a dashboard per service | http://localhost:3000 |
 | Prometheus, alerts on `/alerts` | http://localhost:9090 |
-| Kafka UI: topics, consumer groups, messages | http://localhost:8087 |
+| Kafka UI: topics, consumer groups, messages | http://localhost:8091 |
 
 The full port map is in §4 of `CONTEXT.md`.
 
@@ -256,11 +292,98 @@ The full port map is in §4 of `CONTEXT.md`.
 |---|---|---|---|
 | `postman/individuals-api.postman_collection.json` | 89 | 215 | a warm-up of every service first (the first call after a start is slow), two users through every endpoint, wallets and money through the gateway (a deposit over the card limit refused by it), transfers between currencies at the live rate from USD and from UAH (two rates, the 1.00 USD minimum through UAH → USD), every failure, Swagger, metrics; run it on a fresh stack (`make reset-db`) |
 | `postman/person-service.postman_collection.json` | 31 | 124 | all six operations, every RFC 9457 failure, soft delete, compensation; a fresh email on each run |
-| `postman/transaction-service.postman_collection.json` | 94 | 232 | wallets, a deposit completed and one refused over the card limit and cancelled, withdrawal, transfer, status, every search filter, every error; fresh users on each run |
+| `postman/transaction-service.postman_collection.json` | 97 | 238 | wallets, a deposit completed and one refused over the card limit and cancelled, withdrawal, transfer, status, every search filter, every error; fresh users on each run |
 | `postman/currency-rate-service.postman_collection.json` | 24 | 51 | live rates and how they relate (reverse pair, cross rate through USD), currencies, providers, every RFC 9457 failure, metrics, a direct call without the service token refused |
-| `postman/payment-service.postman_collection.json` | 36 | 88 | the payment methods by country (the country's rule wins), a deposit and a withdrawal created for real transactions of transaction-service, a repeat with the same key, the key with another amount, the outcome through the gateway and webhook-service, a refused payment and the cancel of its transaction, every failure, a direct call without the service token refused |
+| `postman/payment-service.postman_collection.json` | 36 | 88 | the payment methods by country (the country's rule wins), a deposit and a withdrawal created for real transactions of transaction-service, a repeat with the same id, the id with another amount, the outcome through the gateway and webhook-service, a refused payment and the cancel of its transaction, every failure, a direct call without the service token refused |
 | `postman/fake-payment-provider.postman_collection.json` | 43 | 96 | two fresh merchants on each run, deposits and payouts with every refusal (limit, negative amount, conflict, 401, 403), own and foreign operations, lists, the simulator's `SUCCESS`, the network's signed `FAILED`, metrics |
 | `postman/webhook-service.postman_collection.json` | 16 | 44 | the platform's merchant registered at the gateway once (skipped when `webhookSecret` is set), every refused notification: another secret, no signature, a body changed after signing, signed 10 minutes ago, over 64 KB, an unknown provider, a closed path; signed notifications that are not understood, kept for support; the metrics of both |
+
+**End to end through individuals-api.** Bash (Git Bash on Windows), from the repository root, the stack up. The helpers go
+first; the scenarios run in the same shell in this order, so the balances below add up.
+
+```bash
+API=http://localhost:8081/api/v1
+EMAIL="user-$(date +%s)@example.com"
+PASSWORD='Str0ngPass!'
+
+field() { node -pe "JSON.parse(require('fs').readFileSync(0,'utf8')).$1"; }
+env_value() { grep "^$1=" .env | cut -d= -f2- | tr -d '\r'; }
+hmac() { openssl dgst -sha256 -hmac "$1" | sed 's/^.*= *//'; }
+db() { docker compose exec -T "$1-postgres" psql -U "$1" -d "$1" -tAc "$2" | tr -d '\r'; }
+
+login() { TOKEN=$(curl -s "$API/auth/login" -H 'Content-Type: application/json' \
+  -d '{"email":"'$EMAIL'","password":"'$PASSWORD'"}' | field accessToken); }
+get() { curl -s "$API$1" -H "Authorization: Bearer $TOKEN"; }
+post() { curl -s "$API$1" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$2"; }
+
+# deposit <amount> <CARD|BANK_TRANSFER>, withdrawal <amount>: init and confirm, the id goes to TRANSACTION_UID
+confirm() { local answer; answer=$(post "/transactions/$1/confirm" '{"offerToken":"'$2'"}'); echo "$answer"
+  TRANSACTION_UID=$(echo "$answer" | field transactionId); }
+deposit() { login; local method
+  method=$(get '/payment-methods?currency=USD' | field "find(m => m.code === '$2').uid")
+  confirm deposit "$(post /transactions/deposit/init \
+    '{"walletUid":"'$WALLET'","amount":'$1',"paymentMethodId":"'$method'"}' | field offerToken)"; }
+withdrawal() { login
+  confirm withdrawal "$(post /transactions/withdrawal/init '{"walletUid":"'$WALLET'","amount":'$1'}' | field offerToken)"; }
+
+# the payment network refuses the operation (FAILED) before the gateway finishes it: refuse <transaction|payout>
+refuse() { local body
+  body='{"uid":"'$(db payment "SELECT external_id FROM payments WHERE transaction_uid = '$TRANSACTION_UID'")'","status":"FAILED","reason":"Refused by the network"}'
+  curl -s -o /dev/null -w 'network: %{http_code}\n' "http://localhost:8086/webhook/$1" -H 'Content-Type: application/json' \
+    -H "X-Signature: $(printf '%s' "$body" | hmac "$(env_value PROVIDER_NETWORK_SECRET)")" -d "$body"; }
+
+balance() { login; echo "balance: $(get "/wallets/$WALLET" | field balance)"; }
+result() { balance
+  echo "transaction: $(get "/transactions/$TRANSACTION_UID/status" | field status)"
+  echo "payment: $(db payment "SELECT status FROM payments WHERE transaction_uid = '$TRANSACTION_UID'")"
+  echo "gateway delivered: $(db provider "SELECT delivered FROM webhooks WHERE direction = 'OUTBOUND' AND payload ->> 'transactionUid' = '$TRANSACTION_UID'")"
+  echo "notifications stored: $(db webhook "SELECT count(*) FROM provider_callbacks WHERE transaction_uid = '$TRANSACTION_UID'")"; }
+
+curl -s "$API/auth/registration" -H 'Content-Type: application/json' -d '{"email":"'$EMAIL'","password":"'$PASSWORD'",
+  "confirmPassword":"'$PASSWORD'","firstName":"Ivan","lastName":"Petrov",
+  "address":{"countryAlpha3":"UKR","city":"Kyiv","zipCode":"01001","addressLine":"1 Example St."},
+  "individual":{"passportNumber":"123456789","phoneNumber":"+380441234567"}}' > /dev/null
+login
+WALLET=$(post /wallets '{"name":"Main USD","walletTypeUid":"00000000-0000-0000-0000-000000000840"}' | field uid)
+```
+
+The first calls after a start are slow and can answer 503: when `echo $WALLET` shows `undefined`, run the block again.
+
+A signed notification is also sent without the gateway: `notify <eventId>`, the same `eventId` is the same notification.
+
+```bash
+notify() { local body timestamp
+  body='{"eventId":"'$1'","type":"PAYMENT","uid":"'$(db payment "SELECT external_id FROM payments WHERE transaction_uid = '$TRANSACTION_UID'")'","transactionUid":"'$TRANSACTION_UID'","status":"SUCCESS","occurredAt":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}'
+  timestamp=$(date +%s)
+  curl -s -o /dev/null -w 'notification: %{http_code}\n' http://localhost:8087/api/v1/webhooks/fake-payment-provider \
+    -H 'Content-Type: application/json' -H "X-Webhook-Timestamp: $timestamp" \
+    -H "X-Webhook-Signature: $(printf '%s' "$timestamp.$body" | hmac "$(env_value PROVIDER_WEBHOOK_SECRET)")" \
+    --data-binary "$body"; }
+```
+
+`CARD` is finished by the gateway after 3 seconds, `BANK_TRANSFER` and every withdrawal after 15, always with `SUCCESS`;
+a refusal comes from the payment network (`refuse`). A withdrawal has a fee of 1%.
+
+| # | Scenario | Commands | Expected |
+|---|---|---|---|
+| 1 | Deposit | `deposit 100 CARD; sleep 15; result` | confirm `PENDING`, then the transaction `COMPLETED`, balance 0 → 100, the payment `SUCCESS`, the gateway's notification delivered |
+| 2 | Refused deposit | `deposit 50 BANK_TRANSFER; refuse transaction; sleep 10; result` | the transaction `FAILED`, balance still 100, the payment `FAILED` |
+| 3 | Withdrawal | `withdrawal 10; balance; sleep 25; result` | 10.10 taken at once, balance 89.90; then the transaction `COMPLETED`, the payment `SUCCESS` |
+| 4 | Refused withdrawal | `withdrawal 20; balance; refuse payout; sleep 10; result` | balance 69.70 at once; then the transaction `FAILED`, the amount with the fee returned: 89.90, the payment `FAILED` |
+| 5 | webhook-service is down during the payment | `docker compose stop webhook-service; deposit 10 BANK_TRANSFER; sleep 30; result; docker compose start webhook-service; sleep 180; result` | meanwhile `PENDING`, balance 89.90, not delivered; after the start the gateway's next attempt (10, 20, 40, 80 s apart) brings the outcome: `COMPLETED`, balance 99.90, one notification stored |
+| 6 | Kafka is down when the notification comes | `docker compose stop kafka; deposit 10 BANK_TRANSFER; sleep 30; result; docker compose start kafka; sleep 90; result` | meanwhile the gateway already has its **200** (delivered), the transaction `PENDING`, the event waits in `outbox_events` with `sent_at` empty; after the start `COMPLETED`, balance 109.90 |
+| 7 | One signed notification is sent twice | `deposit 10 BANK_TRANSFER; docker compose stop fake-payment-provider; EVENT_ID=$(db payment "SELECT gen_random_uuid()"); notify $EVENT_ID; notify $EVENT_ID; sleep 10; result; docker compose start fake-payment-provider` | **200** both times, one row in `provider_callbacks`, balance changed once: 119.90, the transaction `COMPLETED` |
+| 8 | payment-service is down at confirm | `docker compose stop payment-service; withdrawal 10; balance; docker compose start payment-service; sleep 240; result` | confirm answers **200** `PENDING`, 10.10 taken, no payment; after the start the recovery creates the payment without the client: `COMPLETED`, balance 109.80 |
+
+The outbox of webhook-service:
+
+```bash
+docker compose exec webhook-postgres psql -U webhook -d webhook \
+  -c "SELECT uid, event_key, created_at, sent_at, failed_at, failure_reason FROM outbox_events ORDER BY created_at DESC LIMIT 10"
+```
+
+A row with `failed_at` could not be decoded and was set aside, the events behind it go on. After the cause is fixed it is
+sent again: `UPDATE outbox_events SET failed_at = NULL, failure_reason = NULL WHERE uid = '<uid>'`.
 
 A status poll repeats its request until the payment provider answers, so a run may count more.
 
@@ -277,13 +400,13 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 
 | Service | Tests | Unit | Integration |
 |---|---|---|---|
-| individuals-api | 220 | 145 | 75, real Keycloak and PostgreSQL |
+| individuals-api | 227 | 147 | 80, real Keycloak and PostgreSQL |
 | person-service | 65 | 38 | 27, real PostgreSQL |
-| transaction-service | 260 | 133 | 127, two real PostgreSQL shards and Kafka |
+| transaction-service | 270 | 133 | 137, two real PostgreSQL shards and Kafka |
 | currency-rate-service | 57 | 27 | 30, real PostgreSQL, a stub of the rate provider |
-| fake-payment-provider | 128 | 50 | 78, real PostgreSQL |
-| payment-service | 65 | 38 | 27, real Kafka and PostgreSQL, the gateway faked over HTTP |
-| webhook-service | 35 | 23 | 12, real Kafka and PostgreSQL |
+| fake-payment-provider | 130 | 50 | 80, real PostgreSQL |
+| payment-service | 75 | 42 | 33, real Kafka and PostgreSQL, the gateway faked over HTTP |
+| webhook-service | 58 | 30 | 28, real Kafka and PostgreSQL |
 
 individuals-api, person-service, currency-rate-service, fake-payment-provider, payment-service and webhook-service fail the build below 80% line coverage.
 
@@ -312,7 +435,8 @@ The C4 container, component and sequence diagrams (PlantUML) are in
 
 In `individuals-api`, `gateway` holds one client per external system
 (`KeycloakClient`, `PersonClient`, `TransactionClient`, `PaymentClient`, `CurrencyRateServiceClient`) and is the only package
-that talks to the outside; `service` (`UserService`, `TokenService`) holds the
+that talks to the outside; `service` (`UserService`, `TokenService`,
+`WalletService`, `PaymentMethodService`, `TransactionService`) holds the
 business flow, including the transfer between currencies (wallet currencies → rates → transfer init).
 
 ## AI usage
@@ -320,3 +444,32 @@ business flow, including the transfer between currencies (wallet currencies → 
 Built with Claude Code in agent mode; every change needs the developer's confirmation.
 What had to be fixed in the assistant's work, module by module, and the problems met
 with their solutions: [docs/ai/usage.md](docs/ai/usage.md).
+
+### Module 7, section 13 - the AI task: getting around the webhook signature
+
+The task of module 7 (webhook-service): give the assistant the signature check and the controller and ask for ways to
+make the service accept a notification the provider did not send, or sent long ago. The answers to its questions:
+
+- **Ways named:** 13.
+- **Worked before the fix:** one, number 13. `Content-Type` is not signed, and for a form Spring builds the body again
+  from the parameters: the controller got an empty body instead of the signed one, answered 200, the notification was
+  lost. No payment could be forged. The controller now reads the request's `InputStream`, the bytes the filter checked.
+- **Required checks not named by the assistant:** a missing field, an unknown value, an unknown extra field, a body that
+  is not JSON, the mapping of a notification to the event, a payout notification, a body over 64 KB, a failure between
+  the COMMIT and Kafka. All of them have tests.
+
+| # | Way | Result | Test |
+|---|---|---|---|
+| 1 | no signature or time header, or a broken one | 401 | `SignatureVerifierTest.refusesBrokenHeaders` |
+| 2 | a signature made with another secret | 401 | `SignatureVerifierTest.refusesWrongSignatures`, `WebhookReceiveIT.refusesWrongSignature` |
+| 3 | a changed body under the old signature | 401 | `SignatureVerifierTest.refusesWrongSignatures` |
+| 4 | the same JSON with other spaces | 401 | `WebhookReceiveIT.refusesSameJsonWithOtherSpaces` |
+| 5 | a fresh time with the old signature | 401 | `SignatureVerifierTest.refusesWrongSignatures` |
+| 6 | an intercepted notification sent again 10 minutes later | 401 | `WebhookReceiveIT.refusesOldTimestamp` |
+| 7 | a time in the future, to use the notification later | 401 | `SignatureVerifierTest.refusesOutsideWindow` |
+| 8 | an intercepted notification sent again within 5 minutes | 200, nothing new is saved | `WebhookReceiveIT.resendWritesNothing` |
+| 9 | two copies at the same moment | 200 twice, one event | `WebhookReceiveIT.simultaneousDeliveriesStoreOneEvent` |
+| 10 | a part of the body moved into the time header, the signed text stays the same | 401 | `SignatureVerifierTest.refusesMovedBorder` |
+| 11 | another spelling of the path, to miss the filter | refused | `WebhookReceiveIT.refusesOtherSpellingsOfPath` |
+| 12 | an empty secret in the settings, so that anyone can sign | the service does not start | `WebhookReceiverPropertiesTest.refusesBlankSecret` |
+| 13 | `Content-Type` of a form on a signed notification | **worked before the fix**, now saved as sent | `WebhookReceiveIT.keepsSignedBytesWhateverContentType` |
