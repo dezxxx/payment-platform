@@ -9,6 +9,7 @@ import com.dezxxx.webhook.entity.UnknownCallbackCause;
 import com.dezxxx.webhook.exception.CallbackNotUnderstoodException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -69,6 +70,34 @@ class FakePaymentProviderAdapterTest {
                 UnknownCallbackCause.UNKNOWN_VALUE);
         assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"PENDING\""),
                 UnknownCallbackCause.UNKNOWN_VALUE);
+    }
+
+    @Test
+    @DisplayName("A transactionUid not in the full UUID format is not understood, Java would add the missing zeros")
+    void refusesTransactionUidNotInFullFormat() {
+        // given
+        String shortGroups = "1-1-1-1-1";
+        String shiftedHyphen = "0000001-00001-0001-0001-000000000001";
+
+        // when, then
+        assertCause(notification("\"" + shortGroups + "\"", "\"PAYMENT\"", "\"SUCCESS\""),
+                UnknownCallbackCause.UNKNOWN_VALUE);
+        assertCause(notification("\"" + shiftedHyphen + "\"", "\"PAYMENT\"", "\"SUCCESS\""),
+                UnknownCallbackCause.UNKNOWN_VALUE);
+    }
+
+    @Test
+    @DisplayName("A transactionUid in upper case is the same UUID")
+    void acceptsTransactionUidInUpperCase() {
+        // given
+        String upperCase = TRANSACTION_UID.toString().toUpperCase(Locale.ROOT);
+
+        // when
+        ProviderCallback callback = adapter.parse(bytes(
+                notification("\"" + upperCase + "\"", "\"PAYMENT\"", "\"SUCCESS\"")));
+
+        // then
+        assertThat(callback.getTransactionUid()).isEqualTo(TRANSACTION_UID);
     }
 
     @Test

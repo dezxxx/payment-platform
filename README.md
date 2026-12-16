@@ -406,7 +406,7 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 | currency-rate-service | 57 | 27 | 30, real PostgreSQL, a stub of the rate provider |
 | fake-payment-provider | 130 | 50 | 80, real PostgreSQL |
 | payment-service | 75 | 42 | 33, real Kafka and PostgreSQL, the gateway faked over HTTP |
-| webhook-service | 58 | 30 | 28, real Kafka and PostgreSQL |
+| webhook-service | 61 | 32 | 29, real Kafka and PostgreSQL |
 
 individuals-api, person-service, currency-rate-service, fake-payment-provider, payment-service and webhook-service fail the build below 80% line coverage.
 

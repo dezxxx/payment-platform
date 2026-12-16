@@ -94,8 +94,10 @@ not stored: no journal of rejections, a WARN log line and a counter are enough.
 4. The controller hands the same bytes to the adapter (read from the request's
    `InputStream`: `@RequestBody byte[]` is rebuilt by Spring from the parameters when `Content-Type` says a form, and that
    header is not signed; a signed request without a body is an empty array). Not JSON or empty → MALFORMED_JSON; one of `eventId`, `type`, `uid`,
-   `transactionUid`, `status`, `occurredAt` missing → MISSING_FIELD; a value of the wrong kind (`transactionUid` not a UUID,
-   an unknown type or status, a `reason` over 255 characters or with the zero character) → UNKNOWN_VALUE. The length is
+   `transactionUid`, `status`, `occurredAt` missing → MISSING_FIELD; a value of the wrong kind (`transactionUid` not a UUID in the full 8-4-4-4-12 format,
+   an unknown type or status, a `reason` over 255 characters or with the zero character) → UNKNOWN_VALUE. The parsed `transactionUid`
+   is compared with the received text, upper or lower case: `UUID.fromString` alone completes `1-1-1-1-1` with zeros, and
+   an event with an id nobody sent would go to Kafka. The length of `reason` is
    checked here because the generated DTO does not check it and the column would refuse it on every resend (503). Such a notification goes into `unknown_callbacks` and the answer is
    **200**: the provider would send the same bytes five times, support reads the row.
 5. An understood notification, one DB transaction: `INSERT ... ON CONFLICT (provider, provider_event_id) DO NOTHING`.
@@ -189,7 +191,7 @@ Alerts (`infra/prometheus/alerts.yml`, group `webhook-service`): `WebhookSignatu
 - `src/test/.../integration/` - the whole application, a real Kafka and PostgreSQL (Testcontainers `apache/kafka`,
   `postgres:18.2`, `mock://` Schema Registry, the real `KafkaAvroSerializer`); one class per interaction:
   - `WebhookReceiveIT` - provider → webhook-service: the stored row and its outbox row, a resend and two
-    simultaneous deliveries of one `eventId` give one event, an empty body, not JSON, a foreign `transactionUid` and a `reason`
+    simultaneous deliveries of one `eventId` give one event, an empty body, not JSON, a foreign `transactionUid`, `1-1-1-1-1` and a `reason`
     of 256 characters go to `unknown_callbacks` (255 is an ordinary event), wrong signature, the same JSON with other
     spaces, old timestamp, a signed body sent as a form, other spellings of the path, unknown provider, body over the limit, database paused → 503, other paths 403;
   - `OutboxPublishIT` - webhook-service → Kafka: the event with its fields and `traceparent`, `sent_at`, a payout; Kafka paused

@@ -32,7 +32,7 @@ public class FakePaymentProviderAdapter {
         callback.setProviderEventId(notification.getEventId());
         callback.setType(notification.getType().getValue());
         callback.setExternalId(notification.getUid());
-        callback.setTransactionUid(transactionUidOf(notification.getTransactionUid()));
+        callback.setTransactionUid(parseTransactionUid(notification.getTransactionUid()));
         callback.setStatus(notification.getStatus().getValue());
         callback.setReason(notification.getReason());
         callback.setOccurredAt(notification.getOccurredAt().toInstant());
@@ -74,11 +74,19 @@ public class FakePaymentProviderAdapter {
         }
     }
 
-    private static UUID transactionUidOf(String transactionUid) {
+    private static UUID parseTransactionUid(String transactionUid) {
         try {
-            return UUID.fromString(transactionUid);
+            UUID parsed = UUID.fromString(transactionUid);
+            if (!parsed.toString().equalsIgnoreCase(transactionUid)) {
+                throw transactionUidNotUnderstood();
+            }
+            return parsed;
         } catch (IllegalArgumentException ex) {
-            throw new CallbackNotUnderstoodException(UnknownCallbackCause.UNKNOWN_VALUE, "transactionUid is not a UUID");
+            throw transactionUidNotUnderstood();
         }
+    }
+
+    private static CallbackNotUnderstoodException transactionUidNotUnderstood() {
+        return new CallbackNotUnderstoodException(UnknownCallbackCause.UNKNOWN_VALUE, "transactionUid is not a UUID");
     }
 }

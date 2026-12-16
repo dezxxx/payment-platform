@@ -198,6 +198,24 @@ class WebhookReceiveIT extends IntegrationTest {
     }
 
     @Test
+    @DisplayName("A transactionUid of 1-1-1-1-1 is kept for support as it came, no event is created")
+    void keepsTransactionUidNotInFullFormat() {
+        // given
+        String body = notification(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "SUCCESS", null)
+                .replaceFirst("\"transactionUid\":\"[^\"]+\"", "\"transactionUid\":\"1-1-1-1-1\"");
+
+        // when
+        RestTestClient.ResponseSpec response = sendSigned(WEBHOOK_PATH, body);
+
+        // then
+        response.expectStatus().isOk();
+        Map<String, Object> row = jdbc.queryForMap("SELECT cause, payload FROM unknown_callbacks");
+        assertThat(row).containsEntry("cause", "UNKNOWN_VALUE").containsEntry("payload", body);
+        assertThat(rows("provider_callbacks")).isZero();
+        assertThat(rows("outbox_events")).isZero();
+    }
+
+    @Test
     @DisplayName("A request with a wrong signature is rejected with 401 and not saved")
     void refusesWrongSignature() {
         // given
