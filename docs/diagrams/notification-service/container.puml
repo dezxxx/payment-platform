@@ -1,0 +1,44 @@
+@startuml container
+!include <C4/C4_Container>
+
+title notification-service - container diagram (C4, level 2)
+
+Person(client, "Client", "Reads own notifications, marks them as read; gets a welcome email")
+
+Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "Orchestrator: registers the user, confirms the registration; checks the token and the owner of the notifications")
+Container_Ext(personService, "person-service", "Spring Boot MVC", "Profiles; publishes a confirmed registration from its outbox")
+Container_Ext(webhookService, "webhook-service", "Spring Boot MVC", "Receives the outcome of a payment from the provider")
+Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Settles the money, publishes the outcome of a deposit or a withdrawal from its outbox")
+Container_Ext(keycloak, "Keycloak", "identity provider", "Accounts, roles, tokens, realm signing keys (JWKS)")
+
+System_Boundary(ns, "notification-service") {
+    Container(app, "notification-service", "Spring Boot MVC, Java 25, port 8089", "Turns the events into notifications, sends the welcome email, gives a user the list and changes the status; calls no other service")
+    ContainerDb(db, "notification-postgres", "PostgreSQL 18", "notifications (UNIQUE event_id), email_outbox: the emails to send")
+}
+
+Container_Ext(kafka, "Kafka", "event broker, Avro", "user.registered (created by person-service), payment.status.updated (webhook-service), transaction.status.changed (transaction-service), the dead letter topics of notification-service")
+Container_Ext(schemaRegistry, "Schema Registry", "Confluent", "Avro schemas of UserRegistered and TransactionStatusChanged")
+System_Ext(mail, "Mailpit", "Mail server of the local stand: takes every email and shows it in the browser")
+Container_Ext(nexus, "Nexus", "Maven repository", "event-contracts, notification-service-client")
+Container_Ext(observability, "Prometheus, Loki, Tempo, Grafana", "observability", "Metrics, logs, traces, alerts")
+
+Rel(client, individualsApi, "registers; REST /api/v1/notifications", "HTTP, Bearer token")
+Rel(individualsApi, keycloak, "creates the account: before the confirmation", "HTTP")
+Rel(individualsApi, personService, "creates the profile, confirms or compensates the registration", "HTTP, service token")
+Rel(webhookService, kafka, "PaymentStatusUpdated (key transactionUid)", "Avro")
+Rel(kafka, transactionService, "PaymentStatusUpdated", "Avro")
+Rel(individualsApi, app, "REST /api/v1/notifications, the checked user_uid", "notification-service-client, Bearer service token")
+Rel(app, keycloak, "realm keys to check the service token", "JWKS, cached")
+Rel(personService, kafka, "UserRegistered (key userUid)", "Avro")
+Rel(transactionService, kafka, "TransactionStatusChanged (key userUid)", "Avro")
+Rel(kafka, app, "UserRegistered, TransactionStatusChanged", "Avro, own consumer group")
+Rel(app, kafka, "messages it cannot process: dead letters", "Avro")
+Rel(app, schemaRegistry, "reads the schemas", "HTTP")
+Rel(app, db, "reads and writes", "JPA, Flyway")
+Rel(app, mail, "the welcome email", "SMTP")
+Rel(mail, client, "the email")
+Rel(app, nexus, "event classes at build time, publishes the client", "Gradle")
+Rel(app, observability, "metrics, logs, traces")
+
+SHOW_LEGEND()
+@enduml

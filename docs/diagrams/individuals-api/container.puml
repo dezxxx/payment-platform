@@ -3,10 +3,10 @@
 
 title individuals-api - container diagram (C4, level 2)
 
-Person(client, "Client", "Registers, logs in, asks who it is; opens wallets, moves money")
+Person(client, "Client", "Registers, logs in, asks who it is; opens wallets, moves money; reads own notifications")
 
 System_Boundary(ia, "individuals-api") {
-    Container(app, "individuals-api", "Spring Boot WebFlux, Java 25", "Orchestrator: registration, login, token refresh, current user; wallets and transactions with user_uid from the token; the deposit and withdrawal saga: transaction, payment, the provider payment id back to transaction-service, cancel only on a refusal for sure")
+    Container(app, "individuals-api", "Spring Boot WebFlux, Java 25", "Orchestrator: registration, login, token refresh, current user; wallets, transactions and notifications with user_uid from the token; the deposit and withdrawal saga: transaction, payment, the provider payment id back to transaction-service, cancel only on a refusal for sure")
 }
 
 Container_Ext(keycloak, "Keycloak", "identity provider", "Accounts, passwords, roles, tokens; signing keys via JWKS")
@@ -15,20 +15,22 @@ Container_Ext(personService, "person-service", "Spring Boot MVC", "Stores indivi
 Container_Ext(transactionService, "transaction-service", "Spring Boot MVC", "Wallets, deposit, withdrawal, transfer; lets in only the service token (realm role SERVICE) and trusts X-User-Uid only from it")
 Container_Ext(currencyRateService, "currency-rate-service", "Spring Boot MVC", "Rate of a currency pair; lets in only the service token (realm role SERVICE)")
 Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Payment methods; creates the payment at the provider by transactionUid; lets in only the service token (realm role SERVICE)")
-Container_Ext(nexus, "Nexus", "Maven repository", "Holds person-service-client, transaction-service-client, currency-rate-service-client, payment-service-client")
+Container_Ext(notificationService, "notification-service", "Spring Boot MVC", "The user's notifications; lets in only the service token (realm role SERVICE)")
+Container_Ext(nexus, "Nexus", "Maven repository", "Holds person-service-client, transaction-service-client, currency-rate-service-client, payment-service-client, notification-service-client")
 Container_Ext(prometheus, "Prometheus", "metrics", "Scrapes /actuator/prometheus")
 Container_Ext(alloy, "Alloy", "telemetry agent", "Receives traces, reads logs")
 Container_Ext(tempo, "Tempo", "traces", "Stores traces")
 Container_Ext(loki, "Loki", "logs", "Stores logs")
 Container_Ext(grafana, "Grafana", "dashboards", "Metrics, traces, logs")
 
-Rel(client, app, "REST /api/v1/auth, /api/v1/wallets, /api/v1/transactions, /api/v1/payment-methods", "HTTP, JSON, Bearer token")
+Rel(client, app, "REST /api/v1/auth, /api/v1/wallets, /api/v1/transactions, /api/v1/payment-methods, /api/v1/notifications", "HTTP, JSON, Bearer token")
 Rel(app, keycloak, "admin API, token endpoint (users and its own service token), JWKS", "HTTP, OIDC")
 Rel(keycloak, keycloakDb, "reads and writes", "JDBC")
-Rel(app, personService, "REST /api/v1/individuals", "person-service-client, Bearer service token, circuit breaker")
+Rel(app, personService, "REST /api/v1/individuals: create, confirm or compensate a registration", "person-service-client, Bearer service token, circuit breaker")
 Rel(app, transactionService, "REST /api/v1/wallets, /api/v1/transactions, X-User-Uid = user_uid from the token", "transaction-service-client, Bearer service token, circuit breaker")
 Rel(app, currencyRateService, "REST /api/v1/rates: transfer between currencies", "currency-rate-service-client, Bearer service token, circuit breaker")
 Rel(app, paymentService, "REST /api/v1/payment-methods, /api/v1/payments: transactionUid and amounts from the confirm answer", "payment-service-client, Bearer service token, 1 s connect, 8 s answer")
+Rel(app, notificationService, "REST /api/v1/notifications: list, status; the owner is checked by the token", "notification-service-client, Bearer service token, circuit breaker")
 Rel(nexus, app, "imports the clients", "Maven")
 Rel(prometheus, app, "scrapes metrics", "HTTP")
 Rel(app, alloy, "traces and JSON logs", "OTLP, stdout")
