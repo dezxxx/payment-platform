@@ -1,5 +1,5 @@
 @startuml sequence-cancel
-title Cancel of a deposit or a withdrawal whose payment was not created
+title Cancel of a deposit or a withdrawal whose payment was refused for sure
 skinparam maxMessageSize 260
 skinparam responseMessageBelowArrow true
 
@@ -12,7 +12,8 @@ end box
 
 note over Client
   individuals-api calls the cancel once, without retries,
-  when payment-service did not create the payment (docs/diagrams/sequence-deposit.puml)
+  only when payment-service refused for sure: nothing exists at the provider
+  (docs/diagrams/sequence-deposit.puml); an unknown outcome is never cancelled
 end note
 
 note across: Every request into transaction-service first passes the service-token check (sequence-service-token):\nBearer token of individuals-api with the realm role SERVICE, otherwise 401 (we do not know who you are) / 403 (known, but not allowed), nothing read or written
@@ -25,16 +26,18 @@ group one DB transaction
     TS -> DB: UPDATE transactions SET status = 'FAILED', failure_reason = 'CANCELLED'\nWHERE uid = :transactionId AND user_uid = :userUid\nAND type IN (DEPOSIT, WITHDRAWAL) AND status = 'PENDING'
     alt 1 row, WITHDRAWAL
         TS -> WS: credit amount + fee back (the wallet row under FOR NO KEY UPDATE)
+        TS -> DB: INSERT outbox_events (TransactionStatusChanged FAILED, CANCELLED)
         TS -> DB: COMMIT
         TS --> Client: 200 (success) transactionId, FAILED
     else 1 row, DEPOSIT
+        TS -> DB: INSERT outbox_events (TransactionStatusChanged FAILED, CANCELLED)
         TS -> DB: COMMIT, no money moved
         TS --> Client: 200 (success) transactionId, FAILED
     else 0 rows
         TS -> DB: SELECT by transactionId, userUid
-        alt not found (or not this user's)
+        alt not found (or not this user's), or a transfer
             TS --> Client: 404 (not found) TRANSACTION_NOT_FOUND
-        else finished already (the outcome event came first) or a transfer
+        else finished already (the outcome event came first)
             TS --> Client: 409 (conflict) TRANSACTION_NOT_CANCELLABLE
             note right of Client: individuals-api reads the status\nand returns the transaction as it is
         end

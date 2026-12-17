@@ -1,5 +1,5 @@
 server:
-  port: 8089
+  port: 8087
 
 spring:
   application:
@@ -35,14 +35,22 @@ spring:
       observation-enabled: true
 
 webhook:
-  # /webhook/* is open to anyone: a larger body is refused before it is read into memory
+  # /api/v1/webhooks/* is open to anyone: a larger body is refused before it is read into memory
   receiver:
     max-body-size: 64KB
-    # the key the provider signs every notification with; shown once by POST /api/v1/merchants of the provider
-    webhook-secret: ${PROVIDER_WEBHOOK_SECRET:}
-  # the webhook is answered 200 only after Kafka took the event, 503 otherwise
-  kafka:
+    # the sent time may differ from the service clock by this much, both ways
+    timestamp-window: 5m
+    # the last part of /api/v1/webhooks/{provider} selects the signature secret; no entry → 404
+    providers:
+      fake-payment-provider:
+        # shown once by POST /api/v1/merchants of the provider
+        webhook-secret: ${PROVIDER_WEBHOOK_SECRET:}
+  outbox:
+    publish-interval: 1s
+    batch-size: 100
+    # a row counts as sent only after Kafka confirmed it within this time
     send-timeout: 10s
+  kafka:
     # payment.status.updated is created here, its publisher
     partitions: 4
 
@@ -58,6 +66,9 @@ management:
   observations:
     annotations:
       enabled: true
+    enable:
+      # a run of a scheduler every second would be a trace of its own
+      tasks.scheduled: false
   tracing:
     sampling:
       probability: 1.0

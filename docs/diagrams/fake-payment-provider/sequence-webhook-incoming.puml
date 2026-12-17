@@ -11,7 +11,7 @@ box "fake-payment-provider" #F5F9FF
     database "DB" as DB
 end box
 
-Net -> Sec: POST /webhook/transaction or /webhook/payout\nX-Signature, {id, status SUCCESS / FAILED, reason}
+Net -> Sec: POST /webhook/transaction or /webhook/payout\nX-Signature, {uid, status SUCCESS / FAILED, reason}
 alt body > 64 KB
     Sec --> Net: 400 VALIDATION_ERROR (the rest of the body is not read)
 else wrong signature: HMAC-SHA256(raw body, network secret from .env)
@@ -23,7 +23,7 @@ else
     else
         WC -> WS: applyIncomingTransaction / applyIncomingPayout
         group one DB transaction
-            WS -> DB: SELECT by id FOR UPDATE
+            WS -> DB: SELECT by uid FOR UPDATE
             alt not found
                 WS -> DB: ROLLBACK
                 WS --> Net: 404 NOT_FOUND
@@ -31,7 +31,7 @@ else
                 WS -> DB: INSERT webhooks INBOUND (payload, audit)
                 alt PENDING
                     WS -> DB: UPDATE status
-                    WS -> DB: INSERT webhooks OUTBOUND to the merchant
+                    WS -> DB: INSERT webhooks OUTBOUND to the merchant (event_id = new UUID)
                 else outcome already set
                     WS -> WS: status unchanged, no OUTBOUND
                 end

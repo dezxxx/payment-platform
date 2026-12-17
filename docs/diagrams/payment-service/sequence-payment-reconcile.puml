@@ -1,0 +1,54 @@
+@startuml sequence-payment-reconcile
+title Reconciliation: a payment without a final status is checked at the provider
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+box "payment-service" #F5F9FF
+    participant "PaymentReconciliationScheduler\n@Scheduled every 5 s" as Rec
+    participant "PaymentService" as Svc
+    participant "FakePaymentProviderAdapter" as Ad
+    database "payment-postgres\npayments" as DB
+end box
+participant "fake-payment-provider" as Provider
+
+loop every 5 s: only rows whose next_check_at has come
+    group short DB transaction: take rows to check
+        Rec -> DB: SELECT payments WHERE status IN ('NEW', 'PENDING') AND next_check_at <= now\nORDER BY next_check_at LIMIT 50 FOR UPDATE SKIP LOCKED
+        Rec -> DB: UPDATE check_attempts + 1, next_check_at = now + the next pause\n(NEW: 10, 20, 40, 80 s … up to 10 min; PENDING: from 3 min up to 10 min): the pause is also the lease
+        Rec -> DB: COMMIT
+    end
+    note right of DB: another instance skips the locked rows and does not see\nthe taken ones until the pause ends; a crash → the row is due again after it
+    loop each row (outside a DB transaction)
+        Rec -> Svc: recheckAtProvider(payment)
+        alt NEW: the outcome of the creation is unknown
+            Svc -> Ad: the same create payment / payout, the same transactionUid
+            Ad -> Provider: POST /api/v1/transactions or /api/v1/payouts (through the circuit breaker)
+            alt 200 (the operation exists) / 201 (created now: the first call never reached it)
+                Svc -> DB: UPDATE payments SET status = 'PENDING', external_id, next_check_at = now + 3 min\nWHERE transaction_uid = :transactionUid AND status = 'NEW'
+            else refused for sure: 4xx, except 401, 403, 408, 429 and 400 IDEMPOTENCY_CONFLICT
+                Svc -> DB: UPDATE … SET status = 'FAILED', PROVIDER_REJECTED WHERE … AND status = 'NEW'
+                Svc -> Svc: WARN PAYMENT_RECONCILE_REJECTED with transactionUid;\npayment.reconcile{result=rejected} + 1
+                note right of Svc: transaction-service is not told by this service:\nthe recovery of individuals-api gets 200 FAILED on its next repeat\nand cancels the transaction (docs/diagrams/sequence-payment-recovery.puml)
+            else unknown again: timeout, 5xx, no connection, the breaker open,\n401, 403, 408, 429, 400 IDEMPOTENCY_CONFLICT (ERROR)
+                Svc -> Svc: the row stays NEW and waits for next_check_at;\nfrom the 4th check an ERROR PAYMENT_OUTCOME_UNKNOWN with transactionUid
+            end
+        else PENDING: the notification is late or lost
+            Svc -> Ad: find the outcome by external_id
+            Ad -> Provider: GET /api/v1/transactions/{uid}\nor /api/v1/payouts/{uid}, uid = external_id
+            alt SUCCESS / FAILED
+                Svc -> DB: UPDATE payments SET status = the outcome\nWHERE transaction_uid = :transactionUid AND status = 'PENDING'
+                Svc -> Svc: WARN, payment.finished{type, status} + 1
+                note right of Svc: the recovery of individuals-api gets this status\nand completes or cancels the transaction
+            else PENDING, or no answer
+                Svc -> Svc: nothing; the row waits for next_check_at
+            end
+        end
+        note right of Svc: 0 rows in any UPDATE: the outcome event came first, nothing to do
+    end
+end
+
+note over Rec, Provider
+  The checks never stop: a NEW payment after 4 checks is counted by payment.new.stale → alert, and is asked again every 10 minutes.
+  A payment is never marked FAILED and money is never returned while the provider may have created the operation.
+end note
+@enduml

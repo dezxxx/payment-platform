@@ -76,11 +76,11 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given a new externalId over the configured card limit 300, when creating, then LIMIT_EXCEEDED and nothing is written")
+    @DisplayName("given a new transactionUid over the configured card limit 300, when creating, then LIMIT_EXCEEDED and nothing is written")
     void refusesNewDepositOverLimit() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100")).thenReturn(Optional.empty());
+        when(transactionRepository.findByMerchantIdAndTransactionUid(1L, "order-100")).thenReturn(Optional.empty());
 
         // when, then
         assertThatThrownBy(() -> service.create(depositRequest("300.01")))
@@ -95,7 +95,7 @@ class TransactionServiceTest {
     void answersRepeatOverCurrentLimit() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+        when(transactionRepository.findByMerchantIdAndTransactionUid(1L, "order-100"))
                 .thenReturn(Optional.of(storedTransaction("500.00")));
 
         // when
@@ -109,13 +109,13 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given a new externalId, when creating, then the exact amount, the method name and the metadata JSON go to the INSERT, and created = true")
+    @DisplayName("given a new transactionUid, when creating, then the exact amount, the method name and the metadata JSON go to the INSERT, and created = true")
     void createsNewDeposit() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
         when(transactionRepository.insertIfAbsent(eq(1L), eq("order-100"), any(), eq("USD"), eq("CARD"),
                 eq("Top up"), eq(URL), anyString())).thenReturn(1);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+        when(transactionRepository.findByMerchantIdAndTransactionUid(1L, "order-100"))
                 .thenReturn(Optional.empty()).thenReturn(Optional.of(storedTransaction("299.99")));
 
         // when
@@ -141,7 +141,7 @@ class TransactionServiceTest {
                 anyString(), isNull())).thenReturn(1);
         Transaction stored = storedTransaction("10.00");
         stored.setMetadata(null);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+        when(transactionRepository.findByMerchantIdAndTransactionUid(1L, "order-100"))
                 .thenReturn(Optional.empty()).thenReturn(Optional.of(stored));
 
         // when
@@ -152,11 +152,11 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given the externalId exists with the same terms, when creating, then the stored deposit with created = false")
+    @DisplayName("given the transactionUid exists with the same terms, when creating, then the stored deposit with created = false")
     void returnsStoredDepositOnRepeat() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+        when(transactionRepository.findByMerchantIdAndTransactionUid(1L, "order-100"))
                 .thenReturn(Optional.of(storedTransaction("250.00")));
 
         // when
@@ -168,18 +168,18 @@ class TransactionServiceTest {
     }
 
     @Test
-    @DisplayName("given the externalId exists with another description, when creating, then IDEMPOTENCY_CONFLICT")
+    @DisplayName("given the transactionUid exists with another description, when creating, then IDEMPOTENCY_CONFLICT")
     void refusesRepeatWithOtherDescription() {
         // given
         when(merchantService.getAuthenticatedMerchant()).thenReturn(merchant);
-        when(transactionRepository.findByMerchantIdAndExternalId(1L, "order-100"))
+        when(transactionRepository.findByMerchantIdAndTransactionUid(1L, "order-100"))
                 .thenReturn(Optional.of(storedTransaction("250.00")));
 
         // when, then
         assertThatThrownBy(() -> service.create(depositRequest("250.00").description("other")))
                 .isInstanceOfSatisfying(ProviderException.class,
                         ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.IDEMPOTENCY_CONFLICT))
-                .hasMessage("externalId order-100 is already used with other data");
+                .hasMessage("transactionUid order-100 is already used with other data");
     }
 
     @Test
@@ -235,7 +235,7 @@ class TransactionServiceTest {
 
     private static TransactionRequestDto depositRequest(String amount) {
         return new TransactionRequestDto()
-                .externalId("order-100")
+                .transactionUid("order-100")
                 .amount(new BigDecimal(amount))
                 .currency("USD")
                 .method(MethodEnum.CARD)
@@ -249,7 +249,7 @@ class TransactionServiceTest {
         transaction.setId(5L);
         transaction.setUid(UUID.randomUUID());
         transaction.setMerchant(merchant);
-        transaction.setExternalId("order-100");
+        transaction.setTransactionUid("order-100");
         transaction.setAmount(new BigDecimal(amount));
         transaction.setCurrency("USD");
         transaction.setMethod(PaymentMethod.CARD);

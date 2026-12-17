@@ -1,7 +1,6 @@
 package com.dezxxx.webhook.config;
 
 import com.dezxxx.webhook.metrics.WebhookMetrics;
-import com.dezxxx.webhook.repository.ProviderWebhookRepository;
 import com.dezxxx.webhook.security.SecurityErrorWriter;
 import com.dezxxx.webhook.security.SignatureVerifier;
 import com.dezxxx.webhook.security.WebhookSignatureFilter;
@@ -16,7 +15,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
-// nobody logs in here: the bank proves itself by the signature, everything else is infrastructure
+// nobody logs in here: a provider proves itself by the signature, everything else is infrastructure
 @Configuration
 @EnableWebSecurity
 @EnableConfigurationProperties(WebhookReceiverProperties.class)
@@ -36,13 +35,11 @@ public class SecurityConfig {
     SecurityFilterChain webhookFilterChain(HttpSecurity http, SignatureVerifier signatureVerifier,
                                            SecurityErrorWriter errorWriter,
                                            WebhookReceiverProperties receiverProperties,
-                                           WebhookMetrics metrics,
-                                           ProviderWebhookRepository providerWebhookRepository) {
+                                           WebhookMetrics metrics) {
         return statelessWithoutLogin(http)
-                .securityMatcher("/webhook/**")
+                .securityMatcher(WebhookSignatureFilter.WEBHOOKS_PATH + "*")
                 .authorizeHttpRequests(requests -> requests.anyRequest().permitAll())
-                .addFilterBefore(new WebhookSignatureFilter(signatureVerifier, errorWriter, receiverProperties, metrics,
-                                providerWebhookRepository),
+                .addFilterBefore(new WebhookSignatureFilter(signatureVerifier, errorWriter, receiverProperties, metrics),
                         AuthorizationFilter.class)
                 .build();
     }

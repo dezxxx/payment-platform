@@ -46,7 +46,7 @@ class PayoutRestIT extends IntegrationTest {
         assertThat(created.getMerchantId()).isEqualTo(shop1.getMerchantId());
         Map<String, Object> row = jdbc.queryForMap(
                 "SELECT amount, status, notification_url, metadata ->> 'userId' AS user_id FROM payouts WHERE uid = ?",
-                created.getId());
+                created.getUid());
         assertThat((BigDecimal) row.get("amount")).isEqualByComparingTo("1000.00");
         assertThat(row.get("status")).isEqualTo("PENDING");
         assertThat(row.get("notification_url")).isEqualTo(request.getNotificationUrl());
@@ -58,11 +58,11 @@ class PayoutRestIT extends IntegrationTest {
     void answersRepeatAndConflict() {
         // given
         UUID id = create(shop1, payoutRequest("payout-100", "1000.00")).expectStatus().isCreated()
-                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getUid();
 
         // when, then
         create(shop1, payoutRequest("payout-100", "1000")).expectStatus().isOk()
-                .expectBody().jsonPath("$.id").isEqualTo(id.toString());
+                .expectBody().jsonPath("$.uid").isEqualTo(id.toString());
         create(shop1, payoutRequest("payout-100", "999.00")).expectStatus().isBadRequest()
                 .expectBody().jsonPath("$.error").isEqualTo("IDEMPOTENCY_CONFLICT");
         assertThat(countPayouts()).isEqualTo(1);
@@ -73,12 +73,12 @@ class PayoutRestIT extends IntegrationTest {
     void answersRepeatOverCurrentLimit() {
         // given
         UUID id = create(shop1, payoutRequest("payout-100", "90000.00")).expectStatus().isCreated()
-                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getUid();
         jdbc.update("UPDATE payouts SET amount = 200000.00 WHERE uid = ?", id);
 
         // when, then
         create(shop1, payoutRequest("payout-100", "200000.00")).expectStatus().isOk()
-                .expectBody().jsonPath("$.id").isEqualTo(id.toString());
+                .expectBody().jsonPath("$.uid").isEqualTo(id.toString());
         create(shop1, payoutRequest("payout-100", "300000.00")).expectStatus().isBadRequest()
                 .expectBody().jsonPath("$.error").isEqualTo("IDEMPOTENCY_CONFLICT");
         assertThat(countPayouts()).isEqualTo(1);
@@ -125,7 +125,7 @@ class PayoutRestIT extends IntegrationTest {
     void showsPayoutOnlyToItsMerchant() {
         // given
         UUID id = create(shop1, payoutRequest("payout-100", "1000.00")).expectStatus().isCreated()
-                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getUid();
 
         // when, then
         asMerchant(shop1).get().uri("/api/v1/payouts/{id}", id).exchange().expectStatus().isOk();
@@ -145,9 +145,9 @@ class PayoutRestIT extends IntegrationTest {
         createWithCreatedAt(shop2, "payout-200", "2026-11-02T10:00:00Z");
 
         // when, then
-        assertThat(listPayouts("/api/v1/payouts")).extracting(PayoutDto::getId).containsExactly(newer, older);
+        assertThat(listPayouts("/api/v1/payouts")).extracting(PayoutDto::getUid).containsExactly(newer, older);
         assertThat(listPayouts("/api/v1/payouts?start_date=2026-11-02T00:00:00Z&end_date=2026-11-02T23:59:59Z"))
-                .extracting(PayoutDto::getId).containsExactly(newer);
+                .extracting(PayoutDto::getUid).containsExactly(newer);
     }
 
     private RestTestClient.ResponseSpec create(MerchantCredentialsDto merchant, PayoutRequestDto request) {
@@ -157,9 +157,9 @@ class PayoutRestIT extends IntegrationTest {
                 .exchange();
     }
 
-    private UUID createWithCreatedAt(MerchantCredentialsDto merchant, String externalId, String createdAt) {
-        UUID id = create(merchant, payoutRequest(externalId, "10.00")).expectStatus().isCreated()
-                .expectBody(PayoutDto.class).returnResult().getResponseBody().getId();
+    private UUID createWithCreatedAt(MerchantCredentialsDto merchant, String transactionUid, String createdAt) {
+        UUID id = create(merchant, payoutRequest(transactionUid, "10.00")).expectStatus().isCreated()
+                .expectBody(PayoutDto.class).returnResult().getResponseBody().getUid();
         jdbc.update("UPDATE payouts SET created_at = ? WHERE uid = ?", OffsetDateTime.parse(createdAt), id);
         return id;
     }

@@ -54,7 +54,7 @@ openApiGenerate {
     // the services' models: no copies, the endpoints take and return the clients' classes where the shapes match.
     // Our own: TransferInitUserRequest (the client sends no rates, the service adds them from currency-rate-service),
     // DepositInitRequest (no country: it comes from person-service), TransactionInitResponse and
-    // TransactionConfirmResponse (the user never sees the wallet currency field or the paymentKey)
+    // TransactionConfirmResponse (the user never sees the wallet currency field)
     val transactionModel = "com.dezxxx.transaction.client.model"
     val paymentModel = "com.dezxxx.payment.client.model"
     schemaMappings.set(

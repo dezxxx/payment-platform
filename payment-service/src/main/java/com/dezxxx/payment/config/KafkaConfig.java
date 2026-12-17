@@ -32,7 +32,8 @@ public class KafkaConfig {
     }
 
     // a failure (the database is down) is retried with a growing pause, then the event goes to the dead letters.
-    // An unknown payment (PaymentServiceException) and an event that cannot be read go there at once:
+    // An unknown payment or another externalId (PaymentServiceException) and an event that cannot be read
+    // go there at once:
     // retrying would not help and would hold the partition
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(KafkaOperations<Object, Object> kafkaTemplate,

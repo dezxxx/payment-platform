@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.dezxxx.individuals.config.DependencyFailurePredicate;
 import java.net.ConnectException;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,28 @@ class DependencyFailurePredicateTest {
     }
 
     @Test
+    @DisplayName("given payment-service passes on the provider's refusal as 502 PROVIDER_REJECTED or 503 PROVIDER_UNAVAILABLE, when classifying, then it is not a failure - payment-service works")
+    void providerRefusalIsNotFailure() {
+        // given
+        WebClientResponseException rejected = problem(HttpStatus.BAD_GATEWAY, "PROVIDER_REJECTED");
+        WebClientResponseException unavailable = problem(HttpStatus.SERVICE_UNAVAILABLE, "PROVIDER_UNAVAILABLE");
+
+        // when / then
+        assertThat(predicate.test(rejected)).isFalse();
+        assertThat(predicate.test(unavailable)).isFalse();
+    }
+
+    @Test
+    @DisplayName("given a 503 with another error code, when classifying, then it is a failure")
+    void otherServerErrorIsFailure() {
+        // given
+        WebClientResponseException answer = problem(HttpStatus.SERVICE_UNAVAILABLE, "INTERNAL_ERROR");
+
+        // when / then
+        assertThat(predicate.test(answer)).isTrue();
+    }
+
+    @Test
     @DisplayName("given a refused connection or a timeout, when classifying, then it is a failure")
     void transportErrorIsFailure() {
         // when / then
@@ -56,5 +79,11 @@ class DependencyFailurePredicateTest {
 
     private static WebClientResponseException response(HttpStatus status) {
         return WebClientResponseException.create(status.value(), status.getReasonPhrase(), HttpHeaders.EMPTY, new byte[0], null);
+    }
+
+    private static WebClientResponseException problem(HttpStatus status, String error) {
+        WebClientResponseException answer = response(status);
+        answer.setBodyDecodeFunction(type -> Map.of("error", error));
+        return answer;
     }
 }

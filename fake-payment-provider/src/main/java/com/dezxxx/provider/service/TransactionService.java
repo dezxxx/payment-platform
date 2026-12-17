@@ -44,8 +44,8 @@ public class TransactionService {
         if (!created) {
             requireSameRequest(transaction, request);
         }
-        log.info("Transaction {} accepted, externalId={}, created={}",
-                transaction.getUid(), transaction.getExternalId(), created);
+        log.info("Transaction {} accepted, transactionUid={}, created={}",
+                transaction.getUid(), transaction.getTransactionUid(), created);
         return new AcceptedOperation<>(operationMapper.toTransactionDto(transaction), created);
     }
 
@@ -68,7 +68,7 @@ public class TransactionService {
     }
 
     private Optional<Transaction> findStored(Merchant merchant, TransactionRequestDto request) {
-        return transactionRepository.findByMerchantIdAndExternalId(merchant.getId(), request.getExternalId());
+        return transactionRepository.findByMerchantIdAndTransactionUid(merchant.getId(), request.getTransactionUid());
     }
 
     private boolean insertWithinLimit(Merchant merchant, PaymentMethod method, TransactionRequestDto request) {
@@ -77,7 +77,7 @@ public class TransactionService {
     }
 
     private int insertIfAbsent(Merchant merchant, PaymentMethod method, TransactionRequestDto request) {
-        return transactionRepository.insertIfAbsent(merchant.getId(), request.getExternalId(),
+        return transactionRepository.insertIfAbsent(merchant.getId(), request.getTransactionUid(),
                 request.getAmount(), request.getCurrency(), method.name(), request.getDescription(),
                 request.getNotificationUrl(), operationMapper.metadataToJson(request.getMetadata()));
     }
@@ -88,7 +88,7 @@ public class TransactionService {
                 && transaction.getMethod().name().equals(request.getMethod().name())
                 && Objects.equals(transaction.getDescription(), request.getDescription());
         if (!same) {
-            throw ProviderException.idempotencyConflict(request.getExternalId());
+            throw ProviderException.idempotencyConflict(request.getTransactionUid());
         }
     }
 }

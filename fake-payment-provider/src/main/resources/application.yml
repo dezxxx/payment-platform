@@ -55,8 +55,9 @@ provider:
     delivery-interval: 1s
     batch-size: 50
     lease: 30s
-    first-retry-delay: 1s
-    max-retry-delay: 5m
+    max-attempts: 5
+    first-retry-delay: 10s
+    max-retry-delay: 80s
     connect-timeout: 2s
     read-timeout: 5s
   metrics:
@@ -85,6 +86,9 @@ management:
   observations:
     annotations:
       enabled: true
+    enable:
+      # a run of a scheduler every second would be a trace of its own
+      tasks.scheduled: false
   tracing:
     sampling:
       probability: 1.0

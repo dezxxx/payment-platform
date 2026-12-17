@@ -19,7 +19,7 @@ import org.springframework.util.backoff.FixedBackOff;
 
 @Configuration
 @EnableScheduling
-@EnableConfigurationProperties(KafkaEventProperties.class)
+@EnableConfigurationProperties({KafkaEventProperties.class, OutboxProperties.class, RecoveryProperties.class})
 public class KafkaConfig {
 
     // the dead letters of this consumer group; payment-service reads the same topic and keeps its own
@@ -33,6 +33,13 @@ public class KafkaConfig {
                 type -> type.getPackageName().equals(outcomePackage)));
     }
 
+    // the final statuses of deposits and withdrawals: this service publishes them, so it creates the topic
+    @Bean
+    public NewTopic transactionStatusChanged(KafkaEventProperties properties) {
+        return TopicBuilder.name(EventTopics.TRANSACTION_STATUS_CHANGED).partitions(properties.partitions()).replicas(1)
+                .build();
+    }
+
     // the outcome topic itself belongs to its publisher
     @Bean
     public NewTopic paymentStatusUpdatedDeadLetters(KafkaEventProperties properties) {
@@ -40,8 +47,8 @@ public class KafkaConfig {
     }
 
     // a failure (a shard that is down) is retried with a pause; when the retries run out the message goes
-    // to the DLT. A TransactionServiceException (an unknown paymentKey) and a message that cannot be
-    // deserialized go there at once: retrying would not help and would hold the partition
+    // to the DLT. A TransactionServiceException (an unknown transactionUid, another externalId) and a message
+    // that cannot be deserialized go there at once: retrying would not help and would hold the partition
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(KafkaOperations<Object, Object> kafkaTemplate,
                                                  KafkaEventProperties properties,

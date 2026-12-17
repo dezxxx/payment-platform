@@ -59,7 +59,7 @@ public class HttpClientsConfig {
         return serviceWebClient(builder, properties.baseUrl(), properties.responseTimeout(), keycloakClient);
     }
 
-    // its own connect timeout: a payment-service that does not accept the connection is a payment not created
+    // its own connect timeout: the confirm answers PENDING within a second when payment-service is not there
     @Bean
     WebClient paymentWebClient(WebClient.Builder builder, PaymentServiceProperties properties,
                                KeycloakClient keycloakClient) {

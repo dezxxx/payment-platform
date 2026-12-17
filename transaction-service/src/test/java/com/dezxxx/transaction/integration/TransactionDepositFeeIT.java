@@ -38,7 +38,7 @@ class TransactionDepositFeeIT extends IntegrationTest {
                 .returnResult()
                 .getResponseBody();
         TransactionConfirmResponseDto confirmed = ok(confirmDeposit(user, offer.getOfferToken()));
-        paymentStatusUpdated(confirmed.getPaymentKey(), PaymentOutcome.SUCCESS, null);
+        paymentStatusUpdated(confirmed.getTransactionId(), PaymentOutcome.SUCCESS, null);
 
         // then
         assertThat(offer.getFee()).isEqualByComparingTo("2.00");

@@ -22,7 +22,7 @@ public class FakeWebhookReceiver {
 
     private HttpServer server;
 
-    public record ReceivedWebhook(String path, String signature, String body) {
+    public record ReceivedWebhook(String path, String timestamp, String signature, String body) {
     }
 
     private record Answer(int status, String location) {
@@ -64,7 +64,8 @@ public class FakeWebhookReceiver {
     private void recordAndAnswer(HttpExchange exchange) throws IOException {
         try (InputStream in = exchange.getRequestBody()) {
             received.add(new ReceivedWebhook(exchange.getRequestURI().getPath(),
-                    exchange.getRequestHeaders().getFirst("X-Signature"),
+                    exchange.getRequestHeaders().getFirst("X-Webhook-Timestamp"),
+                    exchange.getRequestHeaders().getFirst("X-Webhook-Signature"),
                     new String(in.readAllBytes(), StandardCharsets.UTF_8)));
         }
         Answer next = answers.poll();

@@ -14,12 +14,14 @@ public enum ErrorCode {
 
     ACCESS_DENIED(HttpStatus.FORBIDDEN, "Only a platform service may call this service"),
 
-    PAYMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "No payment with this paymentKey"),
+    PAYMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "No payment with this transactionUid"),
 
     PAYMENT_METHOD_NOT_APPLICABLE(HttpStatus.CONFLICT,
             "The payment method is off or does not fit the currency, the country or the amount"),
 
-    PAYMENT_KEY_REUSED(HttpStatus.CONFLICT, "A payment with this paymentKey exists with other data"),
+    TRANSACTION_UID_REUSED(HttpStatus.CONFLICT, "A payment with this transactionUid exists with other data"),
+
+    PROVIDER_PAYMENT_MISMATCH(HttpStatus.CONFLICT, "The payment already keeps another id of the provider"),
 
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Unexpected error"),
 

@@ -16,19 +16,19 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface TransactionRepository extends JpaRepository<Transaction, Long> {
 
-    // a repeat with the same externalId inserts 0 rows instead of failing the whole DB transaction
+    // a repeat with the same transactionUid inserts 0 rows instead of failing the whole DB transaction
     @Modifying
     @Query(value = """
-            INSERT INTO transactions (merchant_id, external_id, amount, currency, method, status,
+            INSERT INTO transactions (merchant_id, transaction_uid, amount, currency, method, status,
                                       description, notification_url, metadata)
-            VALUES (:merchantId, :externalId, :amount, :currency, :method, 'PENDING',
+            VALUES (:merchantId, :transactionUid, :amount, :currency, :method, 'PENDING',
                     :description, :notificationUrl, CAST(:metadata AS jsonb))
-            ON CONFLICT (merchant_id, external_id) DO NOTHING
+            ON CONFLICT (merchant_id, transaction_uid) DO NOTHING
             """, nativeQuery = true)
-    int insertIfAbsent(Long merchantId, String externalId, BigDecimal amount, String currency,
+    int insertIfAbsent(Long merchantId, String transactionUid, BigDecimal amount, String currency,
                        String method, String description, String notificationUrl, String metadata);
 
-    Optional<Transaction> findByMerchantIdAndExternalId(Long merchantId, String externalId);
+    Optional<Transaction> findByMerchantIdAndTransactionUid(Long merchantId, String transactionUid);
 
     Optional<Transaction> findByUidAndMerchantId(UUID uid, Long merchantId);
 

@@ -4,12 +4,14 @@ info:
   title: fake-payment-provider
   description: |
     Payment gateway simulation: accepts deposits (transactions) and payouts of a merchant, sets their outcome
-    once and reports it by a signed webhook to the merchant's notificationUrl until delivered.
+    once and reports it by a signed webhook to the merchant's notificationUrl, up to 5 attempts.
     No balances: the gateway keeps operations, not money.
 
-    Webhook to the merchant: POST notificationUrl with the body StatusUpdate (id, status, reason, externalId,
-    metadata) and the header X-Signature = lowercase hex of HMAC-SHA256(raw body, the merchant's webhook secret).
-    The merchant answers 2xx when it took the webhook; any other answer or no answer means a retry.
+    Webhook to the merchant: POST notificationUrl with the body WebhookNotification and two headers:
+    X-Webhook-Timestamp = the send time in seconds since the epoch, X-Webhook-Signature = lowercase hex of
+    HMAC-SHA256("timestamp.body" over the raw body bytes, the merchant's webhook secret).
+    The merchant answers 2xx when it took the webhook; any other answer or no answer means a retry:
+    up to 5 attempts, pauses of 10, 20, 40 and 80 s. Every attempt of one webhook carries the same eventId.
 
     Error codes in ErrorResponse.error: VALIDATION_ERROR, LIMIT_EXCEEDED, IDEMPOTENCY_CONFLICT, UNAUTHORIZED,
     FORBIDDEN, NOT_FOUND.
@@ -77,7 +79,7 @@ paths:
       summary: Create a deposit
       description: |
         Method limit checked at once (CARD 10000, BANK_TRANSFER 100000) → 400 LIMIT_EXCEEDED, nothing stored.
-        externalId is unique per merchant: the same externalId with the same data → 200 with the stored
+        transactionUid is unique per merchant: the same transactionUid with the same data → 200 with the stored
         operation; with other data → 400 IDEMPOTENCY_CONFLICT.
       requestBody:
         required: true
@@ -93,7 +95,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Transaction'
         '200':
-          description: A repeat of an accepted request (same externalId, same data)
+          description: A repeat of an accepted request (same transactionUid, same data)
           content:
             application/json:
               schema:
@@ -139,13 +141,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /api/v1/transactions/{id}:
+  /api/v1/transactions/{uid}:
     get:
       tags: [transactions]
       operationId: getTransaction
       summary: One deposit of the merchant
       parameters:
-        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Uid'
       responses:
         '200':
           description: The deposit
@@ -165,7 +167,7 @@ paths:
       summary: Create a payout
       description: |
         Always BANK_TRANSFER: limit 100000 → 400 LIMIT_EXCEEDED, nothing stored.
-        externalId rules are the same as for deposits.
+        transactionUid rules are the same as for deposits.
       requestBody:
         required: true
         content:
@@ -180,7 +182,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Payout'
         '200':
-          description: A repeat of an accepted request (same externalId, same data)
+          description: A repeat of an accepted request (same transactionUid, same data)
           content:
             application/json:
               schema:
@@ -226,13 +228,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
-  /api/v1/payouts/{id}:
+  /api/v1/payouts/{uid}:
     get:
       tags: [payouts]
       operationId: getPayout
       summary: One payout of the merchant
       parameters:
-        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Uid'
       responses:
         '200':
           description: The payout
@@ -306,11 +308,11 @@ components:
       description: merchantId:secretKey for a merchant, the admin account for /api/v1/merchants
 
   parameters:
-    Id:
-      name: id
+    Uid:
+      name: uid
       in: path
       required: true
-      description: Operation id given by the gateway
+      description: The provider's id of the operation
       schema:
         type: string
         format: uuid
@@ -391,7 +393,7 @@ components:
 
     Metadata:
       type: object
-      description: Merchant's labels, returned in the webhook; up to 20 keys
+      description: Merchant's labels; up to 20 keys
       maxProperties: 20
       additionalProperties:
         type: string
@@ -424,7 +426,7 @@ components:
 
     TransactionRequest:
       type: object
-      required: [amount, currency, method, externalId, notificationUrl]
+      required: [amount, currency, method, transactionUid, notificationUrl]
       properties:
         amount:
           type: number
@@ -440,7 +442,7 @@ components:
         description:
           type: string
           maxLength: 255
-        externalId:
+        transactionUid:
           type: string
           minLength: 1
           maxLength: 100
@@ -450,15 +452,15 @@ components:
           type: string
           maxLength: 2048
           pattern: '^https?://\S+$'
-          example: http://webhook-service:8089/webhook/transaction
+          example: http://webhook-service:8087/api/v1/webhooks/fake-payment-provider
         metadata:
           $ref: '#/components/schemas/Metadata'
 
     Transaction:
       type: object
-      required: [id, merchantId, amount, currency, method, status, createdAt, externalId]
+      required: [uid, merchantId, amount, currency, method, status, createdAt, transactionUid]
       properties:
-        id:
+        uid:
           type: string
           format: uuid
         merchantId:
@@ -482,12 +484,12 @@ components:
           format: date-time
         description:
           type: string
-        externalId:
+        transactionUid:
           type: string
 
     PayoutRequest:
       type: object
-      required: [amount, currency, externalId, notificationUrl]
+      required: [amount, currency, transactionUid, notificationUrl]
       properties:
         amount:
           type: number
@@ -496,7 +498,7 @@ components:
           example: 500.00
         currency:
           $ref: '#/components/schemas/Currency'
-        externalId:
+        transactionUid:
           type: string
           minLength: 1
           maxLength: 100
@@ -505,15 +507,15 @@ components:
           type: string
           maxLength: 2048
           pattern: '^https?://\S+$'
-          example: http://webhook-service:8089/webhook/payout
+          example: http://webhook-service:8087/api/v1/webhooks/fake-payment-provider
         metadata:
           $ref: '#/components/schemas/Metadata'
 
     Payout:
       type: object
-      required: [id, merchantId, amount, currency, status, createdAt, externalId]
+      required: [uid, merchantId, amount, currency, status, createdAt, transactionUid]
       properties:
-        id:
+        uid:
           type: string
           format: uuid
         merchantId:
@@ -532,20 +534,18 @@ components:
         updatedAt:
           type: string
           format: date-time
-        externalId:
+        transactionUid:
           type: string
 
     StatusUpdate:
       type: object
-      description: |
-        Outcome of an operation. Incoming from the payment network: id, status, reason.
-        Outgoing to the merchant's notificationUrl: also externalId and metadata of the operation.
-      required: [id, status]
+      description: Outcome of an operation, incoming from the payment network
+      required: [uid, status]
       properties:
-        id:
+        uid:
           type: string
           format: uuid
-          description: Operation id given by the gateway
+          description: The provider's id of the operation
         status:
           type: string
           enum: [SUCCESS, FAILED]
@@ -553,10 +553,38 @@ components:
           type: string
           maxLength: 255
           description: Why it failed, or other details
-        externalId:
+
+    WebhookNotification:
+      type: object
+      description: Outcome of one operation, outgoing to the merchant's notificationUrl
+      required: [eventId, type, uid, transactionUid, status, occurredAt]
+      properties:
+        eventId:
           type: string
-        metadata:
-          $ref: '#/components/schemas/Metadata'
+          format: uuid
+          description: Id of this webhook, the same in every attempt; the merchant recognises a repeat by it
+        type:
+          type: string
+          enum: [PAYMENT, PAYOUT]
+          description: PAYMENT for a deposit, PAYOUT for a payout
+        uid:
+          type: string
+          format: uuid
+          description: The provider's id of the operation
+        transactionUid:
+          type: string
+          description: The merchant's id of the operation, given at creation
+        status:
+          type: string
+          enum: [SUCCESS, FAILED]
+        reason:
+          type: string
+          maxLength: 255
+          description: Why it failed, or other details
+        occurredAt:
+          type: string
+          format: date-time
+          description: When the outcome was set
 
     ErrorResponse:
       type: object

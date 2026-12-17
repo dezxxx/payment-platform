@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -26,6 +27,8 @@ import com.dezxxx.transaction.exception.ErrorCode;
 import com.dezxxx.transaction.exception.TransactionServiceException;
 import com.dezxxx.transaction.mapper.TransactionMapper;
 import com.dezxxx.transaction.metrics.TransactionMetrics;
+import com.dezxxx.transaction.repository.OutboxEventRepository;
+import com.dezxxx.transaction.repository.PendingTransactionRepository;
 import com.dezxxx.transaction.repository.TransactionRepository;
 import com.dezxxx.transaction.service.TransactionService;
 import com.dezxxx.transaction.service.WalletService;
@@ -50,6 +53,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("TransactionService: withdrawal")
@@ -69,7 +73,6 @@ class TransactionServiceWithdrawalTest {
 
     private static final BigDecimal TOTAL = new BigDecimal("101.00");
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
 
     private static final String OFFER_TOKEN = "payload.signature";
 
@@ -111,7 +114,10 @@ class TransactionServiceWithdrawalTest {
 
     @BeforeEach
     void setUp() {
-        transactionService = new TransactionService(transactionRepository, walletService,
+        transactionService = new TransactionService(transactionRepository,
+                mock(PendingTransactionRepository.class),
+                mock(OutboxEventRepository.class), JsonMapper.builder().build(),
+                walletService,
                 FEES, new TransferProperties(new BigDecimal("1.00")), transactionMapper, dateRangeValidator, tracer, propagator, offerTokenSigner,
                 offerTokenValidator, new OfferTokenProperties("secret", Duration.ofMinutes(5)), transactionMetrics,
                 Clock.fixed(NOW, ZoneOffset.UTC));
@@ -153,15 +159,15 @@ class TransactionServiceWithdrawalTest {
     }
 
     @Test
-    @DisplayName("given a valid offer and enough funds, when confirm, then claim with the fee and a new payment key, lock,"
-            + " debit amount + fee, PENDING with the key and the amount the provider pays out")
+    @DisplayName("given a valid offer and enough funds, when confirm, then claim with the fee, lock,"
+            + " debit amount + fee, PENDING with the amount the provider pays out")
     void confirmsWithdrawal() {
         // given
         givenOffer(EXPIRES_AT);
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
         givenClaimed();
         when(walletService.lockActiveWallet(WALLET_UID, USER_UID)).thenReturn(wallet(TOTAL));
-        when(transactionMapper.toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), any(), eq(AMOUNT), any()))
+        when(transactionMapper.toPaymentConfirmResponse(any(), eq(TransactionStatus.PENDING), eq(AMOUNT), any()))
                 .thenReturn(answer);
 
         // when
@@ -170,22 +176,23 @@ class TransactionServiceWithdrawalTest {
         // then
         assertThat(result).isSameAs(answer);
         ArgumentCaptor<UUID> transactionId = ArgumentCaptor.forClass(UUID.class);
-        ArgumentCaptor<UUID> paymentKey = ArgumentCaptor.forClass(UUID.class);
         InOrder order = inOrder(transactionRepository, walletService);
         order.verify(transactionRepository).claimWithdrawalRequestId(transactionId.capture(), eq(USER_UID),
-                eq(WALLET_UID), eq(AMOUNT), eq(FEE), paymentKey.capture(), eq(REQUEST_ID));
+                eq(WALLET_UID), eq(AMOUNT), eq(FEE), eq(REQUEST_ID));
         order.verify(walletService).lockActiveWallet(WALLET_UID, USER_UID);
         order.verify(walletService).debit(WALLET_UID, USER_UID, TOTAL);
         verify(transactionMapper).toPaymentConfirmResponse(eq(transactionId.getValue()), eq(TransactionStatus.PENDING),
-                eq(paymentKey.getValue()), eq(AMOUNT), any());
-        assertThat(paymentKey.getValue()).isNotNull();
+                eq(AMOUNT), any());
     }
 
     @Test
     @DisplayName("given a fee changed in the settings after init, when confirm, then the fee from the token is debited")
     void debitsFeeFromToken() {
         // given
-        transactionService = new TransactionService(transactionRepository, walletService,
+        transactionService = new TransactionService(transactionRepository,
+                mock(PendingTransactionRepository.class),
+                mock(OutboxEventRepository.class), JsonMapper.builder().build(),
+                walletService,
                 new FeeProperties(BigDecimal.ZERO, new BigDecimal("0.05"), BigDecimal.ZERO), new TransferProperties(new BigDecimal("1.00")), transactionMapper,
                 dateRangeValidator, tracer, propagator, offerTokenSigner, offerTokenValidator,
                 new OfferTokenProperties("secret", Duration.ofMinutes(5)), transactionMetrics, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -246,16 +253,16 @@ class TransactionServiceWithdrawalTest {
     }
 
     @Test
-    @DisplayName("given a taken requestId, when confirm repeats, then its transaction with the same payment key, no second debit")
+    @DisplayName("given a taken requestId, when confirm repeats, then its transaction again, no second debit")
     void repeatsConfirm() {
         // given
         givenOffer(EXPIRES_AT);
-        when(transactionRepository.claimWithdrawalRequestId(any(), any(), any(), any(), any(), any(), any()))
+        when(transactionRepository.claimWithdrawalRequestId(any(), any(), any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
         when(transactionRepository.findByUserUidAndRequestId(USER_UID, REQUEST_ID)).thenReturn(Optional.of(existing()));
         TransactionConfirmResponseDto answer = new TransactionConfirmResponseDto();
         when(transactionMapper.toPaymentConfirmResponse(eq(EXISTING_UID), eq(TransactionStatus.PENDING),
-                eq(PAYMENT_KEY), eq(AMOUNT), any())).thenReturn(answer);
+                eq(AMOUNT), any())).thenReturn(answer);
 
         // when
         TransactionConfirmResponseDto result = transactionService.confirmWithdrawal(USER_UID, confirmRequest());
@@ -287,7 +294,7 @@ class TransactionServiceWithdrawalTest {
 
     private void givenClaimed() {
         when(transactionRepository.claimWithdrawalRequestId(any(), eq(USER_UID), eq(WALLET_UID), eq(AMOUNT),
-                eq(FEE), any(), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
+                eq(FEE), eq(REQUEST_ID))).thenAnswer(call -> Optional.of(call.getArgument(0)));
     }
 
     private static WalletEntity wallet(BigDecimal balance) {
@@ -304,7 +311,6 @@ class TransactionServiceWithdrawalTest {
         TransactionEntity transaction = new TransactionEntity();
         transaction.setUid(EXISTING_UID);
         transaction.setType(TransactionPaymentType.WITHDRAWAL);
-        transaction.setPaymentKey(PAYMENT_KEY);
         transaction.setStatus(TransactionStatus.PENDING);
         return transaction;
     }

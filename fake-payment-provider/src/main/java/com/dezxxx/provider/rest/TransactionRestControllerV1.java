@@ -27,8 +27,8 @@ public class TransactionRestControllerV1 implements TransactionsApi {
     }
 
     @Override
-    public ResponseEntity<TransactionDto> getTransaction(UUID id) {
-        return ResponseEntity.ok(transactionService.findOwn(id));
+    public ResponseEntity<TransactionDto> getTransaction(UUID uid) {
+        return ResponseEntity.ok(transactionService.findOwn(uid));
     }
 
     @Override

@@ -2,122 +2,131 @@ package com.dezxxx.webhook.unit.adapter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 
-import com.dezxxx.event.EventTopics;
-import com.dezxxx.event.PaymentOutcome;
-import com.dezxxx.event.PaymentStatusUpdated;
-import com.dezxxx.provider.client.model.StatusUpdateDto;
 import com.dezxxx.webhook.adapter.FakePaymentProviderAdapter;
-import com.dezxxx.webhook.exception.OutcomeNotPublishedException;
-import com.dezxxx.webhook.kafka.OutcomeKafkaProducer;
-import com.dezxxx.webhook.mapper.FakePaymentProviderMapper;
-import com.dezxxx.webhook.metrics.WebhookMetrics;
-import com.dezxxx.webhook.repository.ProviderWebhookRepository;
+import com.dezxxx.webhook.entity.ProviderCallback;
+import com.dezxxx.webhook.entity.UnknownCallbackCause;
+import com.dezxxx.webhook.exception.CallbackNotUnderstoodException;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Locale;
 import java.util.UUID;
-import org.apache.avro.specific.SpecificRecord;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
-@ExtendWith(MockitoExtension.class)
-@DisplayName("FakePaymentProviderAdapter: the notification is written to provider_webhooks, then published to Kafka")
+@DisplayName("Reading the body of a notification")
 class FakePaymentProviderAdapterTest {
 
-    private static final UUID PAYMENT_KEY = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
-    private static final UUID PROVIDER_OPERATION_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d92");
-    private static final long WEBHOOK_ID = 7L;
+    private static final UUID EVENT_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d8f");
 
-    @Mock
-    private OutcomeKafkaProducer outcomeKafkaProducer;
+    private static final UUID EXTERNAL_ID = UUID.fromString("01a2178e-1782-770d-98fe-c997bac14d90");
 
-    @Mock
-    private ProviderWebhookRepository providerWebhookRepository;
+    private static final UUID TRANSACTION_UID = UUID.fromString("5b1f8a52-1f3c-4c5d-9a0e-6f7b8c9d0e1f");
 
-    @Mock
-    private WebhookMetrics metrics;
-
-    private FakePaymentProviderAdapter adapter;
-
-    @BeforeEach
-    void setUp() {
-        adapter = new FakePaymentProviderAdapter(new FakePaymentProviderMapper(), outcomeKafkaProducer,
-                providerWebhookRepository, metrics);
-    }
+    private final FakePaymentProviderAdapter adapter = new FakePaymentProviderAdapter(JsonMapper.builder().build());
 
     @Test
-    @DisplayName("given a deposit SUCCESS, when publishing it, then the row is written first, then PaymentStatusUpdated SUCCESS keyed by the paymentKey, counted")
-    void depositSuccessIsRecordedThenPublished() {
+    @DisplayName("Every field is read, an unknown extra field is ignored")
+    void parsesNotification() {
         // given
-        StatusUpdateDto update = notification(StatusUpdateDto.StatusEnum.SUCCESS, null);
+        String body = notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"FAILED\"")
+                .replace("}", ",\"reason\":\"Card declined\",\"newField\":1}");
 
         // when
-        adapter.publishTransactionOutcome(WEBHOOK_ID, update);
+        ProviderCallback callback = adapter.parse(bytes(body));
 
         // then
-        InOrder order = inOrder(providerWebhookRepository, outcomeKafkaProducer);
-        order.verify(providerWebhookRepository).recordParsed(WEBHOOK_ID, PAYMENT_KEY, PROVIDER_OPERATION_ID, "SUCCESS");
-        order.verify(outcomeKafkaProducer).sendAndAwaitAck(eq(EventTopics.PAYMENT_STATUS_UPDATED), eq(PAYMENT_KEY),
-                any(SpecificRecord.class));
-        PaymentStatusUpdated event = published();
-        assertThat(event.getPaymentKey()).isEqualTo(PAYMENT_KEY);
-        assertThat(event.getStatus()).isEqualTo(PaymentOutcome.SUCCESS);
-        verify(metrics).published(WebhookMetrics.DEPOSIT, "SUCCESS");
+        assertThat(callback.getProvider()).isEqualTo("fake-payment-provider");
+        assertThat(callback.getProviderEventId()).isEqualTo(EVENT_ID);
+        assertThat(callback.getType()).isEqualTo("PAYMENT");
+        assertThat(callback.getExternalId()).isEqualTo(EXTERNAL_ID);
+        assertThat(callback.getTransactionUid()).isEqualTo(TRANSACTION_UID);
+        assertThat(callback.getStatus()).isEqualTo("FAILED");
+        assertThat(callback.getReason()).isEqualTo("Card declined");
+        assertThat(callback.getOccurredAt()).isEqualTo(Instant.parse("2026-12-11T10:00:00Z"));
     }
 
     @Test
-    @DisplayName("given a payout FAILED with a reason, when publishing it, then PaymentStatusUpdated FAILED with the reason, counted as withdrawal")
-    void payoutFailureKeepsItsReason() {
-        // given
-        StatusUpdateDto update = notification(StatusUpdateDto.StatusEnum.FAILED, "ACCOUNT_CLOSED");
-
-        // when
-        adapter.publishPayoutOutcome(WEBHOOK_ID, update);
-
-        // then
-        PaymentStatusUpdated event = published();
-        assertThat(event.getStatus()).isEqualTo(PaymentOutcome.FAILED);
-        assertThat(event.getReason()).isEqualTo("ACCOUNT_CLOSED");
-        verify(metrics).published(WebhookMetrics.WITHDRAWAL, "FAILED");
+    @DisplayName("A body that is not JSON, or an empty one, is not understood")
+    void refusesNotJson() {
+        assertCause("", UnknownCallbackCause.MALFORMED_JSON);
+        assertCause("{\"eventId\":", UnknownCallbackCause.MALFORMED_JSON);
     }
 
     @Test
-    @DisplayName("given Kafka does not confirm, when publishing, then OutcomeNotPublishedException goes up for the 503, the row stays and the failure is counted")
-    void kafkaFailureIsCountedAndThrown() {
+    @DisplayName("A body without a required field is not understood")
+    void refusesMissingField() {
+        assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"SUCCESS\"")
+                .replace(",\"transactionUid\":\"" + TRANSACTION_UID + "\"", ""), UnknownCallbackCause.MISSING_FIELD);
+        assertCause("null", UnknownCallbackCause.MISSING_FIELD);
+    }
+
+    @Test
+    @DisplayName("A body with an unknown value is not understood")
+    void refusesUnknownValues() {
+        assertCause(notification("\"order-1\"", "\"PAYMENT\"", "\"SUCCESS\""), UnknownCallbackCause.UNKNOWN_VALUE);
+        assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"REFUND\"", "\"SUCCESS\""),
+                UnknownCallbackCause.UNKNOWN_VALUE);
+        assertCause(notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"PENDING\""),
+                UnknownCallbackCause.UNKNOWN_VALUE);
+    }
+
+    @Test
+    @DisplayName("A transactionUid not in the full UUID format is not understood, Java would add the missing zeros")
+    void refusesTransactionUidNotInFullFormat() {
         // given
-        StatusUpdateDto update = notification(StatusUpdateDto.StatusEnum.SUCCESS, null);
-        OutcomeNotPublishedException notPublished = new OutcomeNotPublishedException(
-                EventTopics.PAYMENT_STATUS_UPDATED, PAYMENT_KEY, new IllegalStateException("broker down"));
-        doThrow(notPublished).when(outcomeKafkaProducer)
-                .sendAndAwaitAck(eq(EventTopics.PAYMENT_STATUS_UPDATED), eq(PAYMENT_KEY), any(SpecificRecord.class));
+        String shortGroups = "1-1-1-1-1";
+        String shiftedHyphen = "0000001-00001-0001-0001-000000000001";
 
         // when, then
-        assertThatThrownBy(() -> adapter.publishTransactionOutcome(WEBHOOK_ID, update)).isSameAs(notPublished);
-        verify(providerWebhookRepository).recordParsed(WEBHOOK_ID, PAYMENT_KEY, PROVIDER_OPERATION_ID, "SUCCESS");
-        verify(metrics).notPublished(WebhookMetrics.DEPOSIT);
-        verify(metrics, never()).published(any(), any());
+        assertCause(notification("\"" + shortGroups + "\"", "\"PAYMENT\"", "\"SUCCESS\""),
+                UnknownCallbackCause.UNKNOWN_VALUE);
+        assertCause(notification("\"" + shiftedHyphen + "\"", "\"PAYMENT\"", "\"SUCCESS\""),
+                UnknownCallbackCause.UNKNOWN_VALUE);
     }
 
-    private PaymentStatusUpdated published() {
-        ArgumentCaptor<SpecificRecord> event = ArgumentCaptor.forClass(SpecificRecord.class);
-        verify(outcomeKafkaProducer).sendAndAwaitAck(eq(EventTopics.PAYMENT_STATUS_UPDATED), eq(PAYMENT_KEY),
-                event.capture());
-        return (PaymentStatusUpdated) event.getValue();
+    @Test
+    @DisplayName("A transactionUid in upper case is the same UUID")
+    void acceptsTransactionUidInUpperCase() {
+        // given
+        String upperCase = TRANSACTION_UID.toString().toUpperCase(Locale.ROOT);
+
+        // when
+        ProviderCallback callback = adapter.parse(bytes(
+                notification("\"" + upperCase + "\"", "\"PAYMENT\"", "\"SUCCESS\"")));
+
+        // then
+        assertThat(callback.getTransactionUid()).isEqualTo(TRANSACTION_UID);
     }
 
-    private static StatusUpdateDto notification(StatusUpdateDto.StatusEnum status, String reason) {
-        return new StatusUpdateDto(PROVIDER_OPERATION_ID, status)
-                .externalId(PAYMENT_KEY.toString())
-                .reason(reason);
+    @Test
+    @DisplayName("A reason the database cannot hold is not understood")
+    void refusesReasonTheDatabaseCannotHold() {
+        assertThat(adapter.parse(bytes(failedWith("x".repeat(255)))).getReason()).hasSize(255);
+        assertThat(adapter.parse(bytes(failedWith("\uD83D\uDCB3".repeat(255)))).getReason()).hasSize(510);
+        assertCause(failedWith("x".repeat(256)), UnknownCallbackCause.UNKNOWN_VALUE);
+        assertCause(failedWith("declined\\u0000"), UnknownCallbackCause.UNKNOWN_VALUE);
+    }
+
+    private static String failedWith(String reason) {
+        return notification("\"" + TRANSACTION_UID + "\"", "\"PAYMENT\"", "\"FAILED\"")
+                .replace("}", ",\"reason\":\"" + reason + "\"}");
+    }
+
+    private void assertCause(String body, UnknownCallbackCause cause) {
+        assertThatThrownBy(() -> adapter.parse(bytes(body)))
+                .isInstanceOfSatisfying(CallbackNotUnderstoodException.class,
+                        ex -> assertThat(ex.getCallbackCause()).isEqualTo(cause));
+    }
+
+    private static String notification(String transactionUid, String type, String status) {
+        return "{\"eventId\":\"" + EVENT_ID + "\",\"type\":" + type + ",\"uid\":\"" + EXTERNAL_ID
+                + "\",\"transactionUid\":" + transactionUid + ",\"status\":" + status
+                + ",\"occurredAt\":\"2026-12-11T10:00:00Z\"}";
+    }
+
+    private static byte[] bytes(String body) {
+        return body.getBytes(StandardCharsets.UTF_8);
     }
 }

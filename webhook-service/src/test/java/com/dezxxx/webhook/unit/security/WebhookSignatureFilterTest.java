@@ -1,47 +1,38 @@
 package com.dezxxx.webhook.unit.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
 
-import com.dezxxx.webhook.config.WebhookReceiverProperties;
-import com.dezxxx.webhook.entity.ProviderWebhook;
+import com.dezxxx.webhook.exception.ProblemBodyFactory;
 import com.dezxxx.webhook.metrics.WebhookMetrics;
-import com.dezxxx.webhook.repository.ProviderWebhookRepository;
 import com.dezxxx.webhook.security.SecurityErrorWriter;
 import com.dezxxx.webhook.security.SignatureVerifier;
 import com.dezxxx.webhook.security.WebhookSignatureFilter;
+import io.micrometer.tracing.Tracer;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
-@DisplayName("WebhookSignatureFilter: every webhook is a row first; only a signed body within the limit reaches the controller")
+@DisplayName("The filter in front of the controller")
 class WebhookSignatureFilterTest {
 
-    private static final long WEBHOOK_ID = 7L;
+    private static final String PATH = "/api/v1/webhooks/fake-payment-provider";
+
+    private static final String TIMESTAMP = String.valueOf(SignatureVerifierTest.NOW.getEpochSecond());
 
     @Mock
     private WebhookMetrics metrics;
-
-    @Mock
-    private ProviderWebhookRepository providerWebhookRepository;
 
     private WebhookSignatureFilter filter;
 
@@ -51,105 +42,104 @@ class WebhookSignatureFilterTest {
 
     @BeforeEach
     void setUp() {
-        WebhookReceiverProperties receiverProperties =
-                new WebhookReceiverProperties(DataSize.ofBytes(64), SignatureVerifierTest.SECRET);
-        filter = new WebhookSignatureFilter(new SignatureVerifier(receiverProperties),
-                new SecurityErrorWriter(JsonMapper.builder().build()), receiverProperties, metrics, providerWebhookRepository);
+        Clock clock = Clock.fixed(SignatureVerifierTest.NOW, ZoneOffset.UTC);
+        filter = new WebhookSignatureFilter(new SignatureVerifier(SignatureVerifierTest.PROPERTIES, clock),
+                new SecurityErrorWriter(JsonMapper.builder().build(), new ProblemBodyFactory(Tracer.NOOP, clock)),
+                SignatureVerifierTest.PROPERTIES, metrics);
     }
 
     @Test
-    @DisplayName("given a signed body, when filtering, then a valid row, the chain goes on with the same bytes and the answer is recorded")
+    @DisplayName("A signed request reaches the controller with the same bytes")
     void passesSignedBody() throws Exception {
         // given
-        rowIsSaved();
-        MockHttpServletRequest request = webhook(SignatureVerifierTest.BODY, SignatureVerifierTest.SIGNATURE);
+        MockHttpServletRequest request = webhook(PATH, SignatureVerifierTest.BODY, TIMESTAMP,
+                SignatureVerifierTest.providerSignature(TIMESTAMP, SignatureVerifierTest.BODY));
 
         // when
         filter.doFilter(request, response, chain);
 
         // then
-        ProviderWebhook saved = savedRow();
-        assertThat(saved.isSignatureValid()).isTrue();
-        assertThat(saved.getPath()).isEqualTo("/webhook/transaction");
         assertThat(chain.getRequest()).isNotNull();
-        assertThat(chain.getRequest().getAttribute(WebhookSignatureFilter.WEBHOOK_ID)).isEqualTo(WEBHOOK_ID);
         assertThat(chain.getRequest().getInputStream().readAllBytes()).isEqualTo(SignatureVerifierTest.BODY);
-        verify(providerWebhookRepository).recordAnswer(WEBHOOK_ID, 200, null);
         verifyNoInteractions(metrics);
     }
 
     @Test
-    @DisplayName("given a wrong signature, when filtering, then a row with signature_valid false, 401 UNAUTHORIZED recorded, the chain stops")
+    @DisplayName("An unknown provider is rejected with 404 before the controller")
+    void refusesUnknownProvider() throws Exception {
+        // given
+        MockHttpServletRequest request = webhook("/api/v1/webhooks/other-bank", SignatureVerifierTest.BODY, TIMESTAMP,
+                SignatureVerifierTest.providerSignature(TIMESTAMP, SignatureVerifierTest.BODY));
+
+        // when
+        filter.doFilter(request, response, chain);
+
+        // then
+        assertThat(response.getStatus()).isEqualTo(404);
+        assertThat(response.getContentAsString()).contains("\"code\":\"PROVIDER_NOT_FOUND\"",
+                "\"instance\":\"/api/v1/webhooks/other-bank\"");
+        assertThat(chain.getRequest()).isNull();
+        verifyNoInteractions(metrics);
+    }
+
+    @Test
+    @DisplayName("A too large body is rejected with 413 before the controller")
+    void refusesLargeBody() throws Exception {
+        // given
+        byte[] large = new byte[65];
+        MockHttpServletRequest request = webhook(PATH, large, TIMESTAMP,
+                SignatureVerifierTest.providerSignature(TIMESTAMP, large));
+
+        // when
+        filter.doFilter(request, response, chain);
+
+        // then
+        assertThat(response.getStatus()).isEqualTo(413);
+        assertThat(response.getContentAsString()).contains("\"code\":\"PAYLOAD_TOO_LARGE\"");
+        assertThat(chain.getRequest()).isNull();
+        verify(metrics).rejected("fake-payment-provider", WebhookMetrics.CAUSE_SIZE);
+    }
+
+    @Test
+    @DisplayName("A wrong signature is rejected with 401 before the controller")
     void refusesWrongSignature() throws Exception {
         // given
-        rowIsSaved();
-        MockHttpServletRequest request = webhook(SignatureVerifierTest.BODY, "0".repeat(64));
+        MockHttpServletRequest request = webhook(PATH, SignatureVerifierTest.BODY, TIMESTAMP, "0".repeat(64));
 
         // when
         filter.doFilter(request, response, chain);
 
         // then
-        assertThat(savedRow().isSignatureValid()).isFalse();
         assertThat(response.getStatus()).isEqualTo(401);
-        assertThat(response.getContentAsString()).contains("UNAUTHORIZED");
+        assertThat(response.getContentType()).isEqualTo("application/problem+json");
+        assertThat(response.getContentAsString()).contains("\"code\":\"SIGNATURE_INVALID\"", "\"status\":401");
         assertThat(chain.getRequest()).isNull();
-        verify(providerWebhookRepository).recordAnswer(WEBHOOK_ID, 401, "Wrong signature");
-        verify(metrics).signatureRejected();
+        verify(metrics).rejected("fake-payment-provider", WebhookMetrics.CAUSE_SIGNATURE);
     }
 
     @Test
-    @DisplayName("given a body over the limit, when filtering, then a row without the body and 400 before the signature is computed")
-    void refusesTooLargeBody() throws Exception {
+    @DisplayName("An old notification is rejected with 401 before the controller")
+    void refusesOldTimestamp() throws Exception {
         // given
-        rowIsSaved();
-        MockHttpServletRequest request = webhook(new byte[65], SignatureVerifierTest.SIGNATURE);
+        String old = String.valueOf(SignatureVerifierTest.NOW.minusSeconds(600).getEpochSecond());
+        MockHttpServletRequest request = webhook(PATH, SignatureVerifierTest.BODY, old,
+                SignatureVerifierTest.providerSignature(old, SignatureVerifierTest.BODY));
 
         // when
         filter.doFilter(request, response, chain);
 
         // then
-        assertThat(savedRow().getBody()).isNull();
-        assertThat(response.getStatus()).isEqualTo(400);
-        assertThat(response.getContentAsString()).contains("VALIDATION_ERROR");
-        assertThat(chain.getRequest()).isNull();
-        verify(providerWebhookRepository).recordAnswer(eq(WEBHOOK_ID), eq(400), any());
-        verify(metrics).bodyTooLarge();
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("\"code\":\"TIMESTAMP_OUT_OF_RANGE\"");
+        verify(metrics).rejected("fake-payment-provider", WebhookMetrics.CAUSE_TIMESTAMP);
     }
 
-    @Test
-    @DisplayName("given the database is unavailable, when a signed webhook comes, then 503 SERVICE_UNAVAILABLE and the chain stops: nothing is published without a row")
-    void databaseDownAnswers503() throws Exception {
-        // given
-        when(providerWebhookRepository.save(any())).thenThrow(new DataAccessResourceFailureException("down"));
-        MockHttpServletRequest request = webhook(SignatureVerifierTest.BODY, SignatureVerifierTest.SIGNATURE);
-
-        // when
-        filter.doFilter(request, response, chain);
-
-        // then
-        assertThat(response.getStatus()).isEqualTo(503);
-        assertThat(chain.getRequest()).isNull();
-        verify(providerWebhookRepository, never()).recordAnswer(anyLong(), anyInt(), any());
-    }
-
-    private void rowIsSaved() {
-        when(providerWebhookRepository.save(any())).thenAnswer(invocation -> {
-            ProviderWebhook webhook = invocation.getArgument(0);
-            webhook.setId(WEBHOOK_ID);
-            return webhook;
-        });
-    }
-
-    private ProviderWebhook savedRow() {
-        ArgumentCaptor<ProviderWebhook> saved = ArgumentCaptor.forClass(ProviderWebhook.class);
-        verify(providerWebhookRepository).save(saved.capture());
-        return saved.getValue();
-    }
-
-    private static MockHttpServletRequest webhook(byte[] body, String signature) {
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/webhook/transaction");
+    private static MockHttpServletRequest webhook(String path, byte[] body, String timestamp, String signature) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", path);
+        request.setContentType("application/json");
         request.setContent(body);
-        request.addHeader("X-Signature", signature);
+        request.addHeader("X-Webhook-Timestamp", timestamp);
+        request.addHeader("X-Webhook-Signature", signature);
         return request;
     }
 }

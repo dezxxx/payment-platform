@@ -1,10 +1,13 @@
 package com.dezxxx.transaction.mapper;
 
+import com.dezxxx.transaction.api.model.PendingTransactionDto;
+import com.dezxxx.transaction.api.model.ProviderPaymentResponseDto;
 import com.dezxxx.transaction.api.model.TransactionConfirmResponseDto;
 import com.dezxxx.transaction.api.model.TransactionInitResponseDto;
 import com.dezxxx.transaction.api.model.TransactionStatusDto;
 import com.dezxxx.transaction.api.model.TransactionStatusResponseDto;
 import com.dezxxx.transaction.api.model.TransactionTypeDto;
+import com.dezxxx.transaction.entity.transaction.PendingTransaction;
 import com.dezxxx.transaction.entity.transaction.TransactionEntity;
 import com.dezxxx.transaction.entity.transaction.TransactionPaymentType;
 import com.dezxxx.transaction.entity.transaction.TransactionStatus;
@@ -46,6 +49,12 @@ public class TransactionMapper {
                 .targetAmount(targetAmount);
     }
 
+    public ProviderPaymentResponseDto toProviderPaymentResponse(UUID transactionId, UUID externalId) {
+        return new ProviderPaymentResponseDto()
+                .transactionId(transactionId)
+                .externalId(externalId);
+    }
+
     public TransactionConfirmResponseDto toConfirmResponse(UUID transactionId, TransactionStatus status) {
         return new TransactionConfirmResponseDto()
                 .transactionId(transactionId)
@@ -54,14 +63,23 @@ public class TransactionMapper {
 
     // what individuals-api needs to create the payment; the method and the country are null for a withdrawal
     public TransactionConfirmResponseDto toPaymentConfirmResponse(UUID transactionId, TransactionStatus status,
-                                                                  UUID paymentKey, BigDecimal paymentAmount,
-                                                                  OfferTerms terms) {
+                                                                  BigDecimal paymentAmount, OfferTerms terms) {
         return toConfirmResponse(transactionId, status)
-                .paymentKey(paymentKey)
                 .amount(paymentAmount)
                 .currencyCode(terms.currencyCode())
                 .paymentMethodId(terms.paymentMethodId())
                 .country(terms.country());
+    }
+
+    public PendingTransactionDto toPendingTransactionDto(PendingTransaction pending) {
+        return new PendingTransactionDto()
+                .userUid(pending.userUid())
+                .type(TransactionTypeDto.valueOf(pending.type().name()))
+                .transaction(toConfirmResponse(pending.uid(), TransactionStatus.PENDING)
+                        .amount(pending.amount())
+                        .currencyCode(pending.currencyCode())
+                        .paymentMethodId(pending.paymentMethodId())
+                        .country(pending.country()));
     }
 
     public TransactionStatusResponseDto toStatusResponse(TransactionEntity transaction) {

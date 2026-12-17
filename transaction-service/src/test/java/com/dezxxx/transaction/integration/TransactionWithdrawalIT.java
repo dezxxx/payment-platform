@@ -67,8 +67,8 @@ class TransactionWithdrawalIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the offer, when confirm, then 200 PENDING with a payment key and the"
-            + " amount to pay out, amount + fee debited, the transaction with the key")
+    @DisplayName("given the offer, when confirm, then 200 PENDING and the"
+            + " amount to pay out, amount + fee debited")
     void confirmsWithdrawal() {
         // given
         UUID user = UUID.randomUUID();
@@ -82,10 +82,9 @@ class TransactionWithdrawalIT extends IntegrationTest {
         assertThat(confirmed.getStatus()).isEqualTo(TransactionStatusDto.PENDING);
         assertThat(balance(wallet, user)).isEqualByComparingTo("49.00");
         Map<String, Object> transaction = jdbc.queryForMap(
-                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id, payment_key"
+                "SELECT type::text AS type, status, wallet_uid, amount, fee, request_id"
                         + " FROM transactions"
                         + " WHERE uid = ? AND user_uid = ?", confirmed.getTransactionId(), user);
-        assertThat(transaction).containsEntry("payment_key", confirmed.getPaymentKey());
         assertThat(transaction).containsEntry("type", "WITHDRAWAL").containsEntry("status", "PENDING")
                 .containsEntry("wallet_uid", wallet);
         assertThat(transaction.get("request_id")).isNotNull();
@@ -122,8 +121,8 @@ class TransactionWithdrawalIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a confirmed withdrawal, when confirm repeats with the same offerToken, then the same transaction"
-            + " and payment key, debited once")
+    @DisplayName("given a confirmed withdrawal, when confirm repeats with the same offerToken, then the same transaction,"
+            + " debited once")
     void repeatedConfirmDebitsOnce() {
         // given
         UUID user = UUID.randomUUID();
@@ -139,7 +138,6 @@ class TransactionWithdrawalIT extends IntegrationTest {
         assertThat(second).isEqualTo(first);
         assertThat(balance(wallet, user)).isEqualByComparingTo("199.00");
         assertThat(transactions(user)).isEqualTo(1);
-        assertThat(second.getPaymentKey()).isEqualTo(first.getPaymentKey());
     }
 
     // a race does not happen on every run: repeated, so both confirms really meet on the wallet

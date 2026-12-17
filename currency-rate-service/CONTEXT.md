@@ -1,6 +1,14 @@
 # CONTEXT - currency-rate-service
 
-Module 4. Shared rules, ports and how the platform is started: [`CONTEXT.md`](../CONTEXT.md).
+**Read the root [`CONTEXT.md`](../CONTEXT.md) first.** It holds what every service shares: the platform and its money
+flows (§1), the architectural rules (§3), ports (§4), build and run (§6, §7), values that must agree between files (§8).
+This file holds only currency-rate-service.
+
+| Linked with | How | Details |
+|---|---|---|
+| individuals-api | the only caller, service token with the role `SERVICE`: the rate of a pair | [`individuals-api/CONTEXT.md`](../individuals-api/CONTEXT.md) §5 |
+| transaction-service | no link: individuals-api brings it the rate, it computes the money | [`transaction-service/CONTEXT.md`](../transaction-service/CONTEXT.md) §2 |
+| Open Exchange Rates | this service calls it once an hour, over HTTPS | §3 here |
 
 ---
 
@@ -28,8 +36,7 @@ Who computes what in a transfer UAH → EUR: currency-rate-service gives the rat
 
 ## 2. Database
 
-Flyway, `ddl-auto: validate`, tables in `public`. Before a stand exists the migrations are edited in place and the
-database is reset (`make reset-db`).
+Flyway, `ddl-auto: validate`, tables in `public`. How migrations are changed: root, rule 11 of §3.
 
 **V001 `create_tables`**
 
@@ -176,22 +183,16 @@ from the same yaml, so the JSON fits both.
 
 ## 6. Security and errors
 
-- Resource server: the token is checked against Keycloak's keys (`jwk-set-uri` from `KEYCLOAK_URL`,
-  `KEYCLOAK_REALM`; not `issuer-uri` - the `iss` of a token issued through `localhost` differs from the one inside
-  Docker). Realm roles from `realm_access.roles` → `ROLE_*`.
-- Every endpoint except the actuator (`health`, `info`, `prometheus`, `metrics`), `/v3/api-docs`, `/openapi/**` and
-  Swagger UI needs the role `SERVICE`. No token or a foreign signature → `401 AUTHENTICATION_REQUIRED`, a user token →
-  `403 ACCESS_DENIED`. Why closed: the port is published, and the service is part of the platform, not a public API.
+- Only a caller with the service token: root, rule 7 of §3 (`jwk-set-uri` from `KEYCLOAK_URL`, `KEYCLOAK_REALM`; why not
+  `issuer-uri` is explained there). No token or a foreign signature → `401 AUTHENTICATION_REQUIRED`, a user token →
+  `403 ACCESS_DENIED`.
 - 401 and 403 go through `GlobalExceptionHandler` (the entry point and the access-denied handler hand the exception to
   `HandlerExceptionResolver`), so they have the same body as every other error. Without that Spring answers an empty
   401 and the client gets no error code.
 - Stateless, no CSRF, no form login, no HTTP Basic.
 - `ErrorCode`: `VALIDATION_ERROR` 400, `AUTHENTICATION_REQUIRED` 401, `ACCESS_DENIED` 403, `RATE_NOT_FOUND` 404,
-  `NOT_FOUND` 404 (unknown path), `METHOD_NOT_ALLOWED` 405, `INTERNAL_ERROR` 500. Body: RFC 9457
-  `ProblemDetail` + `timestamp`, `error`, `traceId`, `details`, as in the other services.
-- `ErrorCode`, `GlobalExceptionHandler` and `SecurityConfig` are this service's own copies on purpose: each service owns
-  its error codes and its security settings. Rejected: a shared `platform-error` jar - one change would touch every
-  service at once, and the settings of different applications may diverge.
+  `NOT_FOUND` 404 (unknown path), `METHOD_NOT_ALLOWED` 405, `INTERNAL_ERROR` 500. The body: root, rule 10 of §3.
+- `ErrorCode`, `GlobalExceptionHandler` and `SecurityConfig` are this service's own: root, rule 9 of §3.
 
 ---
 
@@ -259,25 +260,3 @@ stub reset), `OxrStub` (JDK `HttpServer` with a queue of answers per test, recor
 RSA keys; a `JwtDecoder` bean that trusts only the first replaces Keycloak; a service token, a user token, a token of
 the other key). The update is
 started by calling the scheduler bean, not by waiting an hour.
-
----
-
-## 10. Done and next
-
-### Done
-
-- [x] Module, Dockerfile, compose with `currency-postgres`, `.env.example`, Makefile block `currency-*`, Prometheus job
-- [x] V001, V002; entities; repositories
-- [x] Hourly update through USD, ShedLock, retry, timeouts, `NOT_SUPPORTED`; reading; lists
-- [x] Security with 401 / 403 in the common body; own `ErrorCode` and `GlobalExceptionHandler`
-- [x] Metrics, three alerts, the dashboard
-- [x] Unit and integration tests, all green
-- [x] C4 diagrams in `docs/diagrams/currency-rate-service/`
-
-### Next
-
-- [ ] `currency-rate-service-client` to Nexus; individuals-api: the client bean with the service token,
-      `CurrencyRateServiceClient` (404 → 422 `RATE_NOT_FOUND`; 5xx, no answer, open breaker → 503
-      `DEPENDENCY_UNAVAILABLE`; other 4xx → 500), the circuit breaker
-- [ ] Postman collection and README
-- [ ] Live check on the stack: rates appear after the start, metrics and alerts in Grafana

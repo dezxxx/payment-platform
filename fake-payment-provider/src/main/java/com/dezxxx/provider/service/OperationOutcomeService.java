@@ -16,6 +16,7 @@ import com.dezxxx.provider.repository.PayoutRepository;
 import com.dezxxx.provider.repository.TransactionRepository;
 import com.dezxxx.provider.repository.WebhookRepository;
 import java.time.Instant;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -35,7 +36,7 @@ public class OperationOutcomeService {
 
     @Transactional
     public void applyIncomingTransaction(StatusUpdateDto update) {
-        Transaction transaction = transactionRepository.findWithLockByUid(update.getId())
+        Transaction transaction = transactionRepository.findWithLockByUid(update.getUid())
                 .orElseThrow(() -> new ProviderException(ErrorCode.NOT_FOUND, "Transaction not found"));
         saveInbound(transaction, WebhookEventType.TRANSACTION, update);
         finishTransaction(transaction, statusOf(update), update.getReason());
@@ -43,7 +44,7 @@ public class OperationOutcomeService {
 
     @Transactional
     public void applyIncomingPayout(StatusUpdateDto update) {
-        Payout payout = payoutRepository.findWithLockByUid(update.getId())
+        Payout payout = payoutRepository.findWithLockByUid(update.getUid())
                 .orElseThrow(() -> new ProviderException(ErrorCode.NOT_FOUND, "Payout not found"));
         saveInbound(payout, WebhookEventType.PAYOUT, update);
         finishPayout(payout, statusOf(update), update.getReason());
@@ -62,7 +63,8 @@ public class OperationOutcomeService {
     }
 
     private void saveInbound(Operation operation, WebhookEventType type, StatusUpdateDto update) {
-        Webhook webhook = newWebhook(operation, WebhookDirection.INBOUND, type, operationMapper.toJson(update));
+        Webhook webhook = newWebhook(operation, WebhookDirection.INBOUND, type);
+        webhook.setPayload(operationMapper.toJson(update));
         webhookRepository.save(webhook);
     }
 
@@ -73,8 +75,8 @@ public class OperationOutcomeService {
             log.info("{} {} already has its outcome, {} ignored", type, operation.getUid(), status);
             return;
         }
-        Webhook webhook = newWebhook(operation, WebhookDirection.OUTBOUND, type,
-                operationMapper.toOutboundPayload(operation, status, reason));
+        Webhook webhook = newWebhook(operation, WebhookDirection.OUTBOUND, type);
+        webhook.setPayload(operationMapper.toOutboundPayload(webhook, operation, status, reason, Instant.now()));
         webhook.setNotificationUrl(operation.getNotificationUrl());
         webhook.setNextAttemptAt(Instant.now());
         webhookRepository.save(webhook);
@@ -82,14 +84,13 @@ public class OperationOutcomeService {
         log.info("{} {} finished with {}, webhook queued", type, operation.getUid(), status);
     }
 
-    private static Webhook newWebhook(Operation operation, WebhookDirection direction, WebhookEventType type,
-                                      String payload) {
+    private static Webhook newWebhook(Operation operation, WebhookDirection direction, WebhookEventType type) {
         Webhook webhook = new Webhook();
         webhook.setMerchant(operation.getMerchant());
         webhook.setDirection(direction);
         webhook.setEventType(type);
         webhook.setEntityId(operation.getId());
-        webhook.setPayload(payload);
+        webhook.setEventId(UUID.randomUUID());
         return webhook;
     }
 

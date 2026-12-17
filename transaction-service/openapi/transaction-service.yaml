@@ -154,11 +154,11 @@ paths:
     post:
       tags: [transactions]
       operationId: confirmDeposit
-      summary: Create the deposit transaction (PENDING) with its paymentKey; the payment outcome event finishes it
+      summary: Create the deposit transaction (PENDING); the payment outcome event finishes it
       description: >-
-        The answer carries what the payment needs: paymentKey, the amount the provider charges (amount + fee),
+        The answer carries what the payment needs: transactionId, the amount the provider charges (amount + fee),
         the currency, the payment method and the country from the offerToken. A repeated confirm with the same
-        offerToken returns the same transaction with the same paymentKey.
+        offerToken returns the same transaction.
       parameters:
         - $ref: "#/components/parameters/UserUidHeader"
       requestBody:
@@ -212,10 +212,10 @@ paths:
     post:
       tags: [transactions]
       operationId: confirmWithdrawal
-      summary: Debit amount + fee and create the withdrawal transaction (PENDING) with its paymentKey
+      summary: Debit amount + fee and create the withdrawal transaction (PENDING)
       description: >-
-        The answer carries what the payout needs: paymentKey, the amount the provider pays out and the currency.
-        A repeated confirm with the same offerToken returns the same transaction with the same paymentKey.
+        The answer carries what the payout needs: transactionId, the amount the provider pays out and the currency.
+        A repeated confirm with the same offerToken returns the same transaction.
       parameters:
         - $ref: "#/components/parameters/UserUidHeader"
       requestBody:
@@ -315,6 +315,74 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /api/v1/transactions/pending/claim:
+    post:
+      tags: [transactions]
+      operationId: claimPendingTransactions
+      summary: Take the PENDING deposits and withdrawals whose payment has to be checked
+      description: >-
+        For the scheduled recovery of individuals-api. A transaction is due a minute after its confirm. A taken one is
+        not given again for 2, 4, 8 and then 10 minutes, so two callers never get the same one at once, and a caller
+        that stopped half way gets it on a later call. A shard that is down is left out.
+      responses:
+        "200":
+          description: The taken transactions, none - an empty list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PendingTransaction"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/transactions/{transactionId}/complete:
+    post:
+      tags: [transactions]
+      operationId: completeTransaction
+      summary: Complete a PENDING deposit or withdrawal whose payment is SUCCESS at payment-service
+      description: >-
+        For an outcome event that did not arrive. The rules are those of the event: a deposit credits the wallet in
+        the same DB transaction, a finished transaction is not changed and is returned with its status, another
+        provider id - 409 PROVIDER_PAYMENT_MISMATCH.
+      parameters:
+        - $ref: "#/components/parameters/UserUidHeader"
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderPaymentRequest"
+      responses:
+        "200":
+          description: The transaction with its status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionConfirmResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ProviderPaymentMismatch"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /api/v1/transactions/{transactionId}/cancel:
     post:
       tags: [transactions]
@@ -344,6 +412,48 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/NotCancellable"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/transactions/{transactionId}/provider-payment:
+    post:
+      tags: [transactions]
+      operationId: setProviderPayment
+      summary: Keep the provider's id of the operation with a deposit or a withdrawal
+      description: >-
+        Written once, only into an empty column; the status is not touched. The same id again - 200. Another id -
+        409 PROVIDER_PAYMENT_MISMATCH, nothing changes. The outcome event fills an empty column as well.
+      parameters:
+        - $ref: "#/components/parameters/UserUidHeader"
+        - name: transactionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderPaymentRequest"
+      responses:
+        "200":
+          description: The provider's id is kept with the transaction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderPaymentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ProviderPaymentMismatch"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -642,6 +752,26 @@ components:
           type: string
           minLength: 1
 
+    ProviderPaymentRequest:
+      type: object
+      required: [externalId]
+      properties:
+        externalId:
+          type: string
+          format: uuid
+          description: The provider's own id of the operation, from the answer of payment-service
+
+    ProviderPaymentResponse:
+      type: object
+      required: [transactionId, externalId]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        externalId:
+          type: string
+          format: uuid
+
     TransactionConfirmResponse:
       type: object
       description: A deposit and a withdrawal carry the payment fields; a transfer has none
@@ -650,12 +780,9 @@ components:
         transactionId:
           type: string
           format: uuid
+          description: The payment is created with this id, the transactionUid of payment-service
         status:
           $ref: "#/components/schemas/TransactionStatus"
-        paymentKey:
-          type: string
-          format: uuid
-          description: The key of the payment of this transaction; created at the confirm, the same on a repeat
         amount:
           type: number
           description: What the provider charges (a deposit, amount + fee) or pays out (a withdrawal, amount)
@@ -671,6 +798,19 @@ components:
           type: string
           description: A deposit only
           example: UKR
+
+    PendingTransaction:
+      type: object
+      description: A PENDING deposit or withdrawal with the fields its payment is created from
+      required: [userUid, type, transaction]
+      properties:
+        userUid:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/TransactionType"
+        transaction:
+          $ref: "#/components/schemas/TransactionConfirmResponse"
 
     TransactionStatusResponse:
       type: object
@@ -818,6 +958,12 @@ components:
                 error: INSUFFICIENT_FUNDS
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
                 details: []
+    ProviderPaymentMismatch:
+      description: PROVIDER_PAYMENT_MISMATCH - the transaction already keeps another id of the provider
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     NotCancellable:
       description: TRANSACTION_NOT_CANCELLABLE - the transaction is already finished
       content:

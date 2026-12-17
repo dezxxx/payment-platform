@@ -1,0 +1,51 @@
+@startuml sequence-payment-recovery
+title Recovery: a PENDING deposit or withdrawal without an outcome is finished without the client
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+participant "individuals-api\nPaymentRecoveryScheduler,\nTransactionService" as IA
+participant "transaction-service" as TS
+database "transaction DB\n(two shards)\ntransactions, wallets" as TDB
+participant "payment-service" as Pay
+database "payment-postgres\npayments" as PDB
+participant "fake-payment-provider" as Bank
+
+note across: When it is needed: payment-service was down or restarted during the confirm (no payment at all), the cancel failed,\nthe provider refused the payment on a later check, the notification of the provider never came
+
+loop every 30 s, the next run starts after the previous one ended
+    IA -> TS: POST /api/v1/transactions/pending/claim (service token)
+    TS -> TDB: each shard, one statement: PENDING deposits and withdrawals with next_check_at <= now,\nat most 20, FOR UPDATE SKIP LOCKED; check_attempts + 1, next_check_at = now + 2, 4, 8, 10, 10 … min
+    note right of TDB: the first check is due 1 minute after the confirm.\nThe pause is the lease: another instance does not get the row until then;\na crash → the row is due again after the pause
+    alt a shard is down
+        TS -> TS: ERROR; the transactions of the other shard are returned
+    else transaction-service is down
+        IA -> IA: WARN; the next run in 30 s
+    end
+    TS --> IA: [{userUid, type, transaction: the same fields as the confirm answer}]
+
+    loop each transaction, 4 at once; an error of one does not stop the others
+        IA -> Pay: POST /api/v1/payments with the same transactionUid
+        Pay -> PDB: the payment by transaction_uid first
+        alt no row: the payment was never created
+            Pay -> Bank: created now as in sequence-payment-create, transactionUid
+        end
+        alt the payment is PENDING
+            Pay --> IA: 201 (created) / 200 (repeat) with externalId
+            IA -> TS: provider-payment {externalId}; the transaction stays PENDING
+        else the payment is SUCCESS, the outcome event did not reach the transaction
+            Pay --> IA: 200 (repeat) SUCCESS
+            IA -> TS: POST /api/v1/transactions/{transactionId}/complete {externalId}, X-User-Uid
+            TS -> TDB: one DB transaction: UPDATE … SET COMPLETED WHERE status = 'PENDING';\n1 row: a deposit credits the wallet, INSERT outbox_events; 0 rows: nothing moves
+        else refused for sure: FAILED, 409 PAYMENT_METHOD_NOT_APPLICABLE, 502, 503 PROVIDER_UNAVAILABLE
+            Pay --> IA: the refusal
+            IA -> TS: POST /api/v1/transactions/{transactionId}/cancel, X-User-Uid
+            TS -> TDB: one DB transaction: UPDATE … SET FAILED WHERE status = 'PENDING';\n1 row: a withdrawal gets amount + fee back, INSERT outbox_events; 0 rows: 409 (conflict), nothing moves
+        else unknown: 202, 400, 401, 403, other 5xx, no answer
+            IA -> IA: WARN or ERROR; nothing is cancelled, the payment may exist
+        end
+        note right of IA: complete or cancel failed → WARN,\nthe transaction is taken again after its pause
+    end
+end
+
+note over IA, Bank: the money moves once: the status leaves PENDING in the same DB transaction as the balance, whoever comes first -\nthe outcome event, the recovery or a repeated confirm. The provider creates one operation per transactionUid
+@enduml

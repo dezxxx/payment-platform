@@ -380,13 +380,13 @@ services:
       OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
     # the JRE image has no curl or wget, only bash
     healthcheck:
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8089 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8087 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 300s
     ports:
-      - "${WEBHOOK_SERVICE_PORT}:8089"
+      - "${WEBHOOK_SERVICE_PORT}:8087"
 
   payment-postgres:
     image: ${POSTGRES_IMAGE}
@@ -436,7 +436,7 @@ services:
       PROVIDER_URL: http://fake-payment-provider:8086
       PROVIDER_MERCHANT_ID: ${PROVIDER_MERCHANT_ID}
       PROVIDER_SECRET_KEY: ${PROVIDER_SECRET_KEY}
-      WEBHOOK_PUBLIC_URL: http://webhook-service:8089
+      WEBHOOK_PUBLIC_URL: http://webhook-service:8087
       OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
     # the JRE image has no curl or wget, only bash
     healthcheck:

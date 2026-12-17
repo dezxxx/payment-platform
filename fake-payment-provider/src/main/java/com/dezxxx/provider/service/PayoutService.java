@@ -41,7 +41,8 @@ public class PayoutService {
         if (!created) {
             requireSameRequest(payout, request);
         }
-        log.info("Payout {} accepted, externalId={}, created={}", payout.getUid(), payout.getExternalId(), created);
+        log.info("Payout {} accepted, transactionUid={}, created={}",
+                payout.getUid(), payout.getTransactionUid(), created);
         return new AcceptedOperation<>(operationMapper.toPayoutDto(payout), created);
     }
 
@@ -64,7 +65,7 @@ public class PayoutService {
     }
 
     private Optional<Payout> findStored(Merchant merchant, PayoutRequestDto request) {
-        return payoutRepository.findByMerchantIdAndExternalId(merchant.getId(), request.getExternalId());
+        return payoutRepository.findByMerchantIdAndTransactionUid(merchant.getId(), request.getTransactionUid());
     }
 
     private boolean insertWithinLimit(Merchant merchant, PayoutRequestDto request) {
@@ -73,7 +74,7 @@ public class PayoutService {
     }
 
     private int insertIfAbsent(Merchant merchant, PayoutRequestDto request) {
-        return payoutRepository.insertIfAbsent(merchant.getId(), request.getExternalId(), request.getAmount(),
+        return payoutRepository.insertIfAbsent(merchant.getId(), request.getTransactionUid(), request.getAmount(),
                 request.getCurrency(), request.getNotificationUrl(),
                 operationMapper.metadataToJson(request.getMetadata()));
     }
@@ -81,7 +82,7 @@ public class PayoutService {
     private void requireSameRequest(Payout payout, PayoutRequestDto request) {
         if (!payout.hasSameTerms(request.getAmount(), request.getCurrency(),
                 request.getNotificationUrl(), request.getMetadata())) {
-            throw ProviderException.idempotencyConflict(request.getExternalId());
+            throw ProviderException.idempotencyConflict(request.getTransactionUid());
         }
     }
 }

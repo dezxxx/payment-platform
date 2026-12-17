@@ -15,7 +15,6 @@ import com.dezxxx.provider.scheduler.WebhookDeliveryScheduler;
 import com.dezxxx.provider.simulator.SimulatorScheduler;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -53,11 +52,12 @@ class WebhookDeliveryIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a finished deposit, when the delivery runs, then the merchant gets the stored payload signed with its webhook secret and the row is delivered")
+    @DisplayName("given a finished deposit, when the delivery runs, then the merchant gets the stored payload with its event id, the send time and the HMAC of \"timestamp.body\" by its webhook secret, and the row is delivered")
     void deliversSignedWebhook() {
         // given
         UUID id = finishedDeposit("order-100", depositRequest("order-100", "500.00", MethodEnum.CARD));
         String payload = jdbc.queryForObject("SELECT payload::text FROM webhooks", String.class);
+        String eventId = jdbc.queryForObject("SELECT event_id::text FROM webhooks", String.class);
         double deliveredBefore = counterValue("provider.webhook.delivery.attempts", "result", "delivered");
 
         // when
@@ -67,9 +67,11 @@ class WebhookDeliveryIT extends IntegrationTest {
         List<ReceivedWebhook> received = FAKE_WEBHOOK_RECEIVER.received();
         assertThat(received).hasSize(1);
         assertThat(received.getFirst().path()).isEqualTo("/webhook/transaction");
-        assertThat(received.getFirst().body()).isEqualTo(payload).contains(id.toString(), "SUCCESS", "order-100");
-        assertThat(received.getFirst().signature()).isEqualTo(
-                webhookSigner.sign(shop.getWebhookSecret(), payload.getBytes(StandardCharsets.UTF_8)));
+        assertThat(received.getFirst().body()).isEqualTo(payload)
+                .contains(id.toString(), "SUCCESS", "order-100", "PAYMENT", eventId);
+        long timestamp = Long.parseLong(received.getFirst().timestamp());
+        assertThat(received.getFirst().signature()).isEqualTo(webhookSigner.signTimestampedBody(
+                shop.getWebhookSecret(), timestamp, payload.getBytes(StandardCharsets.UTF_8)));
         Map<String, Object> row = jdbc.queryForMap("SELECT delivered, attempts, delivered_at IS NOT NULL AS stamped,"
                 + " last_error FROM webhooks");
         assertThat(row.get("delivered")).isEqualTo(true);
@@ -80,7 +82,7 @@ class WebhookDeliveryIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given the merchant answers 500, when the delivery runs, then the row stays undelivered with attempt 1, the error and the next try in 1 s; the next due run delivers it")
+    @DisplayName("given the merchant answers 500, when the delivery runs, then the row stays undelivered with attempt 1, the error and the next try in 10 s; the next due run delivers the same body with the same event id")
     void retriesAfterMerchantError() {
         // given
         finishedDeposit("order-100", depositRequest("order-100", "500.00", MethodEnum.CARD));
@@ -96,7 +98,7 @@ class WebhookDeliveryIT extends IntegrationTest {
         assertThat(row.get("delivered")).isEqualTo(false);
         assertThat(row.get("attempts")).isEqualTo(1);
         assertThat((String) row.get("last_error")).contains("500");
-        assertThat(nextAttempt(row)).isCloseTo(before.plusSeconds(1), within(1, ChronoUnit.SECONDS));
+        assertThat(nextAttempt(row)).isCloseTo(before.plusSeconds(10), within(1, ChronoUnit.SECONDS));
         assertThat(counterValue("provider.webhook.delivery.attempts", "result", "failed")).isEqualTo(failedBefore + 1);
 
         // when
@@ -105,7 +107,9 @@ class WebhookDeliveryIT extends IntegrationTest {
 
         // then
         assertThat(jdbc.queryForObject("SELECT attempts FROM webhooks WHERE delivered", Integer.class)).isEqualTo(2);
-        assertThat(FAKE_WEBHOOK_RECEIVER.received()).hasSize(2);
+        List<ReceivedWebhook> received = FAKE_WEBHOOK_RECEIVER.received();
+        assertThat(received).hasSize(2);
+        assertThat(received.get(1).body()).isEqualTo(received.get(0).body());
     }
 
     @ParameterizedTest
@@ -125,14 +129,14 @@ class WebhookDeliveryIT extends IntegrationTest {
         assertThat(row.get("delivered")).isEqualTo(false);
         assertThat(row.get("attempts")).isEqualTo(1);
         assertThat((String) row.get("last_error")).contains(String.valueOf(status), "/moved");
-        assertThat(nextAttempt(row)).isCloseTo(before.plusSeconds(1), within(1, ChronoUnit.SECONDS));
+        assertThat(nextAttempt(row)).isCloseTo(before.plusSeconds(10), within(1, ChronoUnit.SECONDS));
         assertThat(FAKE_WEBHOOK_RECEIVER.received()).extracting(ReceivedWebhook::path)
                 .containsExactly("/webhook/transaction");
     }
 
     @Test
-    @DisplayName("given 3 failed attempts, when the 4th fails, then the next try is in 8 s; after 20 attempts it is capped at 5 minutes")
-    void growsBackoffUpToCap() {
+    @DisplayName("given 3 failed attempts, when the 4th fails, then the next try is in 80 s; when the 5th fails, then the row stays undelivered with 5 attempts and the next run does not send it again")
+    void stopsAfterMaxAttempts() {
         // given
         finishedDeposit("order-100", depositRequest("order-100", "500.00", MethodEnum.CARD));
         jdbc.update("UPDATE webhooks SET attempts = 3");
@@ -143,17 +147,19 @@ class WebhookDeliveryIT extends IntegrationTest {
         delivery.deliverDueWebhooks();
 
         // then
-        assertThat(nextAttempt()).isCloseTo(before.plusSeconds(8), within(1, ChronoUnit.SECONDS));
-
-        // given
-        jdbc.update("UPDATE webhooks SET attempts = 20, next_attempt_at = now()");
+        assertThat(nextAttempt()).isCloseTo(before.plusSeconds(80), within(1, ChronoUnit.SECONDS));
 
         // when
-        before = Instant.now();
+        makeDue();
+        delivery.deliverDueWebhooks();
+        makeDue();
         delivery.deliverDueWebhooks();
 
         // then
-        assertThat(nextAttempt()).isCloseTo(before.plus(Duration.ofMinutes(5)), within(1, ChronoUnit.SECONDS));
+        Map<String, Object> row = jdbc.queryForMap("SELECT delivered, attempts FROM webhooks");
+        assertThat(row.get("delivered")).isEqualTo(false);
+        assertThat(row.get("attempts")).isEqualTo(5);
+        assertThat(FAKE_WEBHOOK_RECEIVER.received()).hasSize(2);
     }
 
     @Test
@@ -238,13 +244,13 @@ class WebhookDeliveryIT extends IntegrationTest {
         assertThat(oldestUndelivered()).isZero();
     }
 
-    private UUID finishedDeposit(String externalId, TransactionRequestDto request) {
+    private UUID finishedDeposit(String transactionUid, TransactionRequestDto request) {
         UUID id = asMerchant(shop).post().uri("/api/v1/transactions")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(request.externalId(externalId))
+                .body(request.transactionUid(transactionUid))
                 .exchange()
                 .expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
         moveTransactionCreatedAtBack(id, 4);
         simulator.finishDueOperations();
         return id;

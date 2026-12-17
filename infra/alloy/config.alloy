@@ -73,6 +73,27 @@ otelcol.receiver.otlp "default" {
   }
 
   output {
+    traces = [otelcol.processor.tail_sampling.default.input]
+  }
+}
+
+// the whole trace goes: the Spring Security spans of a health check carry no url of their own
+otelcol.processor.tail_sampling "default" {
+  decision_wait = "10s"
+
+  policy {
+    name = "all-but-actuator"
+    type = "string_attribute"
+
+    string_attribute {
+      key                    = "http.url"
+      values                 = ["^/actuator.*"]
+      enabled_regex_matching = true
+      invert_match           = true
+    }
+  }
+
+  output {
     traces = [otelcol.processor.batch.default.input]
   }
 }

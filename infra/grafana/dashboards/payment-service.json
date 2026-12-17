@@ -35,12 +35,58 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )[23]\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )4\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )5\\d\\d$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"payment-service\"}[1m]))",
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"payment-service\", uri!~\"/actuator.*\"}[1m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -72,7 +118,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"payment-service\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, method, uri) (rate(http_server_requests_seconds_bucket{job=\"payment-service\", uri!~\"/actuator.*\"}[5m])))",
           "legendFormat": "{{method}} {{uri}}"
         }
       ]
@@ -81,7 +127,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Provider calls per minute, by type and result",
-      "description": "accepted: the provider created the operation; rejected: it refused (limit, method); unknown: no answer after the retries, the transaction is cancelled.",
+      "description": "accepted: the provider holds the operation; rejected: it refused (limit, method); unreached: the call surely created nothing (no connection, breaker open); unknown: it may have created the operation, the payment stays NEW and is checked again, nothing is cancelled.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -99,12 +145,58 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (type, result) (increase(payment_created_total{job=\"payment-service\"}[1m]))",
+          "expr": "sum by (type, result) (increase(payment_provider_calls_total{job=\"payment-service\"}[1m]))",
           "legendFormat": "{{type}} {{result}}"
         }
       ]
@@ -113,7 +205,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Outcomes applied per minute, by type and status",
-      "description": "Payments that got SUCCESS or FAILED from payment.status.updated, once per payment.",
+      "description": "Payments that got SUCCESS or FAILED from the event payment.status.updated, or from a check at the provider when the notification did not come; once per payment.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -131,7 +223,53 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -144,8 +282,8 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Provider calls repeated, per minute",
-      "description": "A call without a result (no connection, 5xx, timeout) is sent again with the same externalId.",
+      "title": "Provider calls repeated and checks of unknown outcomes, per minute",
+      "description": "A call without a result (no connection, 5xx, timeout) is sent again with the same transactionUid.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -163,13 +301,79 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^repeats$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(SUCCESS|COMPLETED|accepted|delivered|done)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(PENDING|unknown|duplicate)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(FAILED|rejected|unreached|failed)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
           "refId": "A",
           "expr": "sum(increase(payment_provider_retry_total{job=\"payment-service\"}[1m]))",
           "legendFormat": "repeats"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (result) (increase(payment_reconcile_total{job=\"payment-service\"}[1m]))",
+          "legendFormat": "check {{result}}"
         }
       ]
     },
@@ -195,7 +399,83 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )closed$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )half_open$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(open|forced_open)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/ refused calls\\/s$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )(disabled|metrics_only)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -208,8 +488,8 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Payments stuck in NEW",
-      "description": "NEW after the threshold: the service died between writing the payment and the provider answer. The outcome event or a repeat with the same paymentKey moves it on.",
+      "title": "Payments NEW after 4 checks",
+      "description": "The provider did not give an answer about the creation yet. The checks go on every 10 minutes, the money stays reserved; support looks at the provider by transactionUid",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -227,7 +507,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -259,7 +555,23 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/.*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -328,7 +640,42 @@
             "fillOpacity": 10
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )used$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(^| )max$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
       },
       "targets": [
         {
@@ -391,7 +738,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(payment_created_total{job=\"payment-service\"}) or vector(0)",
+          "expr": "sum(payment_provider_calls_total{job=\"payment-service\"}) or vector(0)",
           "instant": true
         }
       ]
@@ -400,7 +747,7 @@
       "id": 12,
       "type": "stat",
       "title": "Outcomes applied",
-      "description": "Payments that got their outcome from the event.",
+      "description": "Payments that got their outcome from the event or from a check at the provider.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -453,7 +800,7 @@
       "id": 13,
       "type": "stat",
       "title": "Contradictions",
-      "description": "Each one is a case for support; the paymentKey is in the ERROR log.",
+      "description": "Each one is a case for support; the transactionUid is in the ERROR log.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

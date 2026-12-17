@@ -40,6 +40,8 @@ public enum ErrorCode {
 
     TRANSACTION_NOT_CANCELLABLE(HttpStatus.CONFLICT, "The transaction is already finished"),
 
+    PROVIDER_PAYMENT_MISMATCH(HttpStatus.CONFLICT, "The transaction already keeps another id of the provider"),
+
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not supported for this path"),
 
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Content type is not supported"),

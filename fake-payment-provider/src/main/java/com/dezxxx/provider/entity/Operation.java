@@ -40,7 +40,7 @@ public abstract class Operation {
     @JoinColumn(name = "merchant_id")
     private Merchant merchant;
 
-    private String externalId;
+    private String transactionUid;
 
     private BigDecimal amount;
 
@@ -60,7 +60,7 @@ public abstract class Operation {
     @UpdateTimestamp
     private Instant updatedAt;
 
-    // a repeat with the same externalId is accepted only with the same terms; 500 and 500.00 are the same amount
+    // a repeat with the same transactionUid is accepted only with the same terms; 500 and 500.00 are the same amount
     public boolean hasSameTerms(BigDecimal amount, String currency, String notificationUrl,
                                 Map<String, String> metadata) {
         return this.amount.compareTo(amount) == 0

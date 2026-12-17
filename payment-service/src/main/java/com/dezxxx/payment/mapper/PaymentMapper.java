@@ -29,12 +29,13 @@ public class PaymentMapper {
     public PaymentDto toPaymentDto(Payment payment) {
         return new PaymentDto()
                 .paymentId(payment.getPaymentId())
-                .paymentKey(payment.getPaymentKey())
+                .transactionUid(payment.getTransactionUid())
                 .type(PaymentTypeDto.valueOf(payment.getType().name()))
                 .status(PaymentStatusDto.valueOf(payment.getStatus().name()))
                 .amount(payment.getAmount())
                 .currencyCode(payment.getCurrencyCode())
                 .paymentMethodId(payment.getPaymentMethodUid())
+                .externalId(payment.getExternalId())
                 .failureReason(payment.getFailureReason())
                 .createdAt(utc(payment.getCreatedAt()))
                 .updatedAt(utc(payment.getUpdatedAt()));

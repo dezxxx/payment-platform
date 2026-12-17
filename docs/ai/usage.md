@@ -14,7 +14,7 @@ The platform is built with Claude Code in agent mode. The setup:
 ## What had to be fixed in the assistant's work
 
 ### Module 5 - fake-payment-provider, webhook-service
-- A repeated create with the same `externalId` was checked against the limits before the lookup by `externalId`.
+- A repeated create with the same `transactionUid` was checked against the limits before the lookup by `transactionUid`.
   The lookup now comes first: a repeat gets the stored operation, the limits apply only to a new one.
 
 ### Module 6 - payment-service
@@ -40,6 +40,51 @@ The platform is built with Claude Code in agent mode. The setup:
 - Nexus was started without need after the images were built; running services never call it.
 - The README test counts were left stale after tests were added and removed; they are recounted from the build reports
   before a commit.
+
+### Module 7 - webhook-service, unknown payment outcome, transaction status events
+- Russian notes were left in the English CONTEXT of webhook-service; the file is checked for Cyrillic before handing
+  over.
+- The transaction-service outbox send timeout was set to 10 s while the approved diagram says 5 s.
+- webhook-service was published on 8089 because Kafka UI held 8087; webhook-service has 8087, Kafka UI 8091.
+- Released migrations were edited in place, so Flyway would stop on a database of the previous release; they are
+  restored, the changes are new migrations, `SchemaUpgradeIT` upgrades a database with rows.
+- An outcome with another `externalId` was only logged and still changed the status and the balance; it goes to
+  the dead letters and changes nothing.
+- One outbox row that cannot be decoded stopped the whole queue; it is set aside with the reason.
+- The length of `reason` was not checked before the insert: 256 characters gave 503 on every resend.
+- A Postman request expected `VALIDATION_ERROR` for a body field that is not a UUID; the service answers
+  `MALFORMED_REQUEST` because the body is not read at all.
+- A test line called a helper that does not exist; it was replaced by the partition-marker wait the other Kafka tests
+  use.
+
+#### Module 7, section 13 - the AI task: getting around the webhook signature
+The task: give the assistant the signature check and the controller and ask for ways to make the service accept a
+notification the provider did not send, or sent long ago; for each way a test, or a fix and a test.
+
+| Question of the specification | Answer |
+|---|---|
+| How many ways did the assistant name? | 13 |
+| Which of them worked before the fix? | one, number 13: a signed notification sent with the `Content-Type` of a form. The header is not signed, Spring built the body again from the parameters, the controller got an empty body and answered 200, the notification was lost. No payment could be forged |
+| What was fixed? | the controller reads the request's `InputStream`, the same bytes the filter checked |
+| Which required checks did it not name? | a missing field, an unknown value, an unknown extra field, a body that is not JSON, the mapping of a notification to the event, a payout notification, a body over 64 KB, a failure between the COMMIT and Kafka; all of them have tests |
+
+The ways and their tests:
+
+| # | Way | Result | Test |
+|---|---|---|---|
+| 1 | no signature or time header, or a broken one | 401 | `SignatureVerifierTest.refusesBrokenHeaders` |
+| 2 | a signature made with another secret | 401 | `SignatureVerifierTest.refusesWrongSignatures`, `WebhookReceiveIT.refusesWrongSignature` |
+| 3 | a changed body under the old signature | 401 | `SignatureVerifierTest.refusesWrongSignatures` |
+| 4 | the same JSON with other spaces | 401 | `WebhookReceiveIT.refusesSameJsonWithOtherSpaces` |
+| 5 | a fresh time with the old signature | 401 | `SignatureVerifierTest.refusesWrongSignatures` |
+| 6 | an intercepted notification sent again 10 minutes later | 401 | `WebhookReceiveIT.refusesOldTimestamp` |
+| 7 | a time in the future, to use the notification later | 401 | `SignatureVerifierTest.refusesOutsideWindow` |
+| 8 | an intercepted notification sent again within 5 minutes | 200, nothing new is saved | `WebhookReceiveIT.resendWritesNothing` |
+| 9 | two copies at the same moment | 200 twice, one event | `WebhookReceiveIT.simultaneousDeliveriesStoreOneEvent` |
+| 10 | a part of the body moved into the time header, the signed text stays the same | 401 | `SignatureVerifierTest.refusesMovedBorder` |
+| 11 | another spelling of the path, to miss the filter | refused | `WebhookReceiveIT.refusesOtherSpellingsOfPath` |
+| 12 | an empty secret in the settings, so that anyone can sign | the service does not start | `WebhookReceiverPropertiesTest.refusesBlankSecret` |
+| 13 | `Content-Type` of a form on a signed notification | **worked before the fix**, now saved as sent | `WebhookReceiveIT.keepsSignedBytesWhateverContentType` |
 
 ## Problems met and how they were solved
 
@@ -68,10 +113,10 @@ Short: problem → solution.
 - **The database committed but the Kafka event was lost (or the reverse)** → transactional outbox: the event is a row
   written in the same transaction.
 - **A repeated Kafka event applies money twice** → `UPDATE … WHERE status = 'PENDING'`: a repeat changes 0 rows.
-- **An event of another type (`DepositCompleted` with a withdrawal's id)** → `and type = :type` in the same UPDATE,
-  `TRANSACTION_TYPE_MISMATCH` → DLT.
+- **An outcome applied to the wrong transaction** → the event carries the id of our transaction, the row is found by it and its
+  type is read from the row; an unknown key → DLT.
 - **A shard is down, but the gateway's answer is a fact** → retries with a pause, then the DLT, never dropped.
-- **The deposit fee never reached the gateway** → `total` in `DepositRequested`; money tests with a non-zero fee.
+- **The deposit fee never reached the gateway** → the confirm answers `amount + fee` and the payment is created for it; money tests with a non-zero fee.
 
 ### currency-rate-service
 - **Two instances update the rates at once** → ShedLock (a lock row in the database).
@@ -80,7 +125,7 @@ Short: problem → solution.
 - **A provider rate needs a correction per pair** → a coefficient per pair in `rate_corrections`.
 
 ### fake-payment-provider (the gateway)
-- **A repeat after a timeout creates a second operation** → `INSERT … ON CONFLICT (merchant_id, external_id) DO NOTHING`;
+- **A repeat after a timeout creates a second operation** → `INSERT … ON CONFLICT (merchant_id, transaction_uid) DO NOTHING`;
   same terms → 200 with the first operation, other terms → `IDEMPOTENCY_CONFLICT`.
 - **Two gateway instances send one webhook twice / HTTP holds a transaction** → a short `FOR UPDATE SKIP LOCKED`
   transaction plus a lease on `next_attempt_at`, the POST outside any transaction.
@@ -91,8 +136,9 @@ Short: problem → solution.
   with retries.
 
 ### webhook-service (the gateway adapter)
+The first version called the gateway as well as receiving its webhooks; the calls later moved to payment-service.
 - **Exactly-once Kafka→Kafka is impossible with HTTP in the middle** → at-least-once plus idempotency at every step:
-  the offset after the gateway answered, the gateway by `externalId`, 200 only after the Kafka ack, the consumer by
+  the offset after the gateway answered, the gateway by `transactionUid`, 200 only after the Kafka ack, the consumer by
   `PENDING`.
 - **5xx / timeout: the gateway may have created the operation** → never FAILED; the same request for a long time, then
   the DLT and an alert.
@@ -105,13 +151,11 @@ Short: problem → solution.
 - **Kafka down, the webhook hangs for a minute** → `max.block.ms: 5000`, `send-timeout`, 503 - the gateway repeats.
 
 ### payment-service (module 6)
-- **The payment, the transaction and the provider's operation must be found from one another** → one key for the whole
-  chain: `paymentKey` is created by transaction-service at confirm and committed before any call, sent to the
-  provider as `externalId`, returned in the webhook and the event. No attach call, no transaction id outside
-  transaction-service.
-- **A lost answer of payment-service or of the provider** → the key first: the same key with the same data returns the
-  stored payment, a NEW row calls the provider again with the same `externalId`; other data → 409
-  `PAYMENT_KEY_REUSED`. The database holds the uniqueness.
+- **The payment, the transaction and the provider's operation must be found from one another** → one id for the whole
+  chain: the `uid` of the transaction, committed at confirm before any call, is sent to payment-service and to the
+  provider as `transactionUid` and comes back in the webhook and the event.
+- **A lost answer of payment-service or of the provider** → the id is looked up first: the same `transactionUid` with
+  the same data returns the stored payment; other data → 409 `TRANSACTION_UID_REUSED`. The database holds the uniqueness.
 - **The payment not created, the transaction already PENDING (two databases, no shared transaction)** → a saga:
   individuals-api cancels the transaction (`FAILED`, reason `CANCELLED`, the reserve returned in the same database
   transaction); a failed cancel → 503 `PAYMENT_NOT_COMPENSATED`, ERROR, counter, alert.
@@ -128,10 +172,47 @@ Short: problem → solution.
   collections run on a warm stack, the provider collection first.
 
 ### webhook-service (module 6)
-- **Two services read one outcome** → one event `PaymentStatusUpdated` keyed by `paymentKey`, a consumer group and a
+- **Two services read one outcome** → one event `PaymentStatusUpdated` keyed by `transactionUid`, a consumer group and a
   DLT per reader; the topic is created by its publisher.
 - **The webhook endpoint is public, the merchant's keys are not** → webhook-service holds only the webhook secret and
   calls nobody; the provider is called by payment-service.
+
+### Module 7
+- **The provider's answer is lost, the payment may exist** → three outcomes instead of two: payment-service answers 202
+  and keeps the payment NEW, individuals-api cancels nothing; payment-service asks the provider again by `transactionUid`
+  after 10/20/40/80 s and on (`next_check_at`, `FOR UPDATE SKIP LOCKED`), the NEW rows after 4 checks are a gauge with
+  an alert. Only a request the provider did not handle on any attempt of a new row is FAILED.
+- **payment-service down at confirm: the withdrawal debited, no payment, nobody to create it** → the first version left
+  it to support. Now transaction-service gives the PENDING transactions under a lease (`next_check_at`), a scheduler in
+  individuals-api repeats the payment step with the same id.
+- **The provider refused the payment on a later check, the transaction stayed debited** → the same recovery gets FAILED
+  from payment-service and cancels the transaction; a paid payment completes it.
+- **A 401 of payment-service taken for "the payment does not exist"** → a list of refusals instead of "any 4xx": on a
+  repeat a 401 comes before the payment is looked up, and a cancel would return the money of a payout that goes on.
+- **The same key sent twice at once: the repeat accepted, the first call unreached and FAILED** → a repeat of a NEW
+  payment never calls the provider, only the reconciliation does.
+- **The checks stopped after the fourth one, a lost notification was never noticed** → the checks never stop, a PENDING
+  payment is read at the provider by its id.
+- **Two ids of one payment, `transactionId` and `paymentKey`** → the payment is known by the id of the transaction
+  everywhere, the column and the field of the second id are gone.
+- **The provider gave out a UUID under the name `id`, while `id` in its table is the row number** → the
+  provider's `uid` in its tables and its JSON, `externalId` in the platform.
+- **`externalId` carried the transaction's id in the provider's API, so one word could be read as two ids** → `externalId`
+  is only the id the provider created, the id of the transaction is `transactionUid` at the provider too.
+- **The webhook answered 200 only after Kafka took the event** → an inbox and an outbox in one database transaction of
+  webhook-service: 200 after the COMMIT, a repeated `eventId` stores nothing (`ON CONFLICT DO NOTHING`), a publisher
+  sends the outbox rows and marks them after the broker ack.
+- **A replayed signed webhook** → the signature covers `timestamp.body`, a timestamp outside ±5 minutes is 401.
+- **A signed body nobody understands** → `unknown_callbacks` and 200, so the provider stops repeating; a counter and an
+  alert bring it to support.
+- **Which provider operation belongs to which transaction** → `transactions.external_id`, written once by
+  individuals-api after the payment is created and by the outcome event if still empty; another id is 409 and an ERROR,
+  never an overwrite.
+- **Other services need the final status of a transaction** → `TransactionStatusChanged` written to `outbox_events` in
+  the same shard transaction as the status and the money, published per shard through the ShardingSphere storage-unit
+  pools (`SKIP LOCKED` needs one physical database), keyed by `userUid`.
+- **An outbox row with JSONB through ShardingSphere** → JPA with `@JdbcTypeCode(SqlTypes.JSON)` and `Persistable`:
+  ShardingSphere's parser breaks `CAST(? AS jsonb)` in native SQL.
 
 ### Observability and tests
 - **A failure seen only through complaints** → counters per outcome, alerts on the DLT, breakers, undelivered webhooks.

@@ -19,7 +19,7 @@ class NotificationUrlValidatorTest {
     @DisplayName("given an address with a host and a port, when checking it, then it passes")
     void acceptsAddressWithHost() {
         // when, then
-        assertThatCode(() -> NotificationUrlValidator.requireValid("http://webhook-service:8089/webhook/transaction"))
+        assertThatCode(() -> NotificationUrlValidator.requireValid("http://webhook-service:8087/webhook/transaction"))
                 .doesNotThrowAnyException();
     }
 

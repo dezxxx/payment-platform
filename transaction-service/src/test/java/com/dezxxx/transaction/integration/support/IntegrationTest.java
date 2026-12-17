@@ -173,24 +173,39 @@ public abstract class IntegrationTest {
                 .exchange();
     }
 
-    // as webhook-collector-service publishes it: key paymentKey
-    protected void paymentStatusUpdated(UUID paymentKey, PaymentOutcome outcome, String reason) throws Exception {
-        paymentStatusUpdated(paymentKey.toString(), paymentKey, outcome, reason);
+    // as webhook-service publishes it, key transactionUid
+    protected void paymentStatusUpdated(UUID transactionId, PaymentOutcome outcome, String reason) throws Exception {
+        paymentStatusUpdated(transactionId.toString(), transactionId, outcome, reason);
     }
 
     // another Kafka key puts the event into the partition of that key: a marker behind an earlier event
-    protected void paymentStatusUpdated(String kafkaKey, UUID paymentKey, PaymentOutcome outcome, String reason)
+    protected void paymentStatusUpdated(String kafkaKey, UUID transactionId, PaymentOutcome outcome, String reason)
             throws Exception {
+        paymentStatusUpdated(kafkaKey, transactionId, outcome, reason, null);
+    }
+
+    protected void paymentStatusUpdated(String kafkaKey, UUID transactionId, PaymentOutcome outcome, String reason,
+                                        UUID externalId) throws Exception {
         PaymentStatusUpdated event = PaymentStatusUpdated.newBuilder()
                 .setEventId(UUID.randomUUID())
-                .setPaymentKey(paymentKey)
-                .setProviderPaymentId(null)
+                .setTransactionUid(transactionId)
+                .setExternalId(externalId)
                 .setStatus(outcome)
                 .setReason(reason)
                 .setOccurredAt(Instant.now())
                 .build();
         kafkaTemplate.send(EventTopics.PAYMENT_STATUS_UPDATED, kafkaKey, event)
                 .get(KAFKA_WAIT.toSeconds(), TimeUnit.SECONDS);
+    }
+
+    protected RestTestClient.ResponseSpec providerPayment(UUID user, UUID transactionId, UUID externalId) {
+        return post(user, "/api/v1/transactions/" + transactionId + "/provider-payment",
+                Map.of("externalId", externalId.toString()));
+    }
+
+    protected UUID storedExternalId(UUID transactionId, UUID user) {
+        return jdbc.queryForObject("SELECT external_id FROM transactions WHERE uid = ? AND user_uid = ?",
+                UUID.class, transactionId, user);
     }
 
     protected TransactionConfirmResponseDto ok(RestTestClient.ResponseSpec confirm) {

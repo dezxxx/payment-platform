@@ -55,11 +55,11 @@ class TransactionRestIT extends IntegrationTest {
         assertThat(created.getStatus().getValue()).isEqualTo("PENDING");
         assertThat(created.getMerchantId()).isEqualTo(shop1.getMerchantId());
         assertThat(created.getAmount()).isEqualByComparingTo("500.00");
-        assertThat(created.getExternalId()).isEqualTo("order-100");
+        assertThat(created.getTransactionUid()).isEqualTo("order-100");
         Map<String, Object> row = jdbc.queryForMap(
-                "SELECT external_id, amount, currency, method, status, description, notification_url,"
-                        + " metadata ->> 'userId' AS user_id FROM transactions WHERE uid = ?", created.getId());
-        assertThat(row.get("external_id")).isEqualTo("order-100");
+                "SELECT transaction_uid, amount, currency, method, status, description, notification_url,"
+                        + " metadata ->> 'userId' AS user_id FROM transactions WHERE uid = ?", created.getUid());
+        assertThat(row.get("transaction_uid")).isEqualTo("order-100");
         assertThat((BigDecimal) row.get("amount")).isEqualByComparingTo("500.00");
         assertThat(row.get("currency")).isEqualTo("USD");
         assertThat(row.get("method")).isEqualTo("CARD");
@@ -79,7 +79,7 @@ class TransactionRestIT extends IntegrationTest {
 
         // then
         String metadata = jdbc.queryForObject("SELECT metadata::text FROM transactions WHERE uid = ?",
-                String.class, created.getId());
+                String.class, created.getUid());
         assertThat(metadata).isEqualTo("{}");
         create(shop1, depositRequest("order-100", "10.00", MethodEnum.CARD)).expectStatus().isOk();
     }
@@ -90,14 +90,14 @@ class TransactionRestIT extends IntegrationTest {
         // given
         TransactionRequestDto request = depositRequest("order-100", "500.00", MethodEnum.CARD).metadata(Map.of("userId", "u"));
         UUID id = create(shop1, request).expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
 
         // when
         TransactionDto repeated = create(shop1, request).expectStatus().isOk()
                 .expectBody(TransactionDto.class).returnResult().getResponseBody();
 
         // then
-        assertThat(repeated.getId()).isEqualTo(id);
+        assertThat(repeated.getUid()).isEqualTo(id);
         assertThat(countTransactions()).isEqualTo(1);
     }
 
@@ -113,8 +113,8 @@ class TransactionRestIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given a created deposit, when the same externalId comes with another amount, method, description or metadata, then 400 IDEMPOTENCY_CONFLICT and the row is unchanged")
-    void refusesSameExternalIdWithOtherTerms() {
+    @DisplayName("given a created deposit, when the same transactionUid comes with another amount, method, description or metadata, then 400 IDEMPOTENCY_CONFLICT and the row is unchanged")
+    void refusesSameTransactionUidWithOtherTerms() {
         // given
         create(shop1, depositRequest("order-100", "500.00", MethodEnum.CARD).description("a").metadata(Map.of("k", "v")))
                 .expectStatus().isCreated();
@@ -130,7 +130,7 @@ class TransactionRestIT extends IntegrationTest {
                         .expectStatus().isBadRequest()
                         .expectBody()
                         .jsonPath("$.error").isEqualTo("IDEMPOTENCY_CONFLICT")
-                        .jsonPath("$.message").isEqualTo("externalId order-100 is already used with other data"));
+                        .jsonPath("$.message").isEqualTo("transactionUid order-100 is already used with other data"));
         BigDecimal stored = jdbc.queryForObject("SELECT amount FROM transactions", BigDecimal.class);
         assertThat(stored).isEqualByComparingTo("500.00");
         assertThat(countTransactions()).isEqualTo(1);
@@ -142,7 +142,7 @@ class TransactionRestIT extends IntegrationTest {
         // given
         TransactionRequestDto request = depositRequest("order-100", "9000.00", MethodEnum.CARD);
         UUID id = create(shop1, request).expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
         jdbc.update("UPDATE transactions SET amount = 20000.00 WHERE uid = ?", id);
 
         // when
@@ -151,13 +151,13 @@ class TransactionRestIT extends IntegrationTest {
                 .expectBody(TransactionDto.class).returnResult().getResponseBody();
 
         // then
-        assertThat(repeated.getId()).isEqualTo(id);
+        assertThat(repeated.getUid()).isEqualTo(id);
         assertThat(repeated.getAmount()).isEqualByComparingTo("20000.00");
         assertThat(countTransactions()).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("given a stored deposit, when its externalId comes with another amount over the limit, then 400 IDEMPOTENCY_CONFLICT, not LIMIT_EXCEEDED: the number is taken")
+    @DisplayName("given a stored deposit, when its transactionUid comes with another amount over the limit, then 400 IDEMPOTENCY_CONFLICT, not LIMIT_EXCEEDED: the number is taken")
     void reportsConflictBeforeLimit() {
         // given
         create(shop1, depositRequest("order-100", "500.00", MethodEnum.CARD)).expectStatus().isCreated();
@@ -200,8 +200,8 @@ class TransactionRestIT extends IntegrationTest {
     }
 
     @Test
-    @DisplayName("given shop-1 has order-100, when shop-2 sends its own order-100, then 201: externalId is unique per merchant")
-    void acceptsSameExternalIdOfAnotherMerchant() {
+    @DisplayName("given shop-1 has order-100, when shop-2 sends its own order-100, then 201: transactionUid is unique per merchant")
+    void acceptsSameTransactionUidOfAnotherMerchant() {
         // given
         create(shop1, depositRequest("order-100", "500.00", MethodEnum.CARD)).expectStatus().isCreated();
 
@@ -265,7 +265,7 @@ class TransactionRestIT extends IntegrationTest {
                 "notificationUrl:", depositRequest("order-103", "1.00", MethodEnum.CARD).notificationUrl("not-a-url"),
                 "notificationUrl: size", depositRequest("order-104", "1.00", MethodEnum.CARD)
                         .notificationUrl("http://merchant/" + "a".repeat(2040)),
-                "externalId:", depositRequest("", "1.00", MethodEnum.CARD),
+                "transactionUid:", depositRequest("", "1.00", MethodEnum.CARD),
                 "metadata:", depositRequest("order-106", "1.00", MethodEnum.CARD).metadata(metadataWithKeys(21)));
 
         // when, then
@@ -281,7 +281,7 @@ class TransactionRestIT extends IntegrationTest {
     @DisplayName("given a body that is not JSON or has an unknown method, when creating a deposit, then 400 VALIDATION_ERROR")
     void refusesUnreadableBody() {
         // when, then
-        List.of("{not json", "{\"externalId\":\"o\",\"amount\":1,\"currency\":\"USD\",\"method\":\"CASH\","
+        List.of("{not json", "{\"transactionUid\":\"o\",\"amount\":1,\"currency\":\"USD\",\"method\":\"CASH\","
                         + "\"notificationUrl\":\"http://m/w\"}")
                 .forEach(body -> asMerchant(shop1).post().uri("/api/v1/transactions")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -310,15 +310,15 @@ class TransactionRestIT extends IntegrationTest {
     void showsDepositOnlyToItsMerchant() {
         // given
         UUID id = create(shop1, depositRequest("order-100", "500.00", MethodEnum.CARD)).expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
 
         // when, then
         asMerchant(shop1).get().uri("/api/v1/transactions/{id}", id)
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.id").isEqualTo(id.toString())
-                .jsonPath("$.externalId").isEqualTo("order-100");
+                .jsonPath("$.uid").isEqualTo(id.toString())
+                .jsonPath("$.transactionUid").isEqualTo("order-100");
         asMerchant(shop2).get().uri("/api/v1/transactions/{id}", id)
                 .exchange()
                 .expectStatus().isNotFound()
@@ -353,7 +353,7 @@ class TransactionRestIT extends IntegrationTest {
         List<TransactionDto> page = listTransactions(asMerchant(shop1), "/api/v1/transactions");
 
         // then
-        assertThat(page).extracting(TransactionDto::getId).containsExactly(newer, older);
+        assertThat(page).extracting(TransactionDto::getUid).containsExactly(newer, older);
     }
 
     @Test
@@ -369,7 +369,7 @@ class TransactionRestIT extends IntegrationTest {
                 "/api/v1/transactions?start_date=2026-11-02T10:00:00Z&end_date=2026-11-03T10:00:00Z");
 
         // then
-        assertThat(page).extracting(TransactionDto::getId).containsExactly(third, second);
+        assertThat(page).extracting(TransactionDto::getUid).containsExactly(third, second);
     }
 
     @Test
@@ -381,9 +381,9 @@ class TransactionRestIT extends IntegrationTest {
 
         // when, then
         assertThat(listTransactions(asMerchant(shop1), "/api/v1/transactions?start_date=2026-11-02T00:00:00Z"))
-                .extracting(TransactionDto::getId).containsExactly(second);
+                .extracting(TransactionDto::getUid).containsExactly(second);
         assertThat(listTransactions(asMerchant(shop1), "/api/v1/transactions?end_date=2026-11-02T00:00:00Z"))
-                .extracting(TransactionDto::getId).containsExactly(first);
+                .extracting(TransactionDto::getUid).containsExactly(first);
     }
 
     @Test
@@ -396,9 +396,9 @@ class TransactionRestIT extends IntegrationTest {
 
         // when, then
         assertThat(listTransactions(asMerchant(shop1), "/api/v1/transactions?page=0&size=2"))
-                .extracting(TransactionDto::getId).containsExactly(third, second);
+                .extracting(TransactionDto::getUid).containsExactly(third, second);
         assertThat(listTransactions(asMerchant(shop1), "/api/v1/transactions?page=1&size=2"))
-                .extracting(TransactionDto::getId).containsExactly(first);
+                .extracting(TransactionDto::getUid).containsExactly(first);
     }
 
     @Test
@@ -432,9 +432,9 @@ class TransactionRestIT extends IntegrationTest {
                 .exchange();
     }
 
-    private UUID createWithCreatedAt(MerchantCredentialsDto merchant, String externalId, String createdAt) {
-        UUID id = create(merchant, depositRequest(externalId, "10.00", MethodEnum.CARD)).expectStatus().isCreated()
-                .expectBody(TransactionDto.class).returnResult().getResponseBody().getId();
+    private UUID createWithCreatedAt(MerchantCredentialsDto merchant, String transactionUid, String createdAt) {
+        UUID id = create(merchant, depositRequest(transactionUid, "10.00", MethodEnum.CARD)).expectStatus().isCreated()
+                .expectBody(TransactionDto.class).returnResult().getResponseBody().getUid();
         jdbc.update("UPDATE transactions SET created_at = ? WHERE uid = ?", OffsetDateTime.parse(createdAt), id);
         return id;
     }

@@ -81,11 +81,10 @@ class TransactionMapperTest {
     }
 
     @Test
-    @DisplayName("given a deposit confirmed with a key, when mapping the confirm answer, then the key, the amount for the"
+    @DisplayName("given a deposit confirmed, when mapping the confirm answer, then its id, the amount for the"
             + " provider and the currency, the method and the country from the offer")
     void mapsPaymentConfirmAnswer() {
         // given
-        UUID paymentKey = UUID.fromString("0b6f4d2e-1c3a-4e5f-8a9b-0c1d2e3f4a5b");
         UUID card = UUID.fromString("00000000-0000-0000-0000-000000000002");
         OfferTerms terms = new OfferTerms(UUID.randomUUID(), USER_UID, TransactionPaymentType.DEPOSIT, WALLET_UID,
                 null, new BigDecimal("100.00"), new BigDecimal("2.50"), null, null, "UAH", card, "UKR",
@@ -93,11 +92,10 @@ class TransactionMapperTest {
 
         // when
         TransactionConfirmResponseDto answer = transactionMapper.toPaymentConfirmResponse(TRANSACTION_UID,
-                TransactionStatus.PENDING, paymentKey, new BigDecimal("102.50"), terms);
+                TransactionStatus.PENDING, new BigDecimal("102.50"), terms);
 
         // then
         assertThat(answer.getTransactionId()).isEqualTo(TRANSACTION_UID);
-        assertThat(answer.getPaymentKey()).isEqualTo(paymentKey);
         assertThat(answer.getAmount()).isEqualByComparingTo("102.50");
         assertThat(answer.getCurrencyCode()).isEqualTo("UAH");
         assertThat(answer.getPaymentMethodId()).isEqualTo(card);

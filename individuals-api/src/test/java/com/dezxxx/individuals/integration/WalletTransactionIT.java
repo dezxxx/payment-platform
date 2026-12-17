@@ -182,14 +182,14 @@ class WalletTransactionIT extends IntegrationTest {
             + " the token")
     void offerTokenGoesToTransactionService() {
         // given
-        TRANSACTION_SERVICE.answer(200, ("{\"transactionId\":\"%s\",\"status\":\"PENDING\",\"paymentKey\":\"%s\",\"amount\":50.00,"
-                + "\"currencyCode\":\"UAH\"}").formatted(WALLET_UID, UUID.randomUUID()));
+        TRANSACTION_SERVICE.answer(200, ("{\"transactionId\":\"%s\",\"status\":\"PENDING\",\"amount\":50.00,"
+                + "\"currencyCode\":\"UAH\"}").formatted(WALLET_UID));
 
         // when
         confirmWithdrawal().expectStatus().isOk();
 
-        // then
-        Received sent = onlyCall();
+        // then: the confirm goes first, the provider's id is kept after it
+        Received sent = TRANSACTION_SERVICE.received().getFirst();
         assertThat(sent.uri()).isEqualTo(WITHDRAWAL_CONFIRM);
         assertThat(sent.userUid()).isEqualTo(PERSON_SERVICE.userUid().toString());
         assertThat(sent.body()).isEqualTo("{\"offerToken\":\"" + OFFER_TOKEN + "\"}");

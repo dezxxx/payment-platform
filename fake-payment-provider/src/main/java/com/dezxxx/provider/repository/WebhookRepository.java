@@ -14,12 +14,12 @@ public interface WebhookRepository extends JpaRepository<Webhook, Long> {
 
     @Query(value = """
             SELECT * FROM webhooks
-            WHERE direction = 'OUTBOUND' AND delivered = false AND next_attempt_at <= now()
+            WHERE direction = 'OUTBOUND' AND delivered = false AND attempts < :maxAttempts AND next_attempt_at <= now()
             ORDER BY next_attempt_at
             LIMIT :limit
             FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
-    List<Webhook> lockDueOutbound(int limit);
+    List<Webhook> lockDueOutbound(int limit, int maxAttempts);
 
     @Query("""
             SELECT min(w.createdAt) FROM Webhook w

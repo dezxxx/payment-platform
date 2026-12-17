@@ -20,8 +20,8 @@ public class ProviderException extends RuntimeException {
         this.errorCode = errorCode;
     }
 
-    public static ProviderException idempotencyConflict(String externalId) {
+    public static ProviderException idempotencyConflict(String transactionUid) {
         return new ProviderException(ErrorCode.IDEMPOTENCY_CONFLICT,
-                "externalId " + externalId + " is already used with other data");
+                "transactionUid " + transactionUid + " is already used with other data");
     }
 }
