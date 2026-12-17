@@ -1,0 +1,53 @@
+@startuml sequence-notifications
+title The user's notifications: list and status
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+actor "Client" as Client
+participant "individuals-api" as IA
+box "notification-service" #F5F9FF
+    participant "NotificationService" as Svc
+    database "notification-postgres" as DB
+end box
+
+note across: individuals-api without a valid client token: 401 (unknown caller).\nnotification-service lets in only the service token of individuals-api with the realm role SERVICE: otherwise 401 / 403, nothing is read or written
+
+== GET /api/v1/notifications/{userUid} ==
+Client -> IA: GET /api/v1/notifications/{userUid}?page=0&size=20
+alt userUid is not a UUID, page < 0, size < 1 or above 100
+    IA --> Client: 400 (bad request)
+else userUid is not the user_uid of the token
+    IA --> Client: 404 (not found or not yours); notification-service is not called
+else own
+    IA -> Svc: GET /api/v1/notifications/{userUid}?page&size, service token
+    Svc -> DB: SELECT … WHERE user_uid = :userUid\nORDER BY created_at DESC, id DESC LIMIT … OFFSET …
+    alt found or empty
+        Svc --> IA: 200 (success) list: id, subject, message, status, createdBy, createdAt, modifiedAt
+        IA --> Client: 200 (success) the same list, [] when empty; the email address is never in it
+    else 5xx, timeout, open breaker
+        IA --> Client: 503 (temporarily unavailable) DEPENDENCY_UNAVAILABLE
+    end
+end
+
+== PATCH /api/v1/notifications/{id}/status ==
+Client -> IA: PATCH /api/v1/notifications/{id}/status {"status": "COMPLETED"}
+alt status is not COMPLETED, or id is not a number
+    IA --> Client: 400 (bad request)
+else
+    IA -> Svc: PATCH …/{id}/status, X-User-Uid = user_uid of the token, service token
+    group one DB transaction
+        Svc -> DB: UPDATE notifications SET notification_status = 'COMPLETED', modified_at = now\nWHERE id = :id AND user_uid = :userUid AND notification_status = 'NEW'
+        Svc -> DB: SELECT … WHERE id = :id AND user_uid = :userUid
+        Svc -> DB: COMMIT
+    end
+    alt found: changed now, or COMPLETED already (a repeat)
+        Svc --> IA: 200 (success) the notification, COMPLETED
+        IA --> Client: 200 (success)
+    else no row: unknown id or another user's
+        Svc --> IA: 404 (not found or not yours) NOTIFICATION_NOT_FOUND
+        IA --> Client: 404 (not found or not yours), the same for both cases
+    else 5xx, timeout, open breaker
+        IA --> Client: 503 (temporarily unavailable); the client may repeat, the result is the same
+    end
+end
+@enduml

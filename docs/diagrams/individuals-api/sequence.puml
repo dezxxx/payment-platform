@@ -1,5 +1,5 @@
 @startuml sequence
-title individuals-api - registration and its compensation
+title individuals-api - registration, its compensation and its confirmation
 
 autonumber
 skinparam shadowing false
@@ -92,6 +92,21 @@ alt the client closed the connection during the Keycloak steps
   note right of Svc : a failed roll-back is logged at ERROR with user_uid;\na cancel while person-service creates the individual\nleaves it to support (its user_uid is not known yet)
 end
 
+group the registration is complete: nothing below is rolled back
+  Svc -> PCl : confirmRegistration(user_uid)
+  activate PCl
+  PCl -> Per : POST /api/v1/individuals/confirm-registration/{user_uid}\n+ Authorization: Bearer service token; 3 s for an answer
+  note right of Per : the first confirmation writes the event UserRegistered,\na repeat writes nothing (sequence-confirm-registration of person-service)
+  alt 204 (success, no body), also for a repeat
+    Per --> PCl : 204
+  else 5xx, timeout, open breaker
+    PCl -> Per : the same request again, 2 repeats with a 1 s pause
+    PCl --> Svc : still no answer: ERROR with user_uid,\nthe registration goes on; support repeats the confirmation
+  end
+  deactivate PCl
+  note right of Svc : a client that disconnects here does not stop the confirmation
+end
+
 Svc -> Tok : issueTokens
 Tok -> KCl : login
 KCl -> Kc : POST /realms/REALM/protocol/openid-connect/token
@@ -100,7 +115,11 @@ KCl --> Tok : tokens
 Tok --> Svc : TokenResponseDto + user_uid from the token
 Svc --> Ctl : TokenResponseDto
 deactivate Svc
-Ctl --> Client : 201 with tokens and user_uid
+alt tokens issued
+  Ctl --> Client : 201 (created) with tokens and user_uid
+else the login failed
+  Ctl --> Client : 503 (service unavailable); the user is registered,\nlogs in later, the welcome email is sent anyway
+end
 deactivate Ctl
 
 note over Svc, Kc

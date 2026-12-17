@@ -1,0 +1,67 @@
+@startuml sequence-confirm-registration
+title person-service - confirm a registration, UserRegistered through the outbox
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+participant "individuals-api" as IA
+box "person-service" #F5F9FF
+    participant "IndividualService" as Svc
+    participant "OutboxEventPublisher\n@Scheduled every 1 s" as Pub
+    database "PostgreSQL\nindividuals, outbox_events" as DB
+end box
+queue "Kafka\nuser.registered" as Kafka
+
+note across: Every request first passes the service-token check (sequence-service-token)
+
+== the confirmation ==
+IA -> Svc: POST /api/v1/individuals/confirm-registration/{id}
+group one DB transaction
+    Svc -> DB: SELECT the active individual with its user
+    alt not found or ARCHIVED
+        Svc --> IA: 404 (not found) INDIVIDUAL_NOT_FOUND; nothing is written
+    else found
+        Svc -> DB: UPDATE individuals SET registration_completed_at = now\nWHERE id = :id AND registration_completed_at IS NULL
+        note right of DB: two requests at once: the second waits for the lock on the individuals row,\nthen sees registration_completed_at filled and gets 0 rows
+        alt 1 row
+            Svc -> DB: INSERT outbox_events (uid = eventId, event_key = userUid,\npayload: UserRegistered with the email of the profile, traceparent)
+            note right of DB: traceparent: the trace starts in individuals-api with the registration request,\ncomes here with the HTTP call, and the row keeps it until the send
+        else 0 rows: confirmed already
+            Svc -> Svc: INFO, no second event
+        end
+        Svc -> DB: COMMIT
+        Svc --> IA: 204 (success, no body), the same for a repeat
+    end
+end
+note right of IA: a database error → ROLLBACK of both writes, 500 (server error): individuals-api repeats
+
+== the send ==
+loop every second
+    group one DB transaction
+        Pub -> DB: SELECT … FROM outbox_events WHERE sent_at IS NULL AND failed_at IS NULL\nORDER BY created_at LIMIT n FOR UPDATE SKIP LOCKED
+        loop each row, in order
+            alt the payload cannot be read
+                Pub -> DB: UPDATE failed_at = now, failure_reason
+                Pub -> Pub: ERROR with eventId and userUid; go on with the next row
+            else read
+                Pub -> Kafka: send UserRegistered (Avro), key = userUid, header traceparent
+                alt the broker acknowledged
+                    Pub -> DB: UPDATE sent_at = now
+                else no ack (Kafka down, send timeout)
+                    Pub -> Pub: stop the batch; ERROR with eventId and userUid
+                    note right of Pub: sent_at stays NULL: the row goes again next second, with the same eventId
+                end
+            end
+        end
+        Pub -> DB: COMMIT
+    end
+end
+
+note over IA, Kafka
+  registration_completed_at NULL for more than 10 minutes: person.registration.unconfirmed (gauge) → alert.
+  Support looks the account up in Keycloak by user_uid: found → repeats the confirmation by the same id,
+  not found → compensate-registration.
+  person-service stopped before the ack or before the COMMIT: sent_at stays NULL, after the restart the row goes again
+  with the same eventId; notification-service finds the repeat by it.
+  outbox.unsent (gauge) grows while Kafka is down → alert; outbox.failed (gauge) → alert.
+end note
+@enduml

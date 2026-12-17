@@ -1,0 +1,55 @@
+@startuml sequence-registration
+title A completed registration: confirmation, event, notification, welcome email
+skinparam maxMessageSize 300
+skinparam responseMessageBelowArrow true
+
+participant "individuals-api" as IA
+box "person-service" #F5F9FF
+    participant "person-service" as PS
+    database "person DB\nindividuals, outbox_events" as PDB
+end box
+queue "Kafka\nuser.registered" as Kafka
+box "notification-service" #F5FFF7
+    participant "notification-service" as NS
+    database "notification DB\nnotifications, email_outbox" as NDB
+end box
+participant "Mail server\n(Mailpit on the stand)" as Mail
+
+note over IA: the profile is in person-service, the account with its password and role is in Keycloak\n(sequence of individuals-api). A registration that was rolled back never comes here:\nno event, no notification, no email
+
+== the confirmation ==
+loop up to 3 attempts, 3 s for an answer, 1 s pause, always the same userUid
+    IA -> PS: POST /api/v1/individuals/confirm-registration/{userUid}
+    PS -> PDB: one DB transaction: registration_completed_at = now, only if it is NULL;\n1 row → INSERT outbox_events (UserRegistered); 0 rows, a repeat → no second event
+    PS --> IA: 204 (success, no body)
+end
+opt no answer after the last attempt, or individuals-api stopped before the confirmation
+    note over IA, PDB: the registration is not rolled back. registration_completed_at stays NULL → alert → support:\nthe account is in Keycloak → the same request again; no account → compensate-registration
+end
+
+== the event ==
+loop every second, until sent_at is set
+    PS -> Kafka: UserRegistered {eventId, userUid, email, occurredAt}, key = userUid
+    alt Kafka acknowledged
+        PS -> PDB: sent_at = now
+    else Kafka is down, or person-service stopped
+        PS -> PS: sent_at stays NULL: the same row goes again with the same eventId
+    end
+end
+
+== the notification and the email ==
+Kafka -> NS: UserRegistered
+NS -> NDB: one DB transaction: INSERT notifications (status NEW) + email_outbox;\na repeated eventId → nothing new
+NS --> Kafka: offset after the COMMIT
+loop until sent_at or failed_at is set
+    NS -> Mail: the welcome email
+    alt accepted
+        NS -> NDB: sent_at = now; the status of the notification stays NEW
+    else temporary failure
+        NS -> NDB: next_attempt_at = now + 1 minute
+    else the address is refused, or 24 hours have passed
+        NS -> NDB: failed_at = now, failure_reason → alert → support
+    end
+end
+note over PS, Mail: details: sequence-confirm-registration of person-service,\nsequence-event-consume and sequence-email-send of notification-service
+@enduml

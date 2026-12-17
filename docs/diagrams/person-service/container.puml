@@ -6,12 +6,16 @@ title person-service - container diagram (C4, level 2)
 Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "Orchestrator: registers individuals, calls person-service")
 
 System_Boundary(ps, "person-service") {
-    Container(app, "person-service", "Spring Boot MVC, Java 25", "Stores and changes individuals: individual + user + address")
-    ContainerDb(db, "PostgreSQL", "schemas person, person_history", "Individuals data and Envers audit")
+    Container(app, "person-service", "Spring Boot MVC, Java 25", "Stores and changes individuals: individual + user + address; a confirmed registration goes to user.registered through the outbox")
+    ContainerDb(db, "PostgreSQL", "schemas person, person_history", "Individuals data with outbox_events, Envers audit")
 }
 
+Container_Ext(kafka, "Kafka", "event broker, Avro", "user.registered")
+Container_Ext(schemaRegistry, "Schema Registry", "Confluent", "Avro schema of UserRegistered")
+Container_Ext(notificationService, "notification-service", "Spring Boot MVC", "Stores the notification, sends the welcome email")
+
 Container_Ext(keycloak, "Keycloak", "identity provider", "Issues the service token of individuals-api, realm signing keys (JWKS)")
-Container_Ext(nexus, "Nexus", "Maven repository", "Holds person-service-client")
+Container_Ext(nexus, "Nexus", "Maven repository", "Holds person-service-client and event-contracts")
 Container_Ext(prometheus, "Prometheus", "metrics", "Scrapes /actuator/prometheus")
 Container_Ext(alloy, "Alloy", "telemetry agent", "Receives traces, reads logs")
 Container_Ext(tempo, "Tempo", "traces", "Stores traces")
@@ -22,7 +26,10 @@ Rel(individualsApi, keycloak, "service token of its own client", "client_credent
 Rel(individualsApi, app, "REST /api/v1/individuals", "person-service-client, Bearer service token")
 Rel(app, keycloak, "realm keys to check the service token", "JWKS, cached")
 Rel(app, db, "reads and writes", "JPA, Flyway")
-Rel(app, nexus, "build publishes the client", "Gradle")
+Rel(app, kafka, "UserRegistered (key userUid) from the outbox", "Avro, waits for the broker ack")
+Rel(app, schemaRegistry, "registers the schema", "HTTP")
+Rel(kafka, notificationService, "UserRegistered", "own consumer group")
+Rel(app, nexus, "build publishes the client, imports event-contracts", "Gradle")
 Rel(nexus, individualsApi, "imports the client", "Maven")
 Rel(prometheus, app, "scrapes metrics", "HTTP")
 Rel(app, alloy, "traces and JSON logs", "OTLP, stdout")

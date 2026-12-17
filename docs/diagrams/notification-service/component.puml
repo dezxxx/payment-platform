@@ -1,0 +1,48 @@
+@startuml component
+!include <C4/C4_Component>
+
+title notification-service - component diagram (C4, level 3)
+
+Container_Ext(individualsApi, "individuals-api", "Spring Boot WebFlux", "Passes on the request with the checked user_uid")
+Container_Ext(keycloak, "Keycloak", "identity provider", "Realm signing keys (JWKS)")
+Container_Ext(kafka, "Kafka", "event broker, Avro", "user.registered, transaction.status.changed, the dead letter topics")
+
+Container_Boundary(app, "notification-service") {
+    Component(security, "SecurityConfig", "Spring Security resource server", "Every request except actuator and OpenAPI: Bearer token with the realm role SERVICE, otherwise 401 / 403")
+    Component(controller, "NotificationRestControllerV1", "Spring MVC, implements the generated NotificationsApi", "GET /api/v1/notifications/{userUid}, PATCH /api/v1/notifications/{id}/status")
+    Component(handler, "GlobalExceptionHandler", "@RestControllerAdvice", "Answers every error as RFC 9457 problem details")
+    Component(consumer, "NotificationKafkaConsumer", "@KafkaListener, Avro, own consumer group", "Receives UserRegistered and TransactionStatusChanged, hands them to the service")
+    Component(errorHandler, "KafkaConfig", "DefaultErrorHandler", "A database failure is retried; a message that cannot be processed goes to the dead letters")
+    Component(service, "NotificationService", "Spring service, @Transactional", "Event → notification, once per event_id; a registration adds the email task in the same DB transaction; list and status of own notifications")
+    Component(texts, "NotificationTexts", "plain class", "Subject and message by the event: registration, or type + status of the transaction")
+    Component(mapper, "NotificationMapper", "manual mapping", "Entity → DTO, without the email address")
+    Component(sender, "EmailSender", "@Scheduled, Spring Mail", "Unsent email_outbox rows under FOR UPDATE SKIP LOCKED → SMTP, then sent_at; a temporary failure is repeated later, a final one is set aside")
+    Component(repositories, "NotificationRepository, EmailOutboxRepository", "Spring Data JPA", "Notifications (ON CONFLICT DO NOTHING), email tasks")
+    Component(metrics, "NotificationMetrics", "Micrometer", "Created notifications, dead letters, unsent and failed emails")
+}
+
+ContainerDb(db, "notification-postgres", "PostgreSQL 18", "notifications, email_outbox")
+System_Ext(mail, "Mailpit", "Mail server of the local stand")
+
+Rel(individualsApi, security, "every request", "HTTP, JSON, Bearer service token")
+Rel(security, keycloak, "realm keys", "JWKS, cached")
+Rel(security, controller, "role SERVICE")
+Rel(security, handler, "401, 403")
+Rel_Back(handler, controller, "errors")
+Rel(controller, service, "list, change the status")
+Rel(kafka, consumer, "UserRegistered, TransactionStatusChanged", "Avro")
+Rel(consumer, service, "the event")
+Rel(consumer, errorHandler, "a failure")
+Rel(errorHandler, kafka, "dead letters")
+Rel(errorHandler, metrics, "dead letters")
+Rel(service, texts, "subject, message")
+Rel(service, mapper, "answer")
+Rel(service, repositories, "one DB transaction")
+Rel(service, metrics, "created")
+Rel(sender, repositories, "takes a task, marks it")
+Rel(sender, mail, "email", "SMTP")
+Rel(metrics, repositories, "unsent, failed")
+Rel(repositories, db, "SQL", "JPA")
+
+SHOW_LEGEND()
+@enduml

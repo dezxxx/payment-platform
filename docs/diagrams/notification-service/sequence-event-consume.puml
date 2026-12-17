@@ -1,0 +1,55 @@
+@startuml sequence-event-consume
+title Event → notification, and for a registration the email task
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+queue "Kafka\nuser.registered,\ntransaction.status.changed" as Kafka
+box "notification-service" #F5F9FF
+    participant "NotificationKafkaConsumer" as Consumer
+    participant "NotificationService" as Svc
+    database "notification-postgres" as DB
+end box
+queue "Kafka\n<topic>.notification-service.dlt" as DLT
+
+Kafka -> Consumer: UserRegistered {eventId, userUid, email, occurredAt}\nor TransactionStatusChanged {eventId, transactionId, userUid, type, status, failureReason, occurredAt}
+
+alt the message cannot be read, or its type / status is unknown
+    Consumer -> DLT: at once: a retry would not help and would hold the partition
+    Consumer -> Consumer: ERROR with the topic, partition, offset; counter → alert
+else read
+    Consumer -> Svc: the event
+    Svc -> Svc: subject and message by the event, created_by = SYSTEM
+    note right of Svc
+      UserRegistered: "Welcome!", "Your registration is complete"
+      DEPOSIT COMPLETED / FAILED: "Wallet topped up" / "Deposit failed"
+      WITHDRAWAL COMPLETED / FAILED: "Withdrawal completed" / "Withdrawal failed"
+      failureReason is technical: it is not shown to the user
+    end note
+    group one DB transaction
+        Svc -> DB: INSERT notifications (event_id, user_uid, subject, message, 'NEW')\nON CONFLICT (event_id) DO NOTHING
+        alt 1 row, UserRegistered
+            Svc -> DB: INSERT email_outbox (notification_id, recipient = email, next_attempt_at = now)
+            Svc -> DB: COMMIT
+        else 1 row, TransactionStatusChanged
+            Svc -> DB: COMMIT: no email for a transaction
+        else 0 rows: this eventId is stored already
+            Svc -> DB: COMMIT: nothing new, no second email
+            note right of DB: two copies at the same time: UNIQUE (event_id) makes the second INSERT\nwait for the COMMIT of the first, then it gets 0 rows
+        end
+    end
+    alt committed
+        Svc --> Consumer: done
+        Consumer --> Kafka: offset committed, only after the COMMIT in the database
+        Consumer -> Consumer: INFO with eventId and userUid, never the email or the text
+    else the database is down
+        Svc -> DB: ROLLBACK
+        Consumer -> Consumer: retry every 30 s, 20 times; the offset stays
+        Consumer -> DLT: the retries ran out: ERROR, counter → alert;\nsupport sends the message again from the dead letters
+    end
+end
+
+note over Kafka, DLT
+  A crash after the COMMIT and before the offset: Kafka delivers the event again, 0 rows, nothing new.
+  payment.status.updated is not read here: at that moment the money of a failed withdrawal is not back yet.
+end note
+@enduml
