@@ -52,7 +52,7 @@ group Keycloak account - compensated on failure
     else search or delete failed
       Svc --> Ctl : 503 REGISTRATION_INCONSISTENT
       Ctl --> Client : 503 (service unavailable)
-      note right of Svc : the individual stays in person-service,\nuser_uid logged at ERROR:\nsupport removes both halves by user_uid
+      note right of Svc : the individual stays in person-service,\nuser_uid logged at ERROR, no confirmation → no event, no email.\nAn account may remain half-made: support checks its password and role USER\n(recovery in sequence-confirm-registration of person-service)
     end
   end
   deactivate KCl
@@ -66,7 +66,7 @@ alt password or role failed
   else delete failed
     Svc --> Ctl : 503 REGISTRATION_INCONSISTENT
     Ctl --> Client : 503 (service unavailable)
-    note right of Svc : the individual stays in person-service,\nuser_uid logged at ERROR:\nsupport removes both halves by user_uid
+    note right of Svc : the individual stays in person-service,\nuser_uid logged at ERROR, no confirmation → no event, no email.\nAn account may remain half-made: support checks its password and role USER\n(recovery in sequence-confirm-registration of person-service)
   end
 end
 
@@ -89,7 +89,7 @@ alt the client closed the connection during the Keycloak steps
   KCl -> Kc : DELETE .../users/{id}
   Svc -> PCl : compensateRegistration(user_uid)
   PCl -> Per : DELETE /api/v1/individuals/compensate-registration/{user_uid}
-  note right of Svc : a failed roll-back is logged at ERROR with user_uid;\na cancel while person-service creates the individual\nleaves it to support (its user_uid is not known yet)
+  note right of Svc : a failed roll-back is logged at ERROR with user_uid,\nsupport recovers it by the same check;\na cancel while person-service creates the individual\nleaves it to support (its user_uid is not known yet)
 end
 
 group the registration is complete: nothing below is rolled back
@@ -101,7 +101,7 @@ group the registration is complete: nothing below is rolled back
     Per --> PCl : 204
   else 5xx, timeout, open breaker
     PCl -> Per : the same request again, 2 repeats with a 1 s pause
-    PCl --> Svc : still no answer: ERROR with user_uid,\nthe registration goes on; support repeats the confirmation
+    PCl --> Svc : still no answer: ERROR with user_uid, the registration goes on.\nCommitted, only the answer was lost: the event goes out, nothing to recover;\nnever arrived: alert, support checks the password and the role USER, then confirms
   end
   deactivate PCl
   note right of Svc : a client that disconnects here does not stop the confirmation

@@ -14,18 +14,28 @@ box "notification-service" #F5FFF7
     database "notification DB\nnotifications, email_outbox" as NDB
 end box
 participant "Mail server\n(Mailpit on the stand)" as Mail
+participant "Keycloak" as KC
+actor "Support" as Sup
 
 note over IA: the profile is in person-service, the account with its password and role is in Keycloak\n(sequence of individuals-api). A registration that was rolled back never comes here:\nno event, no notification, no email
 
 == the confirmation ==
-loop up to 3 attempts, 3 s for an answer, 1 s pause, always the same userUid
-    IA -> PS: POST /api/v1/individuals/confirm-registration/{userUid}
-    PS -> PDB: one DB transaction: registration_completed_at = now, only if it is NULL;\n1 row → INSERT outbox_events (UserRegistered); 0 rows, a repeat → no second event
+IA -> PS: POST /api/v1/individuals/confirm-registration/{userUid}, 3 s for an answer
+alt arrived, answered
+    PS -> PDB: one DB transaction: registration_completed_at = now WHERE it is NULL: 1 row\n+ INSERT outbox_events (UserRegistered)
     PS --> IA: 204 (success, no body)
+else committed, the answer 204 was lost: the column is filled, the event is in the outbox
+    IA -> PS: the repeat, the same userUid
+    PS -> PDB: 0 rows: nothing is written, still one event
+    PS --> IA: 204 (success, no body)
+    note right of IA: the repeats are lost too → no alert, nothing to recover: the event goes out
+else the request never arrived: the column is NULL, the outbox is empty
+    IA -> PS: the repeat, the same userUid
+    PS -> PDB: 1 row + INSERT outbox_events: one event
+    PS --> IA: 204 (success, no body)
+    note right of IA: the repeats do not arrive either, or individuals-api stopped\n→ the column stays NULL → alert → "recovery" below
 end
-opt no answer after the last attempt, or individuals-api stopped before the confirmation
-    note over IA, PDB: the registration is not rolled back. registration_completed_at stays NULL → alert → support:\nthe account is in Keycloak → the same request again; no account → compensate-registration
-end
+note over IA, PDB: up to 2 repeats with a 1 s pause; without an answer: ERROR with userUid, the registration is not rolled back
 
 == the event ==
 loop every second, until sent_at is set
@@ -50,6 +60,18 @@ loop until sent_at or failed_at is set
     else the address is refused, or 24 hours have passed
         NS -> NDB: failed_at = now, failure_reason → alert → support
     end
+end
+== recovery: registration_completed_at is NULL for more than 10 minutes ==
+PS -> Sup: person.registration.unconfirmed (gauge) > 0 → alert
+Sup -> KC: the account by user_uid, its password and its role USER
+note right of KC: order in Keycloak: account → password → role USER.\nAn account alone does not prove a complete registration
+alt password and role USER are there: complete
+    Sup -> PS: POST …/confirm-registration/{userUid}: the event and the email go out
+else no password or no role USER: not complete
+    Sup -> KC: DELETE the account
+    Sup -> PS: DELETE …/compensate-registration/{userUid}: no event, no email
+else no account
+    Sup -> PS: DELETE …/compensate-registration/{userUid}: no event, no email
 end
 note over PS, Mail: details: sequence-confirm-registration of person-service,\nsequence-event-consume and sequence-email-send of notification-service
 @enduml
