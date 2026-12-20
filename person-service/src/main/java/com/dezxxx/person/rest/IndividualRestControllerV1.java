@@ -44,6 +44,12 @@ public class IndividualRestControllerV1 implements IndividualsApi {
     }
 
     @Override
+    public ResponseEntity<Void> confirmRegistration(UUID id) {
+        individualService.confirmRegistration(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @Override
     public ResponseEntity<Void> compensateRegistration(UUID id) {
         individualService.compensateRegistration(id);
         return ResponseEntity.noContent().build();

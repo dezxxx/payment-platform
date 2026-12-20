@@ -71,7 +71,7 @@ class PersonSchemaMigrationIT {
         // then
         assertThat(result.success).isTrue();
         assertThat(result.migrations).isNotEmpty();
-        assertThat(flyway.info().current().getVersion().toString()).isEqualTo("005");
+        assertThat(flyway.info().current().getVersion().toString()).isEqualTo("006");
 
         try (Connection connection = connect()) {
 

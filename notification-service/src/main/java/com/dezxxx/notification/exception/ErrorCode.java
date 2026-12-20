@@ -1,0 +1,32 @@
+package com.dezxxx.notification.exception;
+
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+
+@Getter
+@RequiredArgsConstructor
+public enum ErrorCode {
+
+    VALIDATION_ERROR(HttpStatus.BAD_REQUEST, "Request validation failed"),
+
+    MALFORMED_REQUEST(HttpStatus.BAD_REQUEST, "Request body cannot be read"),
+
+    AUTHENTICATION_REQUIRED(HttpStatus.UNAUTHORIZED, "A valid service token is required"),
+
+    ACCESS_DENIED(HttpStatus.FORBIDDEN, "Only a platform service may call this service"),
+
+    NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "Notification not found"),
+
+    NOT_FOUND(HttpStatus.NOT_FOUND, "Resource not found"),
+
+    METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not supported for this path"),
+
+    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Content type is not supported"),
+
+    INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Unexpected error");
+
+    private final HttpStatus status;
+
+    private final String defaultMessage;
+}

@@ -13,7 +13,7 @@ Wallets and their transactions: deposit, transfer, withdrawal. The source of tru
 | webhook-service | no call: through Kafka, `payment.status.updated` brings the outcome | [`webhook-service/CONTEXT.md`](../webhook-service/CONTEXT.md) §3, §4 |
 | currency-rate-service | no call: individuals-api brings the rates in `transfer/init` | [`currency-rate-service/CONTEXT.md`](../currency-rate-service/CONTEXT.md) §4 |
 | person-service | no link: a wallet belongs to `user_uid` | [`person-service/CONTEXT.md`](../person-service/CONTEXT.md) §1 |
-| Notification Service (not built) | will read `transaction.status.changed` | §4 here |
+| notification-service | no call: it reads `transaction.status.changed` | [`notification-service/CONTEXT.md`](../notification-service/CONTEXT.md) §3; §4 here |
 
 ---
 

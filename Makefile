@@ -15,6 +15,7 @@ CURRENCY    := $(CURDIR)/currency-rate-service
 WEBHOOK     := $(CURDIR)/webhook-service
 EVENTS      := $(CURDIR)/event-contracts
 PAYMENT     := $(CURDIR)/payment-service
+NOTIFICATION := $(CURDIR)/notification-service
 
 DOCKER_COMPOSE := docker compose
 
@@ -27,7 +28,7 @@ export NEXUS_USERNAME ?= $(NEXUS_ADMIN_USER)
 export NEXUS_PASSWORD ?= $(NEXUS_ADMIN_PASSWORD)
 
 .DEFAULT_GOAL := all
-.PHONY: all help verify verify-down up up-stack down restart rebuild reset-db logs ps status \
+.PHONY: all help verify verify-down up up-stack down restart rebuild build-step-by-step reset-db logs ps status \
         build jar publish-local publish test it check clean \
         person-build person-jar person-test person-it person-check person-publish-local person-publish person-clean \
         individuals-build individuals-jar individuals-test individuals-it individuals-clean \
@@ -37,21 +38,23 @@ export NEXUS_PASSWORD ?= $(NEXUS_ADMIN_PASSWORD)
         currency-build currency-jar currency-test currency-it currency-check currency-publish-local currency-publish currency-clean \
         webhook-build webhook-jar webhook-test webhook-it webhook-check webhook-clean \
         events-build events-publish-local events-publish events-clean \
-        payment-build payment-jar payment-test payment-it payment-check payment-publish-local payment-publish payment-clean
+        payment-build payment-jar payment-test payment-it payment-check payment-publish-local payment-publish payment-clean \
+        notification-build notification-jar notification-test notification-it notification-check notification-publish-local notification-publish notification-clean
 
 all: up
 
 help:
 	@echo == platform ==
 	@echo   make              start the stack - the images build the services inside Docker
-	@echo   make verify       everything in order: event-contracts, person-service, transaction-service, currency-rate-service, fake-payment-provider and payment-service tests, their clients and events to Nexus, individuals-api and webhook-service tests, images from scratch, stack up
+	@echo   make verify       everything in order: event-contracts, person-service, transaction-service, currency-rate-service, fake-payment-provider, payment-service and notification-service tests, their clients and events to Nexus, individuals-api and webhook-service tests, images from scratch, stack up
 	@echo   make verify-down  stop the stack first, then verify
 	@echo   make up           start Nexus, wait for it, then build the images and start the stack
 	@echo   make up-stack     start the stack without Nexus on the images already built
 	@echo   make down         stop the stack, keep the volumes
 	@echo   make restart      down, then up
 	@echo   make rebuild      rebuild the images from scratch, then start
-	@echo   make reset-db     wipe every database - Keycloak users, persons, wallets and transactions, exchange rates, the gateway merchants and operations, the payments and the journal of provider webhooks - and the Kafka messages, then up-stack
+	@echo   make build-step-by-step   rebuild the images from scratch one by one
+	@echo   make reset-db     wipe every database - Keycloak users, persons, wallets and transactions, exchange rates, the gateway merchants and operations, the payments, the journal of provider webhooks and the notifications - and the Kafka messages, then up-stack
 	@echo   make logs         follow the application logs
 	@echo   make ps           what is running
 	@echo   make status       each container: service, state - healthy or not, published ports
@@ -83,6 +86,9 @@ help:
 	@echo == payment-service ==
 	@echo   make payment-build payment-jar payment-test payment-it payment-check
 	@echo   make payment-publish-local payment-publish payment-clean
+	@echo == notification-service ==
+	@echo   make notification-build notification-jar notification-test notification-it notification-check
+	@echo   make notification-publish-local notification-publish notification-clean
 	@echo == currency-rate-service ==
 	@echo   make currency-build currency-jar currency-test currency-it currency-check
 	@echo   make currency-publish-local currency-publish currency-clean
@@ -101,6 +107,7 @@ verify:
 	cd $(CURRENCY) && $(CURRENCY)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
 	cd $(PROVIDER) && $(PROVIDER)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
 	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) clean check publishClientPublicationToMavenLocal
 	$(DOCKER_COMPOSE) up -d --wait nexus
 	cd $(EVENTS) && $(EVENTS)/$(WRAPPER) publishAllPublicationsToNexusRepository
 	cd $(PERSON) && $(PERSON)/$(WRAPPER) publishClientPublicationToNexusRepository
@@ -108,9 +115,10 @@ verify:
 	cd $(CURRENCY) && $(CURRENCY)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(PROVIDER) && $(PROVIDER)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) publishClientPublicationToNexusRepository
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) publishClientPublicationToNexusRepository
 	cd $(API) && $(API)/$(WRAPPER) clean build --refresh-dependencies
 	cd $(WEBHOOK) && $(WEBHOOK)/$(WRAPPER) clean build --refresh-dependencies
-	$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service
+	$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service notification-service
 	$(DOCKER_COMPOSE) up -d --wait
 
 # Nexus first: the image builds download the clients and the events from it
@@ -129,18 +137,31 @@ restart: down up
 
 rebuild:
 	@$(DOCKER_COMPOSE) up -d --wait nexus
-	@$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service
+	@$(DOCKER_COMPOSE) build --no-cache person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service notification-service
 	@$(DOCKER_COMPOSE) up -d
+
+build-step-by-step:
+	$(DOCKER_COMPOSE) up -d --wait nexus
+	$(DOCKER_COMPOSE) build --no-cache person-service
+	$(DOCKER_COMPOSE) build --no-cache transaction-service
+	$(DOCKER_COMPOSE) build --no-cache currency-rate-service
+	$(DOCKER_COMPOSE) build --no-cache fake-payment-provider
+	$(DOCKER_COMPOSE) build --no-cache payment-service
+	$(DOCKER_COMPOSE) build --no-cache webhook-service
+	$(DOCKER_COMPOSE) build --no-cache notification-service
+	$(DOCKER_COMPOSE) build --no-cache individuals-api
+	$(DOCKER_COMPOSE) stop nexus
 
 reset-db: down
 	docker volume rm -f $(PROJECT)_keycloak-postgres-data $(PROJECT)_person-postgres-data \
 		$(PROJECT)_transaction-postgres-0-data $(PROJECT)_transaction-postgres-1-data \
 		$(PROJECT)_currency-postgres-data $(PROJECT)_provider-postgres-data \
-		$(PROJECT)_webhook-postgres-data $(PROJECT)_payment-postgres-data $(PROJECT)_kafka-data
+		$(PROJECT)_webhook-postgres-data $(PROJECT)_payment-postgres-data \
+		$(PROJECT)_notification-postgres-data $(PROJECT)_kafka-data
 	$(MAKE) up-stack
 
 logs:
-	$(DOCKER_COMPOSE) logs -f person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service
+	$(DOCKER_COMPOSE) logs -f person-service transaction-service currency-rate-service individuals-api fake-payment-provider payment-service webhook-service notification-service
 
 ps:
 	$(DOCKER_COMPOSE) ps
@@ -151,21 +172,21 @@ status:
 # ---------------------------------------------------------------- all modules
 
 # the clients and the events go first: individuals-api, webhook-service and payment-service resolve them as artifacts
-build: publish-local person-build transaction-build currency-build provider-build payment-build individuals-build webhook-build
+build: publish-local person-build transaction-build currency-build provider-build payment-build notification-build individuals-build webhook-build
 
-jar: publish-local person-jar transaction-jar currency-jar provider-jar payment-jar individuals-jar webhook-jar
+jar: publish-local person-jar transaction-jar currency-jar provider-jar payment-jar notification-jar individuals-jar webhook-jar
 
-publish-local: events-publish-local person-publish-local transaction-publish-local currency-publish-local provider-publish-local payment-publish-local
+publish-local: events-publish-local person-publish-local transaction-publish-local currency-publish-local provider-publish-local payment-publish-local notification-publish-local
 
-publish: events-publish person-publish transaction-publish currency-publish provider-publish payment-publish
+publish: events-publish person-publish transaction-publish currency-publish provider-publish payment-publish notification-publish
 
-test: person-test transaction-test currency-test provider-test payment-test individuals-test webhook-test
+test: person-test transaction-test currency-test provider-test payment-test notification-test individuals-test webhook-test
 
-it: down person-it transaction-it currency-it provider-it payment-it individuals-it webhook-it
+it: down person-it transaction-it currency-it provider-it payment-it notification-it individuals-it webhook-it
 
-check: person-check transaction-check currency-check provider-check payment-check webhook-check
+check: person-check transaction-check currency-check provider-check payment-check notification-check webhook-check
 
-clean: events-clean person-clean transaction-clean currency-clean provider-clean payment-clean individuals-clean webhook-clean
+clean: events-clean person-clean transaction-clean currency-clean provider-clean payment-clean notification-clean individuals-clean webhook-clean
 
 # ---------------------------------------------------------------- person-service
 
@@ -362,3 +383,30 @@ payment-publish:
 
 payment-clean:
 	cd $(PAYMENT) && $(PAYMENT)/$(WRAPPER) clean
+
+# ---------------------------------------------------------------- notification-service
+
+notification-build:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) build
+
+notification-jar:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) bootJar
+
+notification-test:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) test
+
+notification-it:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) integrationTest
+
+# contract, unit and integration tests, the 80% coverage gate
+notification-check:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) check
+
+notification-publish-local:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) publishClientPublicationToMavenLocal
+
+notification-publish:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) publishClientPublicationToNexusRepository
+
+notification-clean:
+	cd $(NOTIFICATION) && $(NOTIFICATION)/$(WRAPPER) clean

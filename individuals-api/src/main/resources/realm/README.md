@@ -87,7 +87,7 @@ check; its four Admin API roles are what the gateway needs in Keycloak:
 | Role | Used by |
 |---|---|
 | `manage-users` | `createAccount`, `setAccountPassword`, `assignPlatformRole`, `deleteAccount` |
-| `view-users`, `query-users` | `findRegisteredAt`, behind `/me`; `findAccountIdByUserUid`, after a lost answer to the create |
+| `view-users`, `query-users` | `findAccountIdByUserUid`, after a lost answer to the create |
 | `view-realm` | reading the `USER` role by name before granting it |
 
 Nothing beyond that: a leaked secret must not buy the whole realm.

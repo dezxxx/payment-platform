@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.dezxxx.individuals.api.model.TokenResponseDto;
 import com.dezxxx.individuals.integration.support.IntegrationTest;
 import com.dezxxx.individuals.integration.support.KeycloakAdminProbe;
+import com.dezxxx.individuals.integration.support.StubPersonService;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
@@ -169,7 +170,10 @@ class AuthControllerIT extends IntegrationTest {
                 .expectBody()
                 .jsonPath("$.email").isEqualTo(email)
                 .jsonPath("$.firstName").isEqualTo("Ivan")
-                .jsonPath("$.lastName").isEqualTo("Ivanov-Senior");
+                .jsonPath("$.lastName").isEqualTo("Ivanov-Senior")
+                .jsonPath("$.registeredAt").isEqualTo(StubPersonService.CREATED_AT)
+                .jsonPath("$.keycloakUserId").doesNotExist()
+                .jsonPath("$.emailVerified").doesNotExist();
     }
 
     private TokenResponseDto register(String email) {

@@ -1,0 +1,12 @@
+{
+  "type": "record",
+  "name": "UserRegistered",
+  "namespace": "com.dezxxx.event",
+  "doc": "A registration completed in person-service and Keycloak; topic user.registered, key userUid",
+  "fields": [
+    {"name": "eventId", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "userUid", "type": {"type": "string", "logicalType": "uuid"}},
+    {"name": "email", "type": "string", "doc": "Where the welcome email goes; never written to the logs"},
+    {"name": "occurredAt", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+  ]
+}

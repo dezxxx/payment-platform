@@ -611,6 +611,122 @@
       ]
     },
     {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Registrations not confirmed for 10 minutes",
+      "description": "The individual is stored, but nobody confirmed that its Keycloak account is ready: no event, no welcome email. Support checks the password and the role USER in Keycloak, then confirms the registration or deletes both halves.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^not confirmed$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(person_registration_unconfirmed{job=\"person-service\"})",
+          "legendFormat": "not confirmed"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Outbox events: unsent and set aside",
+      "description": "Unsent: Kafka has not confirmed UserRegistered yet, the next run sends it again. Set aside: the payload cannot be read, support reads failure_reason.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^unsent$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^set aside$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "shades",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(outbox_unsent{job=\"person-service\"})",
+          "legendFormat": "unsent"
+        },
+        {
+          "refId": "B",
+          "expr": "max(outbox_failed{job=\"person-service\"})",
+          "legendFormat": "set aside"
+        }
+      ]
+    },
+    {
       "id": 11,
       "type": "logs",
       "title": "Errors and warnings",
@@ -623,7 +739,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 36
       },
       "options": {
         "showTime": true,
@@ -650,7 +766,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 37
+        "y": 45
       },
       "options": {
         "showTime": true,

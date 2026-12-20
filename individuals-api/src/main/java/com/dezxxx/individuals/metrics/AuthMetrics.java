@@ -33,6 +33,8 @@ public class AuthMetrics {
 
     private final Timer paymentServiceRequests;
 
+    private final Timer notificationServiceRequests;
+
     private final Counter compensationsDone;
 
     private final Counter compensationsFailed;
@@ -59,6 +61,8 @@ public class AuthMetrics {
                 "Time spent inside one call to currency-rate-service");
         this.paymentServiceRequests = timer(registry, "external.payment_service.requests",
                 "Time spent inside one call to payment-service, the provider call included");
+        this.notificationServiceRequests = timer(registry, "external.notification_service.requests",
+                "Time spent inside one call to notification-service");
         this.compensationsDone = compensation(registry, "done");
         this.compensationsFailed = compensation(registry, "failed");
     }
@@ -114,6 +118,10 @@ public class AuthMetrics {
 
     public <T> Mono<T> timePaymentService(Mono<T> call) {
         return time(paymentServiceRequests, call);
+    }
+
+    public <T> Mono<T> timeNotificationService(Mono<T> call) {
+        return time(notificationServiceRequests, call);
     }
 
     // defer: the stopwatch starts on subscribe; doFinally: failed and cancelled calls count too

@@ -56,7 +56,12 @@ IA -> Ctl : DELETE /api/v1/individuals/compensate-registration/{id}
 activate Ctl
 Ctl -> Svc : compensateRegistration
 activate Svc
-Svc -> Repo : findById
+Svc -> Repo : findByIdLocked: SELECT … FOR UPDATE,\na confirmation at the same moment waits
+alt not found
+  Ctl --> IA : 404 (not found) INDIVIDUAL_NOT_FOUND
+else the registration is confirmed already
+  Ctl --> IA : 409 (conflict) REGISTRATION_ALREADY_CONFIRMED,\nnothing is deleted
+end
 Svc -> Repo : delete(individual)
 Repo -> DB : DELETE individuals, users, addresses\n+ DELETE revision in person_history
 deactivate Svc

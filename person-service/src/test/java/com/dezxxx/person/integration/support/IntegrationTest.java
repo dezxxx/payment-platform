@@ -14,21 +14,29 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.client.RestTestClient;
+import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "management.tracing.export.enabled=false")
+        properties = {"management.tracing.export.otlp.enabled=false",
+                "spring.kafka.properties.schema.registry.url=mock://person-service"})
 @AutoConfigureRestTestClient
 @Import(TestTokens.class)
 public abstract class IntegrationTest {
 
     private static final String POSTGRES_IMAGE = "postgres:18.2";
 
+    private static final String KAFKA_IMAGE = "apache/kafka:4.3.2";
+
     @ServiceConnection
     protected static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(POSTGRES_IMAGE);
 
+    @ServiceConnection
+    protected static final KafkaContainer KAFKA = new KafkaContainer(KAFKA_IMAGE);
+
     static {
+        KAFKA.start();
         POSTGRES.start();
     }
 

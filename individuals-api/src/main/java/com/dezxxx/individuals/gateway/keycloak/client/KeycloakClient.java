@@ -11,8 +11,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -148,13 +146,6 @@ public class KeycloakClient {
                         KeycloakClient::noBody));
     }
 
-    public Mono<OffsetDateTime> findRegisteredAt(String keycloakUserId) {
-        return withAdminToken(keycloakWebClient.get()
-                        .uri(properties.usersUri() + BY_ID, keycloakUserId),
-                response -> response.bodyToMono(KeycloakUserRepresentation.class)
-                        .map(account -> toRegisteredAt(account, keycloakUserId)));
-    }
-
     private Mono<KeycloakRealmRole> findRealmRole(String name) {
         return withAdminToken(keycloakWebClient.get()
                         .uri(properties.rolesUri() + BY_NAME, name),
@@ -220,14 +211,6 @@ public class KeycloakClient {
     private static boolean mayHaveCreated(Throwable cause) {
         return !(cause instanceof ApiException refusal)
                 || refusal.getErrorCode() == ErrorCode.DEPENDENCY_UNAVAILABLE;
-    }
-
-    private static OffsetDateTime toRegisteredAt(KeycloakUserRepresentation account, String keycloakUserId) {
-        if (account.createdTimestamp() == null) {
-            log.error("Keycloak account {} came back without a creation timestamp", keycloakUserId);
-            throw new ApiException(ErrorCode.INTERNAL_ERROR);
-        }
-        return Instant.ofEpochMilli(account.createdTimestamp()).atOffset(ZoneOffset.UTC);
     }
 
     // Keycloak's text goes to the log only: it leaks internals and lets anyone probe emails
@@ -306,8 +289,7 @@ public class KeycloakClient {
     private record KeycloakRealmRole(String id, String name) {
     }
 
-    private record KeycloakUserRepresentation(String id, Long createdTimestamp,
-                                              Map<String, List<String>> attributes) {
+    private record KeycloakUserRepresentation(String id, Map<String, List<String>> attributes) {
 
         boolean hasUserUid(String userUid) {
             return attributes != null

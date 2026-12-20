@@ -15,7 +15,6 @@ import com.dezxxx.individuals.util.CurrentUser;
 import com.dezxxx.individuals.util.KeycloakClaims;
 import com.dezxxx.individuals.util.Spans;
 import io.micrometer.observation.ObservationRegistry;
-import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -32,10 +31,14 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class UserService {
 
-    private static final String EMAIL_VERIFIED = "email_verified";
-
     private static final Set<String> KEYCLOAK_OWN_ROLES = Set.of("offline_access", "uma_authorization");
     private static final String DEFAULT_ROLES_PREFIX = "default-roles-";
+
+    private static final String ACCOUNT_MAY_REMAIN =
+            "the individual is kept, its Keycloak account may exist and could not be looked up or removed";
+
+    private static final String INDIVIDUAL_REMAINS =
+            "there is no Keycloak account, the individual could not be removed from person-service";
 
     private final PersonClient personClient;
     private final KeycloakClient keycloakClient;
@@ -51,6 +54,7 @@ public class UserService {
                 .flatMap(userUid -> createAccount(request, userUid)
                         // a cancel is no error, so no onErrorResume above runs for it
                         .doOnCancel(() -> rollBackCancelledRegistration(userUid))
+                        .then(Mono.defer(() -> confirmRegistration(userUid)))
                         .then(Mono.defer(() -> login(request))))
                 .doFirst(metrics::registrationStarted)
                 .doOnError(cause -> metrics.registrationFailed())
@@ -83,19 +87,15 @@ public class UserService {
     private Mono<Void> removeHalfMadeAccount(UUID userUid, String keycloakUserId, Throwable cause) {
         log.warn("Registration of {} failed after Keycloak account {} was created, removing it",
                 userUid, keycloakUserId, cause);
-        return keycloakClient.deleteAccount(keycloakUserId)
-                .transform(span("registration.rollbackAccount"))
-                .onErrorMap(failure -> accountMayRemain(userUid, cause, failure))
-                .then(Mono.error(cause));
+        return rollBackThenFail(keycloakClient.deleteAccount(keycloakUserId)
+                .transform(span("registration.rollbackAccount")), userUid, cause, ACCOUNT_MAY_REMAIN);
     }
 
     // Keycloak has no idempotency key: a lost answer to the create is resolved by searching the account by user_uid
     private Mono<Void> removeAccountIfCreated(UUID userUid, KeycloakAccountOutcomeUnknownException cause) {
         log.warn("No clear answer to creating the Keycloak account of {}, looking it up", userUid, cause);
-        return deleteAccountByUserUid(userUid)
-                .transform(span("registration.removeAccountIfCreated"))
-                .onErrorMap(failure -> accountMayRemain(userUid, cause, failure))
-                .then(Mono.error(cause));
+        return rollBackThenFail(deleteAccountByUserUid(userUid)
+                .transform(span("registration.removeAccountIfCreated")), userUid, cause, ACCOUNT_MAY_REMAIN);
     }
 
     // the client closed the connection: nobody waits for an answer, so the roll-back runs on its own subscription
@@ -118,31 +118,38 @@ public class UserService {
     }
 
     private Mono<Void> compensate(UUID userUid, Throwable cause) {
-        return personClient.compensateRegistration(userUid)
+        return rollBackThenFail(personClient.compensateRegistration(userUid)
                 .transform(span("registration.compensateRegistration"))
-                .doOnSuccess(done -> log.warn("Registration of {} rolled back in person-service", userUid))
-                .onErrorMap(deleteFailure -> inconsistent(userUid, cause, deleteFailure))
+                .doOnSuccess(done -> log.warn("Registration of {} rolled back in person-service", userUid)),
+                userUid, cause, INDIVIDUAL_REMAINS);
+    }
+
+    // the client gets the first error; when the roll-back fails too, both systems may keep a half of the registration
+    private Mono<Void> rollBackThenFail(Mono<Void> rollBack, UUID userUid, Throwable cause, String whatRemains) {
+        return rollBack
+                .onErrorMap(rollBackFailure -> {
+                    log.error("Inconsistent registration of {}: {}", userUid, whatRemains, rollBackFailure);
+                    return new ApiException(ErrorCode.REGISTRATION_INCONSISTENT,
+                            ErrorCode.REGISTRATION_INCONSISTENT.getDefaultMessage(), cause);
+                })
                 .then(Mono.error(cause));
-    }
-
-    private ApiException accountMayRemain(UUID userUid, Throwable cause, Throwable keycloakFailure) {
-        log.error("Inconsistent registration: individual {} is kept in person-service, its Keycloak account "
-                + "may exist and could not be looked up or removed", userUid, keycloakFailure);
-        return registrationInconsistent(cause);
-    }
-
-    private ApiException inconsistent(UUID userUid, Throwable cause, Throwable deleteFailure) {
-        log.error("Inconsistent registration: individual {} exists in person-service, its Keycloak account "
-                + "failed and deleting the user failed too", userUid, deleteFailure);
-        return registrationInconsistent(cause);
-    }
-
-    private static ApiException registrationInconsistent(Throwable cause) {
-        return new ApiException(ErrorCode.REGISTRATION_INCONSISTENT, ErrorCode.REGISTRATION_INCONSISTENT.getDefaultMessage(), cause);
     }
 
     private static boolean isInconsistent(Throwable cause) {
         return cause instanceof ApiException failure && failure.getErrorCode() == ErrorCode.REGISTRATION_INCONSISTENT;
+    }
+
+    private Mono<Void> confirmRegistration(UUID userUid) {
+        return finishEvenIfClientLeaves(personClient.confirmRegistration(userUid)
+                .transform(span("registration.confirmRegistration"))
+                .doOnError(failure -> log.error("Registration of {} is complete, but person-service did not confirm it: "
+                        + "the welcome email may not be sent", userUid, failure))
+                .onErrorComplete());
+    }
+
+    // cache() keeps the work running without its subscriber, the context carries the request's trace into it
+    private static <T> Mono<T> finishEvenIfClientLeaves(Mono<T> work) {
+        return Mono.deferContextual(context -> work.contextWrite(context).cache());
     }
 
     private Mono<TokenResponseDto> login(RegistrationRequestDto request) {
@@ -159,26 +166,21 @@ public class UserService {
     }
 
     public Mono<CurrentUserResponseDto> currentUser(Jwt jwt) {
-        String keycloakUserId = jwt.getSubject();
         return CurrentUser.userUid(jwt)
-                .flatMap(userUid -> Mono.zip(
-                        personClient.findProfile(userUid).transform(span("me.findProfile")),
-                        keycloakClient.findRegisteredAt(keycloakUserId).transform(span("me.findRegisteredAt")),
-                        (profile, registeredAt) -> toCurrentUser(jwt, userUid, keycloakUserId, profile, registeredAt)))
+                .flatMap(userUid -> personClient.findProfile(userUid)
+                        .transform(span("me.findProfile"))
+                        .map(profile -> toCurrentUser(jwt, userUid, profile)))
                 .transform(span("me"));
     }
 
-    private CurrentUserResponseDto toCurrentUser(Jwt jwt, UUID userUid, String keycloakUserId,
-                                                 PersonProfile profile, OffsetDateTime registeredAt) {
+    private CurrentUserResponseDto toCurrentUser(Jwt jwt, UUID userUid, PersonProfile profile) {
         return new CurrentUserResponseDto()
                 .userUid(userUid)
-                .keycloakUserId(keycloakUserId)
                 .email(profile.email())
                 .firstName(profile.firstName())
                 .lastName(profile.lastName())
-                .emailVerified(jwt.getClaimAsBoolean(EMAIL_VERIFIED))
                 .roles(platformRoles(jwt))
-                .registeredAt(registeredAt);
+                .registeredAt(profile.registeredAt());
     }
 
     private <T> Function<Mono<T>, Mono<T>> span(String name) {

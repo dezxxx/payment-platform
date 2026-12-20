@@ -11,7 +11,7 @@ participant "Mail server\n(Mailpit on the stand)" as Mail
 
 loop while there is a task
     group one DB transaction, one email
-        Sender -> DB: SELECT … FROM email_outbox JOIN notifications\nWHERE sent_at IS NULL AND failed_at IS NULL AND next_attempt_at <= now\nORDER BY next_attempt_at LIMIT 1 FOR UPDATE OF email_outbox SKIP LOCKED
+        Sender -> DB: SELECT … FROM email_outbox\nWHERE sent_at IS NULL AND failed_at IS NULL AND next_attempt_at <= now\nORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED
         note right of DB: another instance skips the locked row: no two instances send one email
         Sender -> Mail: SMTP: to = recipient, subject and message from notifications\n(timeouts: 5 s to connect, 5 s for an answer)
         alt accepted
@@ -28,7 +28,7 @@ loop while there is a task
         else final failure: the address is malformed or refused (5xx SMTP reply to the recipient)
             Sender -> DB: UPDATE failed_at = now, failure_reason
             Sender -> Sender: ERROR with eventId and userUid
-            note right of Sender: failure_reason has the SMTP code, never the address.\nOne bad address does not hold the other emails
+            note right of Sender: failure_reason has the cause, never the address.\nOne bad address does not hold the other emails
         end
         Sender -> DB: COMMIT
     end

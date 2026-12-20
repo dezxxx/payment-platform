@@ -47,6 +47,8 @@ public abstract class IntegrationTest {
 
     protected static final StubPaymentService PAYMENT_SERVICE = new StubPaymentService();
 
+    protected static final StubNotificationService NOTIFICATION_SERVICE = new StubNotificationService();
+
     protected static final StubOtlpCollector OTLP_COLLECTOR = new StubOtlpCollector();
 
     protected static final String TRANSACTION_SERVICE_TIMEOUT = "1s";
@@ -61,6 +63,7 @@ public abstract class IntegrationTest {
         TRANSACTION_SERVICE.start();
         CURRENCY_RATE_SERVICE.start();
         PAYMENT_SERVICE.start();
+        NOTIFICATION_SERVICE.start();
         OTLP_COLLECTOR.start();
     }
 
@@ -103,6 +106,7 @@ public abstract class IntegrationTest {
         registry.add("individuals.currency-rate-service.response-timeout", () -> CURRENCY_RATE_SERVICE_TIMEOUT);
         registry.add("individuals.payment-service.base-url", PAYMENT_SERVICE::baseUrl);
         registry.add("individuals.payment-service.response-timeout", () -> PAYMENT_SERVICE_TIMEOUT);
+        registry.add("individuals.notification-service.base-url", NOTIFICATION_SERVICE::baseUrl);
         // the recovery runs when a test calls it
         registry.add("individuals.payment-recovery.interval", () -> "1h");
         registry.add("management.opentelemetry.tracing.export.otlp.endpoint", OTLP_COLLECTOR::tracesEndpoint);

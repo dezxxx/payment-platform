@@ -1,0 +1,241 @@
+openapi: 3.0.3
+
+info:
+  title: notification-service
+  description: Notifications of a user - the list, newest first, and the mark that one is read
+  version: 1.0.0
+  contact:
+    name: dezxxx
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://localhost:8089
+    description: Local
+  - url: http://notification-service:8089
+    description: Docker network
+
+tags:
+  - name: notifications
+    description: Notifications of a user
+
+security:
+  - serviceToken: []
+
+paths:
+
+  /api/v1/notifications/{userUid}:
+    get:
+      tags: [notifications]
+      operationId: getNotifications
+      summary: Notifications of the user, newest first, page by page
+      parameters:
+        - name: userUid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 7fd6212d-0f71-42a0-bf6e-7dbce6cf04fb
+        - name: page
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: The notifications, an empty list when there are none
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/NotificationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/notifications/{id}/status:
+    patch:
+      tags: [notifications]
+      operationId: updateNotificationStatus
+      summary: Mark the user's notification as read, a repeat changes nothing
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          example: 15
+        - name: X-User-Uid
+          in: header
+          required: true
+          description: The owner of the notification
+          schema:
+            type: string
+            format: uuid
+          example: 7fd6212d-0f71-42a0-bf6e-7dbce6cf04fb
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotificationStatusRequest"
+      responses:
+        "200":
+          description: The notification is COMPLETED, now or by an earlier call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+components:
+
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The service account token of individuals-api from Keycloak, realm role SERVICE
+
+  schemas:
+
+    NotificationResponse:
+      type: object
+      required: [id, subject, message, status, createdBy, createdAt, modifiedAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 15
+        subject:
+          type: string
+          example: "Welcome!"
+        message:
+          type: string
+          example: Your registration is complete
+        status:
+          type: string
+          enum: [NEW, COMPLETED]
+          description: NEW until the user marks it as read; sending the email does not change it
+        createdBy:
+          type: string
+          example: SYSTEM
+        createdAt:
+          type: string
+          format: date-time
+        modifiedAt:
+          type: string
+          format: date-time
+
+    UpdateNotificationStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [COMPLETED]
+
+    ProblemResponse:
+      type: object
+      description: >
+        RFC 9457 problem details. The last four fields are extension members shared by
+        every service of the platform (individuals-api uses the same names), so one
+        error body reads the same everywhere.
+      required: [type, title, status, detail, instance, timestamp, error, traceId, details]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://example.org/problems/email-already-exists
+        title:
+          type: string
+          description: Short summary of the HTTP status
+          example: Conflict
+        status:
+          type: integer
+          format: int32
+          example: 409
+        detail:
+          type: string
+          example: An individual with this email already exists
+        instance:
+          type: string
+          example: /api/v1/individuals
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-06-08T10:15:30Z"
+        error:
+          type: string
+          description: Stable machine-readable error code
+          example: EMAIL_ALREADY_EXISTS
+        traceId:
+          type: string
+          description: Correlates the response with the trace stored in Tempo
+          example: 4bf92f3577b34da6a3ce929d0e0e4736
+        details:
+          type: array
+          description: Field-level failures, one readable line each; empty otherwise
+          items:
+            type: string
+          example: []
+
+  responses:
+    BadRequest:
+      description: Invalid format or failed validation
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemResponse"
+    Unauthorized:
+      description: No valid service token
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemResponse"
+    Forbidden:
+      description: The token has no realm role SERVICE, a user token for instance
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemResponse"
+    NotFound:
+      description: Unknown id or another user's notification
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemResponse"
+    InternalServerError:
+      description: Unexpected error
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemResponse"

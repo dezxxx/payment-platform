@@ -15,8 +15,10 @@ import com.dezxxx.person.client.api.IndividualsApi;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,6 +28,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.ExchangeFunction;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.support.WebClientAdapter;
 import org.springframework.web.service.invoker.HttpServiceProxyFactory;
@@ -36,7 +39,8 @@ import reactor.test.StepVerifier;
 class PersonClientTest {
 
     private static final PersonServiceProperties PROPERTIES =
-            new PersonServiceProperties("http://person-service", Duration.ofSeconds(5));
+            new PersonServiceProperties("http://person-service", Duration.ofSeconds(5),
+                    Duration.ofMillis(200), 2, Duration.ofMillis(10));
 
     private static final UUID USER_UID = UUID.fromString("7fd6212d-0f71-42a0-bf6e-7dbce6cf04fb");
 
@@ -58,17 +62,19 @@ class PersonClientTest {
     }
 
     @Test
-    @DisplayName("given person-service holds the individual, when reading the profile, then email and names come from its user")
+    @DisplayName("given person-service holds the individual, when reading the profile, then email, names and the registration time come from its user")
     void findsProfile() {
         // given
         AtomicReference<ClientRequest> sent = new AtomicReference<>();
         PersonClient client = clientAnswering(sent, json(HttpStatus.OK, """
-                {"id":"%s","user":{"email":"ivan.petrov@example.org","firstName":"Ivan","lastName":"Petrov-Senior"}}
+                {"id":"%s","user":{"email":"ivan.petrov@example.org","firstName":"Ivan","lastName":"Petrov-Senior",
+                "createdAt":"2026-12-17T10:00:00Z"}}
                 """.formatted(USER_UID)));
 
         // when / then
         StepVerifier.create(client.findProfile(USER_UID))
-                .expectNext(new PersonProfile("ivan.petrov@example.org", "Ivan", "Petrov-Senior"))
+                .expectNext(new PersonProfile("ivan.petrov@example.org", "Ivan", "Petrov-Senior",
+                        OffsetDateTime.parse("2026-12-17T10:00:00Z")))
                 .verifyComplete();
 
         // then
@@ -172,6 +178,71 @@ class PersonClientTest {
         expectError(client.compensateRegistration(USER_UID), ErrorCode.NOT_FOUND);
     }
 
+    @Test
+    @DisplayName("A completed registration is confirmed in person-service by the user's id")
+    void confirmsRegistration() {
+        // given
+        AtomicReference<ClientRequest> sent = new AtomicReference<>();
+        PersonClient client = clientAnswering(sent, ClientResponse.create(HttpStatus.NO_CONTENT).build());
+
+        // when / then
+        StepVerifier.create(client.confirmRegistration(USER_UID)).verifyComplete();
+
+        // then
+        assertThat(sent.get().method()).isEqualTo(HttpMethod.POST);
+        assertThat(sent.get().url().getPath()).isEqualTo("/api/v1/individuals/confirm-registration/" + USER_UID);
+    }
+
+    @Test
+    @DisplayName("A confirmation without an answer in time is sent again")
+    void repeatsConfirmationWithoutAnswer() {
+        // given
+        AtomicInteger calls = new AtomicInteger();
+        PersonClient client = clientWith(request -> calls.incrementAndGet() == 1
+                ? Mono.never()
+                : Mono.just(ClientResponse.create(HttpStatus.NO_CONTENT).build()));
+
+        // when / then
+        StepVerifier.create(client.confirmRegistration(USER_UID)).verifyComplete();
+
+        // then
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    @DisplayName("The confirmation gives up after the third failed attempt")
+    void givesUpConfirmationAfterThreeAttempts() {
+        // given
+        AtomicInteger calls = new AtomicInteger();
+        PersonClient client = clientWith(request -> {
+            calls.incrementAndGet();
+            return Mono.just(problem(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Unexpected error"));
+        });
+
+        // when / then
+        expectError(client.confirmRegistration(USER_UID), ErrorCode.DEPENDENCY_UNAVAILABLE);
+
+        // then
+        assertThat(calls).hasValue(3);
+    }
+
+    @Test
+    @DisplayName("A confirmation refused because the user does not exist is not repeated")
+    void doesNotRepeatRefusedConfirmation() {
+        // given
+        AtomicInteger calls = new AtomicInteger();
+        PersonClient client = clientWith(request -> {
+            calls.incrementAndGet();
+            return Mono.just(problem(HttpStatus.NOT_FOUND, "INDIVIDUAL_NOT_FOUND", "Individual not found"));
+        });
+
+        // when / then
+        expectError(client.confirmRegistration(USER_UID), ErrorCode.NOT_FOUND);
+
+        // then
+        assertThat(calls).hasValue(1);
+    }
+
     private static void expectError(Mono<?> call, ErrorCode expected) {
         StepVerifier.create(call)
                 .expectErrorSatisfies(error -> assertThat(((ApiException) error).getErrorCode()).isEqualTo(expected))
@@ -179,12 +250,16 @@ class PersonClientTest {
     }
 
     private static PersonClient clientAnswering(AtomicReference<ClientRequest> sent, ClientResponse response) {
+        return clientWith(request -> {
+            sent.set(request);
+            return Mono.just(response);
+        });
+    }
+
+    private static PersonClient clientWith(ExchangeFunction personService) {
         WebClient webClient = WebClient.builder()
                 .baseUrl(PROPERTIES.baseUrl())
-                .exchangeFunction(request -> {
-                    sent.set(request);
-                    return Mono.just(response);
-                })
+                .exchangeFunction(personService)
                 .build();
         IndividualsApi individualsApi = HttpServiceProxyFactory.builderFor(WebClientAdapter.create(webClient))
                 .build()

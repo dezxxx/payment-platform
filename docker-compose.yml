@@ -45,8 +45,15 @@ services:
   person-service:
     build:
       context: ./person-service
+      args:
+        NEXUS_PUBLIC_URL: http://host.docker.internal:${NEXUS_PORT}/repository/maven-public/
+      # host.docker.internal exists on Docker Desktop; this makes it exist on Linux too
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
     depends_on:
       person-postgres:
+        condition: service_healthy
+      schema-registry:
         condition: service_healthy
       alloy:
         condition: service_started
@@ -56,6 +63,8 @@ services:
       PERSON_DB_NAME: ${PERSON_DB_NAME}
       PERSON_DB_USER: ${PERSON_DB_USER}
       PERSON_DB_PASSWORD: ${PERSON_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_REALM: ${KEYCLOAK_REALM}
       OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
@@ -448,6 +457,67 @@ services:
     ports:
       - "${PAYMENT_SERVICE_PORT}:8090"
 
+  notification-postgres:
+    image: ${POSTGRES_IMAGE}
+    environment:
+      POSTGRES_DB: ${NOTIFICATION_DB_NAME}
+      POSTGRES_USER: ${NOTIFICATION_DB_USER}
+      POSTGRES_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
+    ports:
+      - "${NOTIFICATION_POSTGRES_PORT}:5432"
+    volumes:
+      - notification-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NOTIFICATION_DB_USER} -d ${NOTIFICATION_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: ${MAILPIT_IMAGE}
+    ports:
+      - "${MAILPIT_SMTP_PORT}:1025"
+      - "${MAILPIT_UI_PORT}:8025"
+
+  notification-service:
+    build:
+      context: ./notification-service
+      args:
+        NEXUS_PUBLIC_URL: http://host.docker.internal:${NEXUS_PORT}/repository/maven-public/
+      # host.docker.internal exists on Docker Desktop; this makes it exist on Linux too
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    depends_on:
+      notification-postgres:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      alloy:
+        condition: service_started
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      NOTIFICATION_DB_HOST: notification-postgres
+      NOTIFICATION_DB_PORT: 5432
+      NOTIFICATION_DB_NAME: ${NOTIFICATION_DB_NAME}
+      NOTIFICATION_DB_USER: ${NOTIFICATION_DB_USER}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM}
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+      OTLP_TRACES_ENDPOINT: http://alloy:4318/v1/traces
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8089 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 300s
+    ports:
+      - "${NOTIFICATION_SERVICE_PORT}:8089"
+
   individuals-api:
     build:
       # root context: the build needs gradle/libs.versions.toml and pulls person-service-client from Nexus
@@ -478,6 +548,7 @@ services:
       TRANSACTION_SERVICE_URL: ${TRANSACTION_SERVICE_URL:-http://transaction-service:8084}
       CURRENCY_RATE_SERVICE_URL: ${CURRENCY_RATE_SERVICE_URL:-http://currency-rate-service:8088}
       PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://payment-service:8090}
+      NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL:-http://notification-service:8089}
     # the JRE image has no curl or wget, only bash
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8081 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
@@ -577,6 +648,7 @@ volumes:
   provider-postgres-data:
   webhook-postgres-data:
   payment-postgres-data:
+  notification-postgres-data:
   kafka-data:
   prometheus-data:
   nexus-data:

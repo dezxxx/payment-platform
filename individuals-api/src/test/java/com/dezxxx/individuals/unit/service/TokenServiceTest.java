@@ -79,7 +79,6 @@ class TokenServiceTest {
         // then
         verify(metrics).loginStarted();
         verify(metrics, never()).loginFailed();
-        verify(keycloakClient, never()).findRegisteredAt(anyString());
     }
 
     @Test
@@ -102,7 +101,6 @@ class TokenServiceTest {
         verify(metrics).loginStarted();
         verify(metrics).loginFailed();
         verifyNoInteractions(jwtDecoder);
-        verify(keycloakClient, never()).findRegisteredAt(anyString());
     }
 
     @Test

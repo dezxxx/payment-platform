@@ -326,6 +326,45 @@
               "raw": "{\n  \"phoneNumber\": \"+380441234568\",\n  \"user\": {\n    \"lastName\": \"Petrov-Senior\",\n    \"address\": {\n      \"city\": \"Lviv\"\n    }\n  }\n}"
             }
           }
+        },
+        {
+          "name": "Confirm registration - UserRegistered is queued for Kafka",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/individuals/confirm-registration/{{individualId}}",
+            "description": "individuals-api calls it when the Keycloak account has its password and role. notification-service reads the event and sends the welcome email."
+          }
+        },
+        {
+          "name": "Confirm registration again (a lost answer) - 204, no second event",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/individuals/confirm-registration/{{individualId}}"
+          }
         }
       ]
     },
@@ -617,6 +656,50 @@
               "raw": "Ivan"
             }
           }
+        },
+        {
+          "name": "404 - confirm the registration of an unknown individual",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('INDIVIDUAL_NOT_FOUND', () => pm.expect(p.error).to.eql('INDIVIDUAL_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/individuals/confirm-registration/00000000-0000-0000-0000-000000000000"
+          }
+        },
+        {
+          "name": "409 - a confirmed registration is not rolled back",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409', () => pm.response.to.have.status(409));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('REGISTRATION_ALREADY_CONFIRMED', () => pm.expect(p.error).to.eql('REGISTRATION_ALREADY_CONFIRMED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/individuals/compensate-registration/{{individualId}}"
+          }
         }
       ]
     },
@@ -690,6 +773,28 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/api/v1/individuals/by-email?email={{email}}"
+          }
+        },
+        {
+          "name": "The registration of an archived individual is not confirmed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('INDIVIDUAL_NOT_FOUND', () => pm.expect(p.error).to.eql('INDIVIDUAL_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/individuals/confirm-registration/{{individualId}}"
           }
         },
         {

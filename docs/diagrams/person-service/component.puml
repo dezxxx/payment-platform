@@ -16,7 +16,7 @@ Container_Boundary(app, "person-service") {
     Component(handler, "GlobalExceptionHandler", "@RestControllerAdvice", "Answers every error as RFC 9457 problem details")
     Component(service, "IndividualService", "Spring service, @Transactional, @Observed", "Operations on the whole aggregate in one transaction; reads see only active individuals; the first confirmation of a registration writes UserRegistered to the outbox in the same DB transaction")
     Component(publisher, "OutboxEventPublisher", "@Scheduled every 1 s, KafkaTemplate, Avro", "Unsent outbox_events under FOR UPDATE SKIP LOCKED → user.registered (key userUid); sent_at only after the broker ack")
-    Component(metrics, "PersonMetrics", "Micrometer", "Unconfirmed registrations, unsent and set aside outbox rows")
+    Component(metrics, "RegistrationMetrics", "Micrometer", "Unconfirmed registrations, unsent and set aside outbox rows")
     Component(mappers, "IndividualMapper -> UserMapper -> AddressMapper", "manual mapping", "Generated DTOs <-> entities of the aggregate")
     Component(repositories, "IndividualRepository, UserRepository, CountryRepository, OutboxEventRepository", "Spring Data JPA", "Aggregate by id or email, email check, country by alpha3 / alpha2, the outbox")
     Component(envers, "Hibernate Envers", "audit", "Writes every change of the aggregate as a revision")

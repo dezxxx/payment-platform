@@ -21,6 +21,34 @@ groups:
           summary: "A transaction without a payment was not cancelled"
           description: "{{ $value | humanize }} cancels failed in the last 5 minutes (PAYMENT_NOT_COMPENSATED): the recovery repeats them with growing pauses. If TransactionPendingTooLong stays too, find the transactionId in the ERROR log."
 
+  - name: person-service
+    rules:
+      - alert: RegistrationUnconfirmed
+        expr: max(person_registration_unconfirmed{job="person-service"}) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Registrations were never confirmed"
+          description: "{{ $value | humanize }} individuals have registration_completed_at NULL for over 10 minutes. Check the password and the role USER of the Keycloak account by user_uid: both are there - repeat confirm-registration; otherwise delete the account and call compensate-registration."
+
+      - alert: PersonOutboxNotDrained
+        expr: max(outbox_unsent{job="person-service"}) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "person-service cannot send its outbox to Kafka"
+          description: "{{ $value | humanize }} events have waited in outbox_events for over 2 minutes: the new users get no welcome email until Kafka is back."
+
+      - alert: PersonOutboxEventFailed
+        expr: max(outbox_failed{job="person-service"}) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "person-service set registration events aside"
+          description: "{{ $value | humanize }} rows in outbox_events with failed_at: read failure_reason, then clear both columns to send them again."
+
   - name: transaction-service
     rules:
       # the money is neither credited nor returned; the recovery and the reconciliation go on meanwhile
@@ -220,3 +248,30 @@ groups:
         annotations:
           summary: "Outcome events from {{ $labels.topic }} went to payment-service's dead letters"
           description: "{{ $value | humanize }} events in the last 5 minutes: an unknown transactionUid, another externalId, or the database failed on every retry."
+
+  - name: notification-service
+    rules:
+      - alert: NotificationDeadLetters
+        expr: sum by (topic) (increase(notification_events_dead_letter_total{job="notification-service"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Events from {{ $labels.topic }} went to {{ $labels.topic }}.notification-service.dlt"
+          description: "{{ $value | humanize }} events in the last 5 minutes: the event cannot be read, or the database failed on every retry. The users have no notification until the events are sent again."
+
+      - alert: NotificationEmailsNotSent
+        expr: max(notification_email_unsent{job="notification-service"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "notification-service cannot send emails"
+          description: "{{ $value | humanize }} emails have waited in email_outbox for 5 minutes: the mail server is down or refuses the login. They are tried again every minute for 24 hours."
+
+      - alert: NotificationEmailFailed
+        expr: max(notification_email_failed{job="notification-service"}) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Emails will not be sent"
+          description: "{{ $value | humanize }} rows in email_outbox with failed_at: read failure_reason, fix the cause, then clear both columns and set next_attempt_at = now() to send them again."
