@@ -10,11 +10,11 @@ Two levels, and a fact lives in one of them only:
 
 | Level | Holds | Does not hold |
 |---|---|---|
-| this file | what is true for every service: the platform and its money flows, versions, architectural rules, observability, ports, build, run, values that must agree between files | how one service works inside |
-| `<service>/CONTEXT.md` | one service: its neighbours, data, endpoints, algorithms with numbers, decisions with the reason and the rejected options, errors, configuration, metrics, tests | the shared rules: it links to them ("root, rule 7 of §3") |
+| this file | what is true for every service: the platform and its money flows, versions, architectural rules, observability, ports, build, run, every test of the platform, values that must agree between files | how one service works inside |
+| `<service>/CONTEXT.md` | one service: its neighbours, data, endpoints, algorithms with numbers, decisions with the reason and the rejected options, errors, configuration, metrics, what each of its tests checks | the shared rules: it links to them ("root, rule 7 of §3") |
 
-Read this file, then the context of the service you work on; the table of neighbours at its top names the contexts to
-read next.
+Read this file first: it shows the whole life of the platform, and every step names the section with its details. Then
+read the context of the service you build or change; the table of neighbours at its top names the contexts to read next.
 
 | Service | What it is for | Context |
 |---|---|---|
@@ -31,6 +31,7 @@ Where a question that crosses services is answered:
 
 | Question | Read |
 |---|---|
+| how a user is registered, welcomed and served, step by step | §1 "The life of a user" |
 | how a deposit or a withdrawal goes from the click to the final status | §1 "How money moves"; the saga: individuals-api §6; the money: transaction-service §1, §3; the provider call: payment-service §3; the notification: webhook-service §3, §4 |
 | what links one payment in every service | rule 8 of §3, "The id of a payment" |
 | what happens when the provider's answer is unknown | payment-service §3a, individuals-api §6 step 4 |
@@ -39,6 +40,7 @@ Where a question that crosses services is answered:
 | how a registration is rolled back | individuals-api §1 "Compensation policy", §2; person-service §3 |
 | who may call whom, and with which token | rules 7 and 8 of §3 |
 | which Kafka topics exist, who writes and who reads | §1 "Events in Kafka" |
+| how the whole platform is tested, and which tests cover a flow that crosses services | §7 "Every test of the platform" |
 | why something fails without an error | §8 "Values that must agree" |
 
 ---
@@ -84,6 +86,26 @@ Wallets and Transactions (both in transaction-service), Payment Service
 | **Webhook Service** | integration | the provider's signed notification → the event `PaymentStatusUpdated` in Kafka | Kafka, its own PostgreSQL (inbox and outbox); calls nobody, processes no money |
 | **Notification Service** (notification-service) | infrastructure | the user's notifications and the emails to send | reads Kafka; called only by Individuals API to list and mark as read; sends emails over SMTP; its own PostgreSQL |
 | **Fake Payment Provider** | external stub | imitates a real payment gateway: merchants, operations, outcome after a delay, signed webhooks; its own PostgreSQL | called by Payment Service; sends webhooks to the merchant's address (webhook-service) |
+
+### The life of a user
+
+The whole chain in one place; how each step works inside and what happens when it fails is in the named section. The
+diagram: `docs/diagrams/sequence-registration.puml`.
+
+| Step | Who does it | What exists afterwards | Details |
+|---|---|---|---|
+| 1. Registration | individuals-api → person-service | the individual with its user and address; its id is the `user_uid` of the whole platform | individuals-api §2, person-service §3 |
+| 2. The account | individuals-api → Keycloak | the account with `user_uid`, then its password and the role `USER` | individuals-api §2 |
+| 3. The confirmation | individuals-api → person-service | the registration is complete and `UserRegistered` is in the outbox, one database transaction | person-service §4 |
+| 4. The tokens | individuals-api → Keycloak | the client gets **201** with the access and refresh tokens, without waiting for the steps below | individuals-api §2 |
+| 5. The event | person-service → Kafka | `UserRegistered` in `user.registered` | person-service §4 |
+| 6. The notification | Kafka → notification-service | one notification and one queued email, one database transaction | notification-service §3 |
+| 7. The email | notification-service → the mail server | the welcome email | notification-service §5 |
+| 8. `/me` | individuals-api → person-service | the profile; Keycloak is not asked | individuals-api §3 |
+| 9. The notifications | individuals-api → notification-service | the user reads the list and marks as read; also the final status of each deposit and withdrawal (below) | individuals-api §7, notification-service §4 |
+
+A failure at step 2 rolls the registration back: the account and the individual are removed, the email is free again.
+From step 3 on nothing is rolled back: the user is complete, and a late event or email is delivered later.
 
 ### How money moves
 
@@ -132,7 +154,7 @@ publishes `PaymentStatusUpdated` keyed by `transactionUid` to
 their own consumer group and finish their row only from a non-final status.
 transaction-service then publishes each final status of a deposit or a withdrawal,
 `TransactionStatusChanged` keyed by `userUid`, to `transaction.status.changed`
-through its own outbox.
+through its own outbox; notification-service turns it into the user's notification.
 
 ### Events in Kafka
 
@@ -687,6 +709,64 @@ run in the image - `make test` and `make it` do that.
   only seconds for a neighbour, so the individuals-api collection first calls
   every service directly once (warm-up); status polling waits up to about a
   minute for the payment provider, whose first Kafka round trip is slow too.
+
+### Every test of the platform
+
+| Level | What it proves | Run |
+|---|---|---|
+| contract | the OpenAPI file of a service is valid; code, clients and Swagger come from it | inside `make check` |
+| unit | the rules of one class, neighbours mocked | `make test` |
+| integration | one whole service against real PostgreSQL, Kafka, Keycloak or Mailpit (Testcontainers), one class per interaction | `make it` (stops the stack first) |
+| Postman | all services together on the running stack, each called through its real neighbours | `postman/`, one collection per service |
+| failure checks | the running stack with one part stopped, by hand | below |
+
+No integration test starts two of our services: a neighbour is a stub or an event put into Kafka by the test (the
+Schema Registry is `mock://`). That the services really understand each other is proved by the Postman collections.
+
+| Service | Unit | Integration | Real in the integration tests | What each class checks |
+|---|---|---|---|---|
+| individuals-api | 162 | 92 | Keycloak and PostgreSQL; the other services are HTTP stubs | [`individuals-api/CONTEXT.md`](individuals-api/CONTEXT.md) §9 |
+| person-service | 48 | 35 | PostgreSQL, Kafka | [`person-service/CONTEXT.md`](person-service/CONTEXT.md) §7 |
+| transaction-service | 133 | 137 | two PostgreSQL shards, Kafka | [`transaction-service/CONTEXT.md`](transaction-service/CONTEXT.md) §5 |
+| currency-rate-service | 27 | 30 | PostgreSQL; a stub of the rate provider | [`currency-rate-service/CONTEXT.md`](currency-rate-service/CONTEXT.md) §9 |
+| fake-payment-provider | 50 | 80 | PostgreSQL; a stub that receives its webhooks | [`fake-payment-provider/CONTEXT.md`](fake-payment-provider/CONTEXT.md) §12 |
+| payment-service | 42 | 33 | PostgreSQL, Kafka; the provider faked over HTTP | [`payment-service/CONTEXT.md`](payment-service/CONTEXT.md) §7 |
+| webhook-service | 32 | 29 | PostgreSQL, Kafka | [`webhook-service/CONTEXT.md`](webhook-service/CONTEXT.md) §9 |
+| notification-service | 18 | 16 | PostgreSQL, Kafka, Mailpit | [`notification-service/CONTEXT.md`](notification-service/CONTEXT.md) §9 |
+| **All, 964** | **512** | **452** | | |
+
+Every service fails `check` below 80 % of line coverage, unit and integration tests together, generated code excluded
+(individuals-api: its package `service`).
+
+| Service | Integration classes | Unit classes |
+|---|---|---|
+| individuals-api | `AuthControllerIT`, `CurrencyRateIT`, `ErrorContractIT`, `KeycloakAccountRecoveryIT`, `NotificationIT`, `ObservabilityIT`, `PaymentMethodIT`, `PaymentRecoveryIT`, `PaymentSagaIT`, `PersonSchemaMigrationIT`, `RegistrationConfirmIT`, `WalletTransactionIT` | `CurrencyRateServiceClientTest`, `CurrentUserTest`, `DependencyFailurePredicateTest`, `KeycloakClaimsTest`, `KeycloakClientTest`, `NotificationClientTest`, `NotificationServiceTest`, `PasswordsMatchValidatorTest`, `PaymentClientTest`, `PersonClientTest`, `PropertiesValidationTest`, `TokenServiceTest`, `TransactionClientTest`, `TransactionServiceTest`, `UserServiceTest`, `WalletServiceTest` |
+| person-service | `AuditIT`, `IndividualRestControllerV1IT`, `ObservabilityIT`, `RegistrationConfirmIT`, `SchemaIT`, `ServiceAuthIT`, `TransactionRollbackIT` | `DateTimeUtilTest`, `GlobalExceptionHandlerTest`, `IndividualMapperTest`, `IndividualServiceTest`, `OutboxEventPublisherTest`, `RegistrationMetricsTest`, `UserUidLogFilterTest` |
+| transaction-service | `PendingTransactionIT`, `ProviderPaymentIT`, `SchemaUpgradeIT`, `ServiceAuthIT`, `ShardingIT`, `StatusChangedPublishIT`, `TransactionConversionIT`, `TransactionDepositFeeIT`, `TransactionKafkaIT`, `TransactionMetricsIT`, `TransactionRestControllerV1IT`, `TransactionStatusSearchIT`, `TransactionTransferIT`, `TransactionWithdrawalIT`, `WalletRestControllerV1IT` | `DateRangeValidatorTest`, `DifferentWalletsValidatorTest`, `GlobalExceptionHandlerTest`, `OfferTokenSignerTest`, `OfferTokenValidatorTest`, `TransactionKafkaConsumerTest`, `TransactionMapperTest`, `TransactionMetricsTest`, `TransactionServiceFinalizeTest`, `TransactionServiceQueryTest`, `TransactionServiceTest`, `TransactionServiceTransferTest`, `TransactionServiceWithdrawalTest`, `WalletMapperTest`, `WalletServiceTest` |
+| currency-rate-service | `CurrencyRateRestIT`, `RateUpdateIT` | `CurrencyRateMapperTest`, `CurrencyRateRestControllerV1Test`, `ExchangeRateServiceTest`, `ExchangeRateServiceUpdateTest`, `ExternalRateProviderClientTest`, `RateMetricsTest`, `RateUpdateSchedulerTest` |
+| fake-payment-provider | `DatabaseConstraintsIT`, `IncomingWebhookIT`, `MerchantRegistrationIT`, `PayoutRestIT`, `QueryPlanIT`, `SchemaUpgradeIT`, `SimulatorIT`, `TransactionRestIT`, `WebhookDeliveryIT` | `AuthServiceTest`, `NotificationUrlValidatorTest`, `OperationOutcomeServiceTest`, `OperationTest`, `PaymentMethodRulesTest`, `ProviderMetricsTest`, `TransactionServiceTest`, `WebhookDeliverySchedulerTest`, `WebhookSecretEncryptorTest`, `WebhookSignerTest` |
+| payment-service | `PaymentMethodsIT`, `PaymentProviderIT`, `PaymentReconciliationIT`, `PaymentStatusUpdatedIT`, `SchemaUpgradeIT`, `ServiceAuthIT` | `FakePaymentProviderAdapterTest`, `PaymentMetricsTest`, `PaymentServiceTest` |
+| webhook-service | `OutboxPublishIT`, `SchemaUpgradeIT`, `WebhookReceiveIT` | `FakePaymentProviderAdapterTest`, `OutboxEventPublisherTest`, `ProviderCallbackServiceTest`, `SignatureVerifierTest`, `WebhookMetricsTest`, `WebhookReceiverPropertiesTest`, `WebhookSignatureFilterTest` |
+| notification-service | `EmailSendIT`, `NotificationEventsIT`, `NotificationRestControllerV1IT` | `EmailSenderTest`, `NotificationMapperTest`, `NotificationMetricsTest`, `NotificationServiceTest` |
+
+**A flow that crosses services** is covered piece by piece, each service on its own side:
+
+| Flow | Tests, in the order of the flow |
+|---|---|
+| registration → the welcome email | individuals-api `AuthControllerIT`, `KeycloakAccountRecoveryIT`, `RegistrationConfirmIT` → person-service `RegistrationConfirmIT` (the outbox → `user.registered`) → notification-service `NotificationEventsIT`, `EmailSendIT` |
+| a deposit or a withdrawal is created | individuals-api `PaymentSagaIT`, `PaymentRecoveryIT` → transaction-service `TransactionRestControllerV1IT`, `TransactionWithdrawalIT`, `ProviderPaymentIT`, `PendingTransactionIT` → payment-service `PaymentProviderIT`, `PaymentReconciliationIT` → fake-payment-provider `TransactionRestIT`, `PayoutRestIT` |
+| the outcome of a payment comes back | fake-payment-provider `SimulatorIT`, `WebhookDeliveryIT` → webhook-service `WebhookReceiveIT`, `OutboxPublishIT` (`payment.status.updated`) → payment-service `PaymentStatusUpdatedIT` and transaction-service `TransactionKafkaIT`, `StatusChangedPublishIT` (`transaction.status.changed`) → notification-service `NotificationEventsIT` |
+| a transfer between currencies | currency-rate-service `RateUpdateIT`, `CurrencyRateRestIT` → individuals-api `CurrencyRateIT` → transaction-service `TransactionConversionIT` |
+| the user reads the notifications | individuals-api `NotificationIT` → notification-service `NotificationRestControllerV1IT` |
+| only a platform service gets in | `ServiceAuthIT` of person-service, transaction-service and payment-service, `CurrencyRateRestIT`, `NotificationRestControllerV1IT` |
+
+**Failure checks on the running stack**: stop one container, register a user, start it again.
+
+| Stopped | Expected while it is down | Expected after the start |
+|---|---|---|
+| `mailpit` | 201, the notification is visible, alert `NotificationEmailsNotSent` | exactly one email |
+| `notification-service` | 201, `/me` works, the list of notifications answers 503 | one notification, one email |
+| `kafka` | 201, `/me` works, the event waits in the outbox of person-service, alert `PersonOutboxNotDrained` | the outbox is empty, one notification, one email |
 
 ---
 

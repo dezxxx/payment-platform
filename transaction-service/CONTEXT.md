@@ -169,3 +169,41 @@ event); this service keeps the provider's id of the operation and tells other se
 | Outbox | `finishPending` that changed 1 row inserts an `outbox_events` row in the same database transaction as the status and the money (outcome or cancel); 0 rows (a repeat, a cancel after the outcome) insert nothing: one final status = one event. The row: `uid` = `eventId`, `payload` JSONB, `traceparent` of the request or event that finished it, `user_uid` (the sharding key, so the row lives in the shard of its transaction). Written through JPA (`OutboxEventEntity`, `Persistable` with `isNew = true`: no SELECT before the insert). Rejected: native SQL with `CAST(? AS jsonb)` - ShardingSphere's parser breaks it |
 | The publisher | `TransactionStatusPublisher`, every `transaction.outbox.publish-interval` (1 s), each shard on its own through the storage-unit pools ShardingSphere already opened (`ShardDataSources`): in one shard transaction `FOR UPDATE SKIP LOCKED` up to `batch-size` rows by `created_at`, send with key `userUid` and wait for the ack (`send-timeout` 5 s, producer `acks=all`, idempotence on), then `sent_at`. The first row Kafka does not take stops the batch of that shard, so a later event of a user never overtakes an earlier one; a row that cannot be turned into an event gets `failed_at` + `failure_reason`, ERROR, and the batch goes on - it would fail on every run and hold the events of the whole shard (support fixes the cause and clears both columns, then it is sent); a shard that is down is logged and the other one is sent. Why not through ShardingSphere: `SKIP LOCKED` and a per-shard stop need one physical database. At-least-once: a crash after the ack resends the row with the same `eventId`, readers deduplicate by it |
 | Metrics | `transaction_outbox_unsent{shard}` and `transaction_outbox_failed{shard}` (counted after each run, a scrape never queries; -1 when the shard cannot be counted), alerts `TransactionOutboxNotDrained` (unsent not 0 for 2 minutes, critical) and `TransactionOutboxEventFailed` (a row set aside, critical); dashboard panels "Status events not yet in Kafka, by shard" and "Another provider id reported" |
+
+---
+
+## 5. Tests
+
+`make transaction-test` (unit), `make transaction-it` (integration, Testcontainers; the stack must be down - memory),
+`make transaction-check` - both, the contract and line coverage of at least 80 %.
+
+Integration tests run the whole application against two PostgreSQL shards and a real Kafka (the Schema Registry is
+`mock://`). `TestTokens` signs the service token, `IntegrationTest` holds the containers and the common steps (a wallet,
+an offer, a confirm).
+
+| Integration class | Checks |
+|---|---|
+| `WalletRestControllerV1IT` | create, read, list; an unknown and an archived type, another user's and an archived wallet → 404 |
+| `TransactionRestControllerV1IT` | deposit init / confirm: a repeat gives the same transaction; a changed, foreign or wrong-type `offerToken`; cancel, and a second cancel without a second refund |
+| `TransactionWithdrawalIT` | `amount + fee` debited once, funds spent after init; 20 times: two confirms race for the funds of one, never below zero |
+| `TransactionTransferIT` | money moved once, the same wallet twice, different currencies without a rate; 20 times: A→B and B→A at once, no deadlock |
+| `TransactionConversionIT` | transfer between currencies: the rate and `targetAmount` kept, below 1 USD, a result of 0.00, wrong codes |
+| `TransactionDepositFeeIT` | a 2 % deposit fee reaches every party: the offer, the provider's total, the row, the wallet |
+| `TransactionStatusSearchIT` | the status, every search filter, pages, nothing of another user |
+| `TransactionKafkaIT` | `payment.status.updated` → the outcome: success, failure with a refund, a repeat, success after a cancel, an unknown transaction and another provider's id → DLT |
+| `StatusChangedPublishIT` | outbox → `transaction.status.changed`: one event per final status, an unreadable row does not hold the next one |
+| `ProviderPaymentIT` | the provider's id written once, a repeat, another id → 409, a transfer → 404 |
+| `PendingTransactionIT` | the recovery: what is due, two callers never get the same transaction, complete credits once |
+| `ServiceAuthIT` | 401, 403 for a user's token (no money moves), the open actuator |
+| `ShardingIT` | the migrations on both shards, a wallet on exactly one, a wallet type on both, the `requestId` claim waits for the first one |
+| `SchemaUpgradeIT` | a shard of the previous release keeps its rows; a `PENDING` withdrawal known only by its payment key stops the migration |
+| `TransactionMetricsIT` | the gauges add up both shards, each shard has its connection gauges |
+
+Unit: `TransactionServiceTest` (deposit), `TransactionServiceWithdrawalTest`, `TransactionServiceTransferTest`,
+`TransactionServiceFinalizeTest` (the outcome and the cancel), `TransactionServiceQueryTest`, `WalletServiceTest`,
+`OfferTokenSignerTest`, the validators (`OfferTokenValidatorTest`, `DateRangeValidatorTest`,
+`DifferentWalletsValidatorTest`), the mappers, `TransactionKafkaConsumerTest`, `TransactionMetricsTest`,
+`GlobalExceptionHandlerTest`.
+
+Postman: `postman/transaction-service.postman_collection.json` - wallets, deposit, withdrawal, transfer, transfer between
+currencies, status and search, every failure, a direct request without the service token.

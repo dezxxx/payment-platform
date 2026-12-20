@@ -7,7 +7,7 @@ This file holds only notification-service.
 | Linked with | How | Details |
 |---|---|---|
 | person-service | no call: it publishes `UserRegistered` to `user.registered` once a registration is confirmed | [`person-service/CONTEXT.md`](../person-service/CONTEXT.md) §4 |
-| transaction-service | no call: it publishes `TransactionStatusChanged` to `transaction.status.changed` | [`transaction-service/CONTEXT.md`](../transaction-service/CONTEXT.md) §1 |
+| transaction-service | no call: it publishes `TransactionStatusChanged` to `transaction.status.changed` | [`transaction-service/CONTEXT.md`](../transaction-service/CONTEXT.md) §4 |
 | individuals-api | the only REST caller: the user's list and "mark as read"; service token with the role `SERVICE` | [`individuals-api/CONTEXT.md`](../individuals-api/CONTEXT.md) §7 |
 | Mailpit | the mail server of the stand, over SMTP | §5 |
 | Keycloak | only its public keys (JWKS, JSON Web Key Set), to check the service token | root, rule 7 of §3 |
@@ -193,6 +193,8 @@ Mailpit (Testcontainers), one class per interaction:
 | `NotificationEventsIT` | Kafka → notification: a registration with its email, a repeat, two threads with one event at the same moment, a deposit and a refused withdrawal without emails, an unreadable event → dead letters and the counter |
 | `EmailSendIT` | the queue → Mailpit: one email; a malformed address does not hold the next one; the mail server down → the notification is visible, the email goes out after it is back |
 | `NotificationRestControllerV1IT` | the list, the pages, "mark as read" and its repeat, a foreign notification, no owner, back to `NEW`, 401 and 403 |
+
+Unit: `NotificationServiceTest`, `EmailSenderTest`, `NotificationMapperTest`, `NotificationMetricsTest`.
 
 Postman: `postman/notification-service.postman_collection.json` - a registration, its notification and its email in
 Mailpit, a repeated confirmation, every refusal.

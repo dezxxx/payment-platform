@@ -246,7 +246,7 @@ transaction-test:
 transaction-it:
 	cd $(TRANSACTION) && $(TRANSACTION)/$(WRAPPER) integrationTest
 
-# contract, unit and integration tests
+# contract, unit and integration tests, the 80% coverage gate
 transaction-check:
 	cd $(TRANSACTION) && $(TRANSACTION)/$(WRAPPER) check
 

@@ -478,7 +478,7 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 | webhook-service | 61 | 32 | 29, real Kafka and PostgreSQL |
 | notification-service | 34 | 18 | 16, real Kafka, PostgreSQL and Mailpit |
 
-individuals-api, person-service, currency-rate-service, fake-payment-provider, payment-service, webhook-service and notification-service fail the build below 80% line coverage.
+Every service fails the build below 80% line coverage.
 
 ## Layout
 
