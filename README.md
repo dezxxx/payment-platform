@@ -544,3 +544,23 @@ make the service accept a notification the provider did not send, or sent long a
 | 11 | another spelling of the path, to miss the filter | refused | `WebhookReceiveIT.refusesOtherSpellingsOfPath` |
 | 12 | an empty secret in the settings, so that anyone can sign | the service does not start | `WebhookReceiverPropertiesTest.refusesBlankSecret` |
 | 13 | `Content-Type` of a form on a signed notification | **worked before the fix**, now saved as sent | `WebhookReceiveIT.keepsSignedBytesWhateverContentType` |
+
+### Module 8 - notification-service and the registration event
+
+- **Assistant:** Claude Code in agent mode.
+- **Done with it:** the design and the diagrams, notification-service, the confirmation of a registration and the outbox
+  in person-service, the notifications in individuals-api, tests, dashboards, alerts, Postman collections, documents.
+- **Checked on the running stack:** the mail server, notification-service and Kafka stopped one at a time. Every
+  registration went through, and after the start the user got one notification and one email.
+
+What had to be fixed in its work:
+
+| # | What was wrong | Fixed | Test |
+|---|---|---|---|
+| 1 | the event was sent when the individual was created: a registration rolled back later would still welcome the user | the event goes out only after the confirmation | person-service `RegistrationConfirmIT.keepsSilentBeforeConfirmation` |
+| 2 | a confirmed registration could still be rolled back, its welcome email would go out anyway | the row is locked, the roll-back gets 409 | person-service `RegistrationConfirmIT.confirmedRegistrationIsNotRolledBack` |
+| 3 | a login that fails right after the registration had no test | the registration stays confirmed, a later login sends nothing again | `KeycloakAccountRecoveryIT.keepsConfirmationWhenTheLoginFails` |
+| 4 | the standard Kafka error logger printed the whole event with the email address | the log has no content of the event | - |
+| 5 | `/me` gave out the Keycloak id and `emailVerified` and asked Keycloak on every call | the profile comes from person-service alone, both fields are gone | `UserServiceTest.answersWhoTheCallerIs`, `AuthControllerIT.meShowsTheProfileAsPersonServiceHoldsIt` |
+| 6 | the build of transaction-service did not check the test coverage | it fails below 80% like every other service | `make transaction-check` |
+| 7 | private methods were moved to utility classes without asking | they are back in the classes that use them | - |

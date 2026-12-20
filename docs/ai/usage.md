@@ -98,6 +98,11 @@ The ways and their tests:
 - A person-service test switched off trace propagation together with the exporter, so the `traceparent` header was
   missing only in the test; the setting now turns off the OTLP exporter only.
 - A test that counts the migrations was left at V005 after V006 was added.
+- `/me` gave out `keycloakUserId` and `emailVerified` and asked Keycloak for the registration date on every call; the
+  profile now comes from person-service alone.
+- The token examples in the contract looked like real tokens and were pasted into Swagger as such; they are plain text now.
+- The build of transaction-service had no coverage gate, unlike the other services, and its CONTEXT had no section about
+  the tests; both are added.
 
 ## Problems met and how they were solved
 
