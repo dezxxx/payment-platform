@@ -726,14 +726,14 @@ Schema Registry is `mock://`). That the services really understand each other is
 | Service | Unit | Integration | Real in the integration tests | What each class checks |
 |---|---|---|---|---|
 | individuals-api | 162 | 92 | Keycloak and PostgreSQL; the other services are HTTP stubs | [`individuals-api/CONTEXT.md`](individuals-api/CONTEXT.md) §9 |
-| person-service | 48 | 35 | PostgreSQL, Kafka | [`person-service/CONTEXT.md`](person-service/CONTEXT.md) §7 |
+| person-service | 48 | 37 | PostgreSQL, Kafka | [`person-service/CONTEXT.md`](person-service/CONTEXT.md) §7 |
 | transaction-service | 133 | 137 | two PostgreSQL shards, Kafka | [`transaction-service/CONTEXT.md`](transaction-service/CONTEXT.md) §5 |
 | currency-rate-service | 27 | 30 | PostgreSQL; a stub of the rate provider | [`currency-rate-service/CONTEXT.md`](currency-rate-service/CONTEXT.md) §9 |
 | fake-payment-provider | 50 | 80 | PostgreSQL; a stub that receives its webhooks | [`fake-payment-provider/CONTEXT.md`](fake-payment-provider/CONTEXT.md) §12 |
 | payment-service | 42 | 33 | PostgreSQL, Kafka; the provider faked over HTTP | [`payment-service/CONTEXT.md`](payment-service/CONTEXT.md) §7 |
 | webhook-service | 32 | 29 | PostgreSQL, Kafka | [`webhook-service/CONTEXT.md`](webhook-service/CONTEXT.md) §9 |
 | notification-service | 18 | 16 | PostgreSQL, Kafka, Mailpit | [`notification-service/CONTEXT.md`](notification-service/CONTEXT.md) §9 |
-| **All, 964** | **512** | **452** | | |
+| **All, 966** | **512** | **454** | | |
 
 Every service fails `check` below 80 % of line coverage, unit and integration tests together, generated code excluded
 (individuals-api: its package `service`).

@@ -152,15 +152,23 @@ status. The client does nothing, the money moves once.
 | Kafka | registrations and money go on, the events wait in the outboxes with `sent_at` empty | they are sent, nothing is lost or doubled |
 | notification-service | registrations and money go on, the events wait in Kafka; the list answers **503** | it reads the events from its last offset |
 | its database | the event is tried again every 30 seconds, 20 times, then goes to the dead letter topic | the alert `NotificationDeadLetters`: the event is published again from that topic |
-| the mail server | the notification is in the list, the email waits in `email_outbox` | the email is sent within a minute; an email can come twice when notification-service stops between the mail server's answer and its own COMMIT |
+| the mail server | the notification is in the list, the email waits in `email_outbox` | within 24 hours of the registration the email is sent within a minute after the start. Later the retries are over: `failed_at` is set, the alert `NotificationEmailFailed`, support puts the email back into the queue, [`notification-service/CONTEXT.md` §5](notification-service/CONTEXT.md#5-the-email-step-by-step). An email can come twice when notification-service stops between the mail server's answer and its own COMMIT |
 | person-service at the confirmation | the call is made 3 times, then the registration goes on without it | the alert `RegistrationUnconfirmed` after 10 minutes, the recovery below |
 
 **Recovery of an unconfirmed registration.** Alert `RegistrationUnconfirmed`: `registration_completed_at` is empty for over
 10 minutes. In this order:
 
-1. find the users: `SELECT id FROM person.individuals WHERE registration_completed_at IS NULL AND status <> 'ARCHIVED'`;
+1. find the users. The last condition leaves out those who are registering right now, their role may not be there yet:
+
+   ```sql
+   SELECT id FROM person.individuals
+   WHERE registration_completed_at IS NULL AND status <> 'ARCHIVED'
+     AND created < now() AT TIME ZONE 'UTC' - interval '10 minutes';
+   ```
+
 2. find the Keycloak account by its attribute `user_uid`, look at its password and the realm role `USER`;
-3. both are there: `POST /api/v1/individuals/confirm-registration/{id}`, the event and the email go out; a repeat changes nothing;
+3. both are there: `POST /api/v1/individuals/confirm-registration/{id}`, the event and the email go out; a repeat changes nothing.
+   **404** `INDIVIDUAL_NOT_FOUND`: the registration was rolled back in the meantime, no event and no email;
 4. one is missing: delete the account first, then `DELETE /api/v1/individuals/compensate-registration/{id}`; the email
    address is free again. There is no account: only the second call. A confirmed registration is not deleted: **409**
    `REGISTRATION_ALREADY_CONFIRMED`.
@@ -470,7 +478,7 @@ npx newman run postman/transaction-service.postman_collection.json --env-var cli
 | Service | Tests | Unit | Integration |
 |---|---|---|---|
 | individuals-api | 254 | 162 | 92, real Keycloak and PostgreSQL |
-| person-service | 83 | 48 | 35, real Kafka and PostgreSQL |
+| person-service | 85 | 48 | 37, real Kafka and PostgreSQL |
 | transaction-service | 270 | 133 | 137, two real PostgreSQL shards and Kafka |
 | currency-rate-service | 57 | 27 | 30, real PostgreSQL, a stub of the rate provider |
 | fake-payment-provider | 130 | 50 | 80, real PostgreSQL |
@@ -564,3 +572,6 @@ What had to be fixed in its work:
 | 5 | `/me` gave out the Keycloak id and `emailVerified` and asked Keycloak on every call | the profile comes from person-service alone, both fields are gone | `UserServiceTest.answersWhoTheCallerIs`, `AuthControllerIT.meShowsTheProfileAsPersonServiceHoldsIt` |
 | 6 | the build of transaction-service did not check the test coverage | it fails below 80% like every other service | `make transaction-check` |
 | 7 | private methods were moved to utility classes without asking | they are back in the classes that use them | - |
+| 8 | a confirmation that came while the registration was being rolled back answered 204 though the profile was gone: it read the row without a lock, then took the 0 updated rows for "confirmed already" | the confirmation locks the row at its first read, like the roll-back; the one that comes second gets 404 | person-service `RegistrationConfirmIT.confirmationDuringRollBackIsRefused` |
+| 9 | the recovery query also returned users who were registering at that moment, support could delete their accounts | only registrations older than 10 minutes, the same limit as the alert | person-service `RegistrationConfirmIT.recoveryQueryLeavesOutRegistrationInProgress` |
+| 10 | the documents promised every email after the mail server is back, the retries end after 24 hours | the limit and the way back into the queue are described | - |

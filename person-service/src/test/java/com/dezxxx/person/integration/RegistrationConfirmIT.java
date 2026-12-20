@@ -8,6 +8,7 @@ import com.dezxxx.person.api.model.IndividualResponseDto;
 import com.dezxxx.person.entity.IndividualEntity;
 import com.dezxxx.person.integration.support.IntegrationTest;
 import com.dezxxx.person.repository.IndividualRepository;
+import com.dezxxx.person.service.IndividualService;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -41,6 +42,15 @@ class RegistrationConfirmIT extends IntegrationTest {
 
     private static final Duration KAFKA_WAIT = Duration.ofSeconds(30);
 
+    private static final Duration LOCK_WAIT = Duration.ofSeconds(10);
+
+    // the query of README, "Recovery of an unconfirmed registration"
+    private static final String RECOVERY_QUERY = """
+            SELECT id FROM person.individuals
+            WHERE registration_completed_at IS NULL AND status <> 'ARCHIVED'
+              AND created < now() AT TIME ZONE 'UTC' - interval '10 minutes'
+            """;
+
     @Autowired
     private KafkaProperties kafkaProperties;
 
@@ -49,6 +59,9 @@ class RegistrationConfirmIT extends IntegrationTest {
 
     @Autowired
     private TransactionTemplate transactionTemplate;
+
+    @Autowired
+    private IndividualService individualService;
 
     @Test
     @DisplayName("A confirmed registration reaches Kafka as one event with the email of the user")
@@ -170,6 +183,45 @@ class RegistrationConfirmIT extends IntegrationTest {
     }
 
     @Test
+    @DisplayName("A confirmation that comes while the registration is being rolled back is refused, not reported as done")
+    void confirmationDuringRollBackIsRefused() throws Exception {
+        // given
+        UUID userUid = createIndividual(freshEmail("rolled-back")).getId();
+
+        // when
+        HttpStatusCode status;
+        try (ExecutorService thread = Executors.newSingleThreadExecutor()) {
+            Future<HttpStatusCode> confirmation = transactionTemplate.execute(rollBack -> {
+                individualService.compensateRegistration(userUid);
+                Future<HttpStatusCode> sent = thread.submit(() -> confirm(userUid));
+                awaitWaitingForLock();
+                return sent;
+            });
+            status = confirmation.get();
+        }
+
+        // then
+        assertThat(status.value()).isEqualTo(404);
+        assertThat(rowsOf("person.individuals", "id", userUid)).isZero();
+        assertThat(eventsOf(userUid)).isZero();
+    }
+
+    @Test
+    @DisplayName("The recovery query finds a registration stuck for 15 minutes and leaves out a user who is registering now")
+    void recoveryQueryLeavesOutRegistrationInProgress() {
+        // given
+        UUID stuck = createIndividual(freshEmail("stuck")).getId();
+        UUID inProgress = createIndividual(freshEmail("in-progress")).getId();
+        jdbc.update("update person.individuals set created = created - interval '15 minutes' where id = ?", stuck);
+
+        // when
+        List<UUID> found = jdbc.queryForList(RECOVERY_QUERY, UUID.class);
+
+        // then
+        assertThat(found).contains(stuck).doesNotContain(inProgress);
+    }
+
+    @Test
     @DisplayName("When Kafka is down, the registration is confirmed and the event is sent after Kafka is back")
     void eventWaitsForKafka() throws Exception {
         // given
@@ -211,6 +263,11 @@ class RegistrationConfirmIT extends IntegrationTest {
 
     private Map<String, Object> eventOf(UUID userUid) {
         return jdbc.queryForMap("select uid, sent_at from person.outbox_events where user_uid = ?", userUid);
+    }
+
+    private void awaitWaitingForLock() {
+        await().atMost(LOCK_WAIT).pollInSameThread().until(() -> Boolean.TRUE.equals(
+                jdbc.queryForObject("select exists (select from pg_locks where not granted)", Boolean.class)));
     }
 
     private void awaitSent(UUID userUid) {

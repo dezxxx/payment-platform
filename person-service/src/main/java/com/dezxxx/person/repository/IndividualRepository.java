@@ -21,7 +21,11 @@ public interface IndividualRepository extends JpaRepository<IndividualEntity, UU
             + " and i.status <> com.dezxxx.person.entity.IndividualStatus.ARCHIVED")
     Optional<IndividualEntity> findActiveByEmail(String email);
 
-    // a confirmation at the same moment waits for this row: either it is confirmed or it is deleted, never both
+    // a confirmation and a roll-back both lock the row at the first read: the second one waits and sees the result of the first
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select i from IndividualEntity i where i.id = :id and i.status <> com.dezxxx.person.entity.IndividualStatus.ARCHIVED")
+    Optional<IndividualEntity> findActiveByIdLocked(UUID id);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select i from IndividualEntity i where i.id = :id")
     Optional<IndividualEntity> findByIdLocked(UUID id);

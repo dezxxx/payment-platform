@@ -18,12 +18,13 @@ note across: Every request first passes the service-token check (sequence-servic
 == the confirmation ==
 IA -> Svc: POST /api/v1/individuals/confirm-registration/{id}
 group one DB transaction
-    Svc -> DB: SELECT the active individual with its user
-    alt not found or ARCHIVED
+    Svc -> DB: SELECT the active individual FOR UPDATE
+    note right of DB: the roll-back (compensate-registration) locks the same row first.\nAt the same moment: the second one waits for the COMMIT of the first.\nConfirmed first → the roll-back gets 409 (conflict); rolled back first → 404 here
+    alt not found, ARCHIVED or just rolled back
         Svc --> IA: 404 (not found) INDIVIDUAL_NOT_FOUND; nothing is written
     else found
         Svc -> DB: UPDATE individuals SET registration_completed_at = now\nWHERE id = :id AND registration_completed_at IS NULL
-        note right of DB: two requests at once: the second waits for the lock on the individuals row,\nthen sees registration_completed_at filled and gets 0 rows
+        note right of DB: two requests at once: the second waits at the SELECT for the lock on the individuals row,\nthen sees registration_completed_at filled and gets 0 rows
         alt 1 row
             Svc -> DB: INSERT outbox_events (uid = eventId, user_uid,\npayload: UserRegistered with the email of the profile, traceparent)
             note right of DB: traceparent: the trace starts in individuals-api with the registration request,\ncomes here with the HTTP call, and the row keeps it until the send
@@ -84,7 +85,8 @@ end note
 
 == recovery: registration_completed_at is NULL for more than 10 minutes ==
 Svc -> Sup: person.registration.unconfirmed (gauge) > 0 → alert
-Sup -> DB: the ids with registration_completed_at NULL
+Sup -> DB: the ids with registration_completed_at NULL and created more than 10 minutes ago
+note right of DB: a younger one may be registering right now, its role is not there yet
 Sup -> KC: the account by user_uid, its credentials and its realm roles
 note right of KC: individuals-api makes the account in this order: account → password → role USER.\nThe role is the last step and is not a default role of the realm. An account alone proves nothing:\nthe role may have failed and the deletion of the account after it too
 alt the account has a password and the role USER: the registration is complete

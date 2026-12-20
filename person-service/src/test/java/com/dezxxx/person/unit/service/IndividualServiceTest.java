@@ -361,7 +361,7 @@ class IndividualServiceTest {
     @DisplayName("The first confirmation of a registration queues one event about the new user")
     void firstConfirmationQueuesEvent() {
         // given
-        when(individualRepository.findActiveById(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
         when(individualRepository.markRegistrationCompleted(eq(INDIVIDUAL_ID), any())).thenReturn(1);
 
         // when
@@ -385,7 +385,7 @@ class IndividualServiceTest {
     @DisplayName("A confirmation repeated after a lost answer does not queue a second event")
     void repeatedConfirmationQueuesNothing() {
         // given
-        when(individualRepository.findActiveById(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
         when(individualRepository.markRegistrationCompleted(eq(INDIVIDUAL_ID), any())).thenReturn(0);
 
         // when
@@ -400,7 +400,7 @@ class IndividualServiceTest {
     void queuedEventKeepsTrace() {
         // given
         givenCurrentTrace();
-        when(individualRepository.findActiveById(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
         when(individualRepository.markRegistrationCompleted(eq(INDIVIDUAL_ID), any())).thenReturn(1);
 
         // when
@@ -414,7 +414,7 @@ class IndividualServiceTest {
     @DisplayName("The registration of an unknown or archived user cannot be confirmed")
     void confirmNotFound() {
         // given
-        when(individualRepository.findActiveById(INDIVIDUAL_ID)).thenReturn(Optional.empty());
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.empty());
 
         // when / then
         assertThatThrownBy(() -> individualService.confirmRegistration(INDIVIDUAL_ID))

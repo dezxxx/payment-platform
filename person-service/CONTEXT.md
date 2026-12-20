@@ -116,11 +116,12 @@ so Spring's own failures (bad JSON, 405, 415, `@Valid`) have the same body and k
 A row in `individuals` does not prove a registration: the Keycloak account comes after it and may fail. individuals-api
 calls `POST /confirm-registration/{id}` once the account has its password and role.
 
-1. One DB transaction: `UPDATE individuals SET registration_completed_at = now WHERE id AND it is NULL`.
+1. One DB transaction. `SELECT … FOR UPDATE` of the active individual (`findActiveByIdLocked`); none → 404. Then
+   `UPDATE individuals SET registration_completed_at = now WHERE id AND it is NULL`.
    - 1 row: `INSERT outbox_events` with `UserRegistered` {`eventId`, `userUid`, `email`, `occurredAt`}, the trace of the
      request in `traceparent`.
    - 0 rows: confirmed by an earlier call, nothing is written. A lost answer and two calls at once give one event.
-   An unknown or archived individual → 404.
+   404: the individual is unknown, archived or just rolled back.
 2. `OutboxEventPublisher`, every second, in one DB transaction: up to 100 unsent rows under `FOR UPDATE SKIP LOCKED`, the
    key is `userUid`, `acks: all`, an idempotent producer, up to 10 s for the ack, then `sent_at`.
 
@@ -129,13 +130,13 @@ calls `POST /confirm-registration/{id}` once the account has its password and ro
 | Kafka is down | `sent_at` stays NULL, the batch stops, the next run sends the same `eventId`; alert `PersonOutboxNotDrained` after 2 minutes |
 | a crash after the ack and before the COMMIT | the event is sent again with the same `eventId`, notification-service drops the repeat |
 | the payload cannot be read | `failed_at`, `failure_reason`, ERROR, the next events go on; alert `PersonOutboxEventFailed`. Support fixes the cause and clears both columns |
-| the confirmation never arrived | `registration_completed_at` stays NULL; after 10 minutes the alert `RegistrationUnconfirmed`. Support looks at the Keycloak account by `user_uid`: the password and the role `USER` are there → repeat `confirm-registration`; otherwise delete the account and call `compensate-registration` |
+| the confirmation never arrived | `registration_completed_at` stays NULL; after 10 minutes the alert `RegistrationUnconfirmed`. Support takes only individuals older than those 10 minutes (the query is in README, "Recovery of an unconfirmed registration"): a younger one may be registering right now. It looks at the Keycloak account by `user_uid`: the password and the role `USER` are there → repeat `confirm-registration`; otherwise delete the account and call `compensate-registration` |
 
 | Decision | Why | Rejected |
 |---|---|---|
 | The event after the confirmation, not at the create | a registration that is rolled back must not welcome anybody | publishing at the create |
 | Published here through an outbox | the mark and the event are one COMMIT | individuals-api sending to Kafka: it has no database, so a crash between Keycloak and Kafka loses the event without a trace |
-| The compensation locks the row (`FOR UPDATE`) and refuses a confirmed registration | a confirmation and a compensation at the same moment end in one of the two: without the check the profile is deleted while its welcome email goes out | trusting the caller never to mix the two calls |
+| The confirmation and the compensation both lock the row (`FOR UPDATE`) at their first read; the compensation refuses a confirmed registration | support can roll back a user who is still registering. The second call waits for the COMMIT of the first and sees its result: 409 for the compensation, 404 for the confirmation. With a plain read the confirmation sees a profile that is being deleted, updates 0 rows and answers 204 as if confirmed | trusting the caller never to mix the two calls; `REPEATABLE READ`: the loser fails with a serialization error and needs a retry |
 | A column of its own, not `status` | `status` is about the individual (`NEW`, `VERIFIED`, `ARCHIVED`), the confirmation about the registration | a fourth status |
 | `registration_completed_at` is not audited | it changes once and keeps its own time | - |
 
@@ -183,7 +184,7 @@ contract and line coverage of at least 80 %.
 | Class | Checks |
 |---|---|
 | `IndividualServiceTest`, `IndividualMapperTest`, `GlobalExceptionHandlerTest`, `DateTimeUtilTest`, `UserUidLogFilterTest`, `OutboxEventPublisherTest`, `RegistrationMetricsTest` | the rules of the service, the mapping, every error body, UTC, `user_uid` in the logs, the outbox, the gauges |
-| `RegistrationConfirmIT` | confirm → outbox → Kafka: one event for a lost answer and for two calls at once, Kafka down, an unknown and an archived individual, a confirmed registration that cannot be compensated |
+| `RegistrationConfirmIT` | confirm → outbox → Kafka: one event for a lost answer and for two calls at once, Kafka down, an unknown and an archived individual, a confirmed registration that cannot be compensated, a confirmation during a compensation → 404, the recovery query of README skips a registration in progress |
 | `IndividualRestControllerV1IT` | every endpoint: create, a repeated email, reads, PATCH, the soft delete, the compensation that leaves no row and frees the email |
 | `TransactionRollbackIT` | a failure in the middle changes nothing |
 | `AuditIT` | the revisions and the modified flags of the changed fields |

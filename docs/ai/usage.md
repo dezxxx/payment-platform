@@ -91,6 +91,12 @@ The ways and their tests:
   would still have sent the welcome email. The event goes out only after the confirmation.
 - A confirmed registration could still be deleted by the compensation call, its welcome email would go out anyway:
   person-service now locks the row and answers 409.
+- Only the roll-back locked the row at its first read. A confirmation at the same moment read the profile without a lock,
+  updated 0 rows and answered 204 as "confirmed already", though the profile was deleted. Now both lock first, the
+  confirmation that comes second gets 404.
+- The recovery query in README had no age limit and returned users who were registering at that moment; it has the 10
+  minutes of the alert now.
+- README promised the email after any stop of the mail server; the retries end after 24 hours, then support returns it.
 - The standard Kafka error logger printed the whole event, with the email address, when a dead letter could not be
   sent; notification-service logs it without the content.
 - Private methods were moved to utility classes without asking; they are back in the classes that use them.
@@ -239,6 +245,8 @@ The first version called the gateway as well as receiving its webhooks; the call
   writes `registration_completed_at` and the outbox row in one transaction; a repeated call updates 0 rows and adds no event.
 - **The confirmation never arrived** → a gauge of the registrations without it for over 10 minutes, an alert, a described
   recovery: the password and the role in Keycloak decide between a confirmation and a roll-back.
+- **A confirmation and a roll-back at the same moment (a non-repeatable read)** → both start with `SELECT … FOR UPDATE` of
+  the individual: the second one waits for the COMMIT of the first and gets 404 or 409, never a false 204.
 - **One event delivered twice, two emails** → `UNIQUE (event_id)` with `ON CONFLICT DO NOTHING`, the email task in the
   same transaction only for a new notification.
 - **The mail server is down** → the email is a row of `email_outbox`, not a call inside the Kafka listener: the offset

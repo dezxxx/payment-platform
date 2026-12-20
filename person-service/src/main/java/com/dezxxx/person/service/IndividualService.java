@@ -112,7 +112,8 @@ public class IndividualService {
     @Observed(name = OPERATIONS, contextualName = "individualService.confirmRegistration", lowCardinalityKeyValues = {"operation", "confirmRegistration"})
     public void confirmRegistration(UUID id) {
         UserUidLog.put(id);
-        IndividualEntity individual = findIndividual(id);
+        IndividualEntity individual = individualRepository.findActiveByIdLocked(id)
+                .orElseThrow(() -> new PersonException(ErrorCode.INDIVIDUAL_NOT_FOUND));
         Instant completedAt = Instant.now();
         if (individualRepository.markRegistrationCompleted(id, completedAt) == 0) {
             log.info("Registration of {} is confirmed already", id);
