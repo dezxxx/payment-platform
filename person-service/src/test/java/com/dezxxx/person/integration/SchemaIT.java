@@ -27,7 +27,7 @@ class SchemaIT extends IntegrationTest {
     private CountryRepository countryRepository;
 
     @Test
-    @DisplayName("given the service started, when reading Flyway history, then V001 to V005 are applied and successful")
+    @DisplayName("given the service started, when reading Flyway history, then V001 to V006 are applied and successful")
     void appliesEveryMigration() {
         // when
         List<String> versions = jdbc.queryForList(
@@ -35,7 +35,7 @@ class SchemaIT extends IntegrationTest {
                 String.class);
 
         // then
-        assertThat(versions).containsExactly("001", "002", "003", "004", "005");
+        assertThat(versions).containsExactly("001", "002", "003", "004", "005", "006");
     }
 
     @Test

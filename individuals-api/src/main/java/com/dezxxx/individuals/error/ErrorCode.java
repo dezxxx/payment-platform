@@ -41,6 +41,8 @@ public enum ErrorCode {
 
     TRANSACTION_NOT_FOUND(HttpStatus.NOT_FOUND, "Transaction not found"),
 
+    NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "Notification not found"),
+
     RATE_NOT_FOUND(HttpStatus.UNPROCESSABLE_CONTENT, "No valid rate for the currency pair"),
 
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not supported for this path"),

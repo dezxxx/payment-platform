@@ -8,20 +8,29 @@ import com.dezxxx.person.api.model.UpdateIndividualRequestUserAddressDto;
 import com.dezxxx.person.entity.CountryEntity;
 import com.dezxxx.person.entity.IndividualEntity;
 import com.dezxxx.person.entity.IndividualStatus;
+import com.dezxxx.person.entity.OutboxEventEntity;
 import com.dezxxx.person.exception.ErrorCode;
 import com.dezxxx.person.exception.PersonException;
+import com.dezxxx.person.kafka.UserRegisteredPayload;
 import com.dezxxx.person.logging.UserUidLog;
 import com.dezxxx.person.mapper.IndividualMapper;
 import com.dezxxx.person.repository.CountryRepository;
 import com.dezxxx.person.repository.IndividualRepository;
+import com.dezxxx.person.repository.OutboxEventRepository;
 import com.dezxxx.person.repository.UserRepository;
 import io.micrometer.observation.annotation.Observed;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 @Slf4j
 @Service
@@ -31,10 +40,18 @@ public class IndividualService {
 
     private static final String OPERATIONS = "individual.operations";
 
+    private static final String USER_REGISTERED = "UserRegistered";
+
+    private static final String TRACEPARENT = "traceparent";
+
     private final IndividualRepository individualRepository;
     private final UserRepository userRepository;
     private final CountryRepository countryRepository;
+    private final OutboxEventRepository outboxEventRepository;
     private final IndividualMapper individualMapper;
+    private final ObjectMapper objectMapper;
+    private final Tracer tracer;
+    private final Propagator propagator;
 
     @Transactional
     @Observed(name = OPERATIONS, contextualName = "individualService.create", lowCardinalityKeyValues = {"operation", "create"})
@@ -92,11 +109,29 @@ public class IndividualService {
     }
 
     @Transactional
+    @Observed(name = OPERATIONS, contextualName = "individualService.confirmRegistration", lowCardinalityKeyValues = {"operation", "confirmRegistration"})
+    public void confirmRegistration(UUID id) {
+        UserUidLog.put(id);
+        IndividualEntity individual = individualRepository.findActiveByIdLocked(id)
+                .orElseThrow(() -> new PersonException(ErrorCode.INDIVIDUAL_NOT_FOUND));
+        Instant completedAt = Instant.now();
+        if (individualRepository.markRegistrationCompleted(id, completedAt) == 0) {
+            log.info("Registration of {} is confirmed already", id);
+            return;
+        }
+        UUID eventId = queueUserRegistered(individual, completedAt);
+        log.info("Registration of {} is confirmed, event {} queued", id, eventId);
+    }
+
+    @Transactional
     @Observed(name = OPERATIONS, contextualName = "individualService.compensateRegistration", lowCardinalityKeyValues = {"operation", "compensateRegistration"})
     public void compensateRegistration(UUID id) {
         UserUidLog.put(id);
-        IndividualEntity individual = individualRepository.findById(id)
+        IndividualEntity individual = individualRepository.findByIdLocked(id)
                 .orElseThrow(() -> new PersonException(ErrorCode.INDIVIDUAL_NOT_FOUND));
+        if (individual.getRegistrationCompletedAt() != null) {
+            throw new PersonException(ErrorCode.REGISTRATION_ALREADY_CONFIRMED);
+        }
         individualRepository.delete(individual);
         log.info("Deleted individual {} to compensate its registration", id);
     }
@@ -118,6 +153,30 @@ public class IndividualService {
     private IndividualEntity findIndividual(UUID id) {
         return individualRepository.findActiveById(id)
                 .orElseThrow(() -> new PersonException(ErrorCode.INDIVIDUAL_NOT_FOUND));
+    }
+
+    private UUID queueUserRegistered(IndividualEntity individual, Instant completedAt) {
+        UserRegisteredPayload payload = new UserRegisteredPayload(individual.getId(), individual.getUser().getEmail(),
+                completedAt);
+        OutboxEventEntity event = new OutboxEventEntity();
+        event.setUid(UUID.randomUUID());
+        event.setCreatedAt(completedAt);
+        event.setUserUid(individual.getId());
+        event.setEventType(USER_REGISTERED);
+        event.setPayload(objectMapper.writeValueAsString(payload));
+        event.setTraceparent(currentTraceparent());
+        outboxEventRepository.save(event);
+        return event.getUid();
+    }
+
+    private String currentTraceparent() {
+        Span span = tracer.currentSpan();
+        if (span == null) {
+            return null;
+        }
+        Map<String, String> headers = new HashMap<>();
+        propagator.inject(span.context(), headers, Map::put);
+        return headers.get(TRACEPARENT);
     }
 
     private static UpdateIndividualRequestUserAddressDto newAddressOf(UpdateIndividualRequestDto request) {

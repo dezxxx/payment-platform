@@ -6,6 +6,7 @@ plugins {
     id("org.springframework.boot") version "4.1.0"
     id("io.spring.dependency-management") version "1.1.7"
     id("org.openapi.generator") version "7.25.0"
+    jacoco
     `maven-publish`
 }
 
@@ -91,6 +92,10 @@ tasks.withType<Test>().configureEach {
     }
 }
 
+jacoco {
+    toolVersion = "0.8.14"
+}
+
 tasks.test {
     filter { includeTestsMatching("com.dezxxx.transaction.unit.*") }
 }
@@ -105,6 +110,40 @@ val integrationTest = tasks.register<Test>("integrationTest") {
 }
 
 tasks.check { dependsOn(integrationTest) }
+
+val coveredClasses = { classes: FileCollection ->
+    files(classes.files.map {
+        fileTree(it) {
+            exclude("com/dezxxx/transaction/api/**", "com/dezxxx/transaction/TransactionServiceApplication.class")
+        }
+    })
+}
+
+tasks.named<JacocoReport>("jacocoTestReport") {
+    dependsOn(tasks.test, integrationTest)
+    executionData(fileTree(layout.buildDirectory).include("jacoco/*.exec"))
+    classDirectories.setFrom(coveredClasses(classDirectories))
+    reports {
+        html.required.set(true)
+        xml.required.set(true)
+    }
+}
+
+tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    dependsOn(tasks.named("jacocoTestReport"))
+    executionData(fileTree(layout.buildDirectory).include("jacoco/*.exec"))
+    classDirectories.setFrom(coveredClasses(classDirectories))
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.80".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.check { dependsOn(tasks.named("jacocoTestCoverageVerification")) }
 
 val contract = layout.projectDirectory.file("openapi/transaction-service.yaml")
 val generatedDir = layout.buildDirectory.dir("generated/openapi")

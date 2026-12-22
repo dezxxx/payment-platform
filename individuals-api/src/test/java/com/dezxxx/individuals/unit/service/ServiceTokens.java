@@ -36,7 +36,6 @@ final class ServiceTokens {
                 .claim("email", EMAIL)
                 .claim("given_name", "Ivan")
                 .claim("family_name", "Ivanov")
-                .claim("email_verified", true)
                 .issuedAt(Instant.parse("2026-03-14T09:30:00Z"))
                 .expiresAt(Instant.parse("2026-03-14T09:35:00Z"));
     }

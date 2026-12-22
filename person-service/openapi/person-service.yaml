@@ -154,6 +154,27 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /api/v1/individuals/confirm-registration/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IndividualId"
+    post:
+      tags: [individuals]
+      operationId: confirmRegistration
+      summary: The registration is complete in Keycloak too - the first call queues UserRegistered, a repeat changes nothing
+      responses:
+        "204":
+          description: Registration confirmed, now or by an earlier call
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /api/v1/individuals/compensate-registration/{id}:
     parameters:
       - $ref: "#/components/parameters/IndividualId"
@@ -168,6 +189,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/RegistrationConfirmed"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -506,6 +529,12 @@ components:
             $ref: "#/components/schemas/ProblemResponse"
     Conflict:
       description: Email already taken, or the individual was changed by someone else meanwhile
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ProblemResponse"
+    RegistrationConfirmed:
+      description: The registration is confirmed already, nothing is deleted (REGISTRATION_ALREADY_CONFIRMED)
       content:
         application/problem+json:
           schema:

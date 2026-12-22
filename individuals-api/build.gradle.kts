@@ -155,6 +155,12 @@ dependencies {
             providers.gradleProperty("paymentClientVersion").get()
     )
 
+    implementation(
+        "${providers.gradleProperty("notificationClientGroup").get()}:" +
+            "${providers.gradleProperty("notificationClientArtifact").get()}:" +
+            providers.gradleProperty("notificationClientVersion").get()
+    )
+
     implementation(libs.resilience4j.spring.boot4)
     implementation(libs.resilience4j.circuitbreaker)
     implementation(libs.resilience4j.reactor)

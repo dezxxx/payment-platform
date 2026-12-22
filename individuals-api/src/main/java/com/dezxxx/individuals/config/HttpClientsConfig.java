@@ -2,6 +2,7 @@ package com.dezxxx.individuals.config;
 
 import com.dezxxx.currency.client.api.CurrencyRateApi;
 import com.dezxxx.individuals.gateway.keycloak.client.KeycloakClient;
+import com.dezxxx.notification.client.api.NotificationsApi;
 import com.dezxxx.payment.client.api.PaymentsApi;
 import com.dezxxx.person.client.api.IndividualsApi;
 import com.dezxxx.transaction.client.api.TransactionsApi;
@@ -28,7 +29,8 @@ import reactor.netty.http.client.HttpClient;
                                 PersonServiceProperties.class,
                                 TransactionServiceProperties.class,
                                 CurrencyRateServiceProperties.class,
-                                PaymentServiceProperties.class})
+                                PaymentServiceProperties.class,
+                                NotificationServiceProperties.class})
 public class HttpClientsConfig {
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
@@ -68,6 +70,12 @@ public class HttpClientsConfig {
     }
 
     @Bean
+    WebClient notificationWebClient(WebClient.Builder builder, NotificationServiceProperties properties,
+                                    KeycloakClient keycloakClient) {
+        return serviceWebClient(builder, properties.baseUrl(), properties.responseTimeout(), keycloakClient);
+    }
+
+    @Bean
     CurrencyRateApi currencyRateApi(WebClient currencyRateWebClient) {
         return client(currencyRateWebClient, CurrencyRateApi.class);
     }
@@ -75,6 +83,11 @@ public class HttpClientsConfig {
     @Bean
     PaymentsApi paymentsApi(WebClient paymentWebClient) {
         return client(paymentWebClient, PaymentsApi.class);
+    }
+
+    @Bean
+    NotificationsApi notificationsApi(WebClient notificationWebClient) {
+        return client(notificationWebClient, NotificationsApi.class);
     }
 
     @Bean

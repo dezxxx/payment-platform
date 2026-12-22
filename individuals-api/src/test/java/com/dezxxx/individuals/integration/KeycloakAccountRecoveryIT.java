@@ -9,6 +9,8 @@ import com.dezxxx.individuals.integration.support.KeycloakProxy;
 import com.dezxxx.individuals.integration.support.KeycloakProxy.CreateAnswer;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.locks.LockSupport;
@@ -146,6 +148,7 @@ class KeycloakAccountRecoveryIT extends IntegrationTest {
         expectRegistrationError(email, HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE");
 
         // then
+        assertThat(PERSON_SERVICE.confirmedUserUids()).doesNotContain(userUid.toString());
         assertThat(keycloak.findUserByEmail(email)).isEmpty();
         assertThat(PERSON_SERVICE.compensatedUserUids()).contains(userUid.toString());
     }
@@ -191,6 +194,28 @@ class KeycloakAccountRecoveryIT extends IntegrationTest {
             assertThat(PERSON_SERVICE.compensatedUserUids()).contains(userUid.toString());
             assertThat(keycloak.findUserByEmail(email)).isEmpty();
         });
+    }
+
+    @Test
+    @DisplayName("The login right after the registration fails: the registration stays confirmed, a later login does not confirm it again")
+    void keepsConfirmationWhenTheLoginFails() {
+        // given
+        String email = freshEmail("login-fails");
+        KEYCLOAK_PROXY.failLogins();
+        expectRegistrationError(email, HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE");
+        KEYCLOAK_PROXY.reset();
+
+        // when
+        client.post()
+                .uri("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("email", email, "password", PASSWORD))
+                .exchange()
+                .expectStatus().isOk();
+
+        // then
+        assertThat(Collections.frequency(PERSON_SERVICE.confirmedUserUids(), userUid.toString())).isEqualTo(1);
+        assertThat(PERSON_SERVICE.compensatedUserUids()).doesNotContain(userUid.toString());
     }
 
     // the roll-back after a cancel runs on its own, after the client is gone

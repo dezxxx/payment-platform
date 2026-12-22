@@ -25,7 +25,7 @@ alt email taken
 end
 Svc -> Repo : country by alpha3 / alpha2
 Svc -> Map : DTO -> individual + user + address
-Svc -> Svc : status NEW
+Svc -> Svc : status NEW,\nregistration_completed_at empty
 Svc -> Repo : saveAndFlush(individual)
 Repo -> DB : INSERT addresses, users, individuals\n+ revision in person_history
 Svc -> Map : entities -> IndividualResponseDto
@@ -33,6 +33,8 @@ Svc --> Ctl : IndividualResponseDto
 deactivate Svc
 Ctl --> IA : 201, id = user_uid
 deactivate Ctl
+
+note over IA, DB : the registration is not complete yet, no event is written:\nindividuals-api confirms it after Keycloak (sequence-confirm-registration)
 
 == Archive (soft delete) ==
 IA -> Ctl : DELETE /api/v1/individuals/{id}
@@ -54,7 +56,12 @@ IA -> Ctl : DELETE /api/v1/individuals/compensate-registration/{id}
 activate Ctl
 Ctl -> Svc : compensateRegistration
 activate Svc
-Svc -> Repo : findById
+Svc -> Repo : findByIdLocked: SELECT … FOR UPDATE,\na confirmation at the same moment waits
+alt not found
+  Ctl --> IA : 404 (not found) INDIVIDUAL_NOT_FOUND
+else the registration is confirmed already
+  Ctl --> IA : 409 (conflict) REGISTRATION_ALREADY_CONFIRMED,\nnothing is deleted
+end
 Svc -> Repo : delete(individual)
 Repo -> DB : DELETE individuals, users, addresses\n+ DELETE revision in person_history
 deactivate Svc

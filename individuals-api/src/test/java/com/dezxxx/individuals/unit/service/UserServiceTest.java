@@ -40,6 +40,7 @@ import org.springframework.http.HttpStatus;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import reactor.test.publisher.TestPublisher;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("UserService")
@@ -84,6 +85,7 @@ class UserServiceTest {
                 .thenReturn(Mono.just(KEYCLOAK_USER_ID));
         when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
         when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
+        when(personClient.confirmRegistration(USER_UID)).thenReturn(Mono.empty());
         when(tokenService.issueTokens(EMAIL, PASSWORD)).thenReturn(Mono.just(new TokenResponseDto().userUid(USER_UID)));
 
         // when / then
@@ -97,6 +99,7 @@ class UserServiceTest {
         inOrder.verify(keycloakClient).createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString());
         inOrder.verify(keycloakClient).setAccountPassword(KEYCLOAK_USER_ID, PASSWORD);
         inOrder.verify(keycloakClient).assignPlatformRole(KEYCLOAK_USER_ID);
+        inOrder.verify(personClient).confirmRegistration(USER_UID);
         inOrder.verify(tokenService).issueTokens(EMAIL, PASSWORD);
         verify(keycloakClient, never()).deleteAccount(anyString());
         verify(metrics).registrationStarted();
@@ -142,6 +145,7 @@ class UserServiceTest {
         // then
         verify(keycloakClient).deleteAccount(KEYCLOAK_USER_ID);
         verify(personClient).compensateRegistration(USER_UID);
+        verify(personClient, never()).confirmRegistration(any());
         verify(tokenService, never()).issueTokens(anyString(), anyString());
         verify(metrics).registrationFailed();
         verify(metrics, never()).registrationSucceeded();
@@ -342,6 +346,7 @@ class UserServiceTest {
                 .thenReturn(Mono.just(KEYCLOAK_USER_ID));
         when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
         when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
+        when(personClient.confirmRegistration(USER_UID)).thenReturn(Mono.empty());
         when(tokenService.issueTokens(EMAIL, PASSWORD)).thenReturn(Mono.never());
 
         // when
@@ -352,6 +357,52 @@ class UserServiceTest {
         verify(keycloakClient, never()).findAccountIdByUserUid(anyString());
         verify(keycloakClient, never()).deleteAccount(anyString());
         verify(personClient, never()).compensateRegistration(any());
+    }
+
+    @Test
+    @DisplayName("The user is registered and logged in even when person-service does not confirm the registration")
+    void logsInWithoutConfirmation() {
+        // given
+        givenAccountIsReady();
+        when(personClient.confirmRegistration(USER_UID))
+                .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
+        when(tokenService.issueTokens(EMAIL, PASSWORD)).thenReturn(Mono.just(new TokenResponseDto().userUid(USER_UID)));
+
+        // when / then
+        StepVerifier.create(userService.register(request()))
+                .assertNext(tokens -> assertThat(tokens.getUserUid()).isEqualTo(USER_UID))
+                .verifyComplete();
+
+        // then
+        verify(keycloakClient, never()).deleteAccount(anyString());
+        verify(personClient, never()).compensateRegistration(any());
+    }
+
+    @Test
+    @DisplayName("A client that disconnects does not stop the confirmation of its registration")
+    void confirmsAfterTheClientLeft() {
+        // given
+        givenAccountIsReady();
+        TestPublisher<Void> confirmation = TestPublisher.create();
+        when(personClient.confirmRegistration(USER_UID)).thenReturn(confirmation.mono());
+
+        // when
+        Disposable registration = userService.register(request()).subscribe();
+        registration.dispose();
+
+        // then
+        confirmation.assertWasSubscribed();
+        confirmation.assertNotCancelled();
+        verify(keycloakClient, never()).deleteAccount(anyString());
+        verify(personClient, never()).compensateRegistration(any());
+    }
+
+    private void givenAccountIsReady() {
+        when(personClient.createPerson(request())).thenReturn(Mono.just(USER_UID));
+        when(keycloakClient.createAccount(EMAIL, FIRST_NAME, LAST_NAME, USER_UID.toString()))
+                .thenReturn(Mono.just(KEYCLOAK_USER_ID));
+        when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
+        when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
     }
 
     private void createAccountGetsNoAnswer() {
@@ -376,6 +427,7 @@ class UserServiceTest {
                 .thenReturn(Mono.just(KEYCLOAK_USER_ID));
         when(keycloakClient.setAccountPassword(KEYCLOAK_USER_ID, PASSWORD)).thenReturn(Mono.empty());
         when(keycloakClient.assignPlatformRole(KEYCLOAK_USER_ID)).thenReturn(Mono.empty());
+        when(personClient.confirmRegistration(USER_UID)).thenReturn(Mono.empty());
         when(tokenService.issueTokens(EMAIL, PASSWORD))
                 .thenReturn(Mono.error(new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE)));
 
@@ -413,18 +465,16 @@ class UserServiceTest {
     @DisplayName("UT-ME-001: given a valid bearer token, when asking who am I, then every field of the answer is filled")
     void answersWhoTheCallerIs() {
         // given
-        when(personClient.findProfile(USER_UID)).thenReturn(Mono.just(new PersonProfile(EMAIL, "Ivan", "Ivanov")));
-        when(keycloakClient.findRegisteredAt(KEYCLOAK_USER_ID)).thenReturn(Mono.just(REGISTERED_AT));
+        when(personClient.findProfile(USER_UID)).thenReturn(Mono.just(
+                new PersonProfile(EMAIL, "Ivan", "Ivanov", REGISTERED_AT)));
 
         // when / then
         StepVerifier.create(userService.currentUser(accessToken()))
                 .assertNext(user -> {
                     assertThat(user.getUserUid()).isEqualTo(USER_UID);
-                    assertThat(user.getKeycloakUserId()).isEqualTo(KEYCLOAK_USER_ID);
                     assertThat(user.getEmail()).isEqualTo(EMAIL);
                     assertThat(user.getFirstName()).isEqualTo("Ivan");
                     assertThat(user.getLastName()).isEqualTo("Ivanov");
-                    assertThat(user.getEmailVerified()).isTrue();
                     assertThat(user.getRoles()).containsExactly("USER");
                     assertThat(user.getRegisteredAt()).isEqualTo(REGISTERED_AT);
                 })
@@ -432,6 +482,7 @@ class UserServiceTest {
 
         // then
         verify(tokenService, never()).issueTokens(anyString(), anyString());
+        verifyNoInteractions(keycloakClient);
     }
 
     @Test
@@ -440,8 +491,7 @@ class UserServiceTest {
     void readsTheProfileFromPersonServiceNotFromTheToken() {
         // given
         when(personClient.findProfile(USER_UID))
-                .thenReturn(Mono.just(new PersonProfile(EMAIL, "Ivan", "Ivanov-Senior")));
-        when(keycloakClient.findRegisteredAt(KEYCLOAK_USER_ID)).thenReturn(Mono.just(REGISTERED_AT));
+                .thenReturn(Mono.just(new PersonProfile(EMAIL, "Ivan", "Ivanov-Senior", REGISTERED_AT)));
 
         // when / then
         StepVerifier.create(userService.currentUser(accessToken()))
@@ -454,7 +504,6 @@ class UserServiceTest {
     void answersNotFoundForAnIndividualPersonServiceNoLongerHas() {
         // given
         when(personClient.findProfile(USER_UID)).thenReturn(Mono.error(new ApiException(ErrorCode.NOT_FOUND)));
-        when(keycloakClient.findRegisteredAt(KEYCLOAK_USER_ID)).thenReturn(Mono.just(REGISTERED_AT));
 
         // when / then
         StepVerifier.create(userService.currentUser(accessToken()))

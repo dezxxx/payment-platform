@@ -9,6 +9,7 @@ box "transaction-service" #F5F9FF
     database "DB shard_0 / shard_1\ntransactions, outbox_events" as DB
 end box
 queue "Kafka\ntransaction.status.changed" as Kafka
+participant "notification-service" as NS
 
 == written with the status ==
 TS -> DB: one DB transaction: UPDATE transactions … WHERE status = 'PENDING' (1 row)\n+ INSERT outbox_events (TransactionStatusChanged, traceparent)\nfrom the outcome event (COMPLETED / FAILED) or the cancel (FAILED, CANCELLED)
@@ -42,7 +43,9 @@ loop every second, for shard_0 and shard_1
     end
 end
 
-note over TS, Kafka
+Kafka -> NS: NotificationKafkaConsumer in notification-service, own consumer group:\none notification per eventId
+
+note over TS, NS
   key = userUid: all events of one user in one partition, in the order of their COMMIT in the shard
   (a user lives in one shard). A crash after the ack and before the COMMIT sends the row again
   with the same eventId: readers deduplicate by eventId.

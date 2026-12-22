@@ -11,14 +11,15 @@ token. It has no database and is the source of truth for nothing.
 | Linked with | How | Details |
 |---|---|---|
 | Keycloak | accounts (Admin API), tokens, the users' JWT check | §1 "Keycloak realm", §2 |
-| person-service | `person-service-client`: creates and compensates an individual, the profile for `/me`, the user's country | [`person-service/CONTEXT.md`](../person-service/CONTEXT.md) §3; here §2, §3, §6 |
+| person-service | `person-service-client`: creates an individual, confirms or compensates its registration, the profile for `/me`, the user's country | [`person-service/CONTEXT.md`](../person-service/CONTEXT.md) §3; here §2, §3, §6 |
 | transaction-service | `transaction-service-client`: wallets, transactions, the cancel, the provider's payment id | [`transaction-service/CONTEXT.md`](../transaction-service/CONTEXT.md) §1-§4; here §4-§6 |
 | currency-rate-service | `currency-rate-service-client`: the rate of a pair | [`currency-rate-service/CONTEXT.md`](../currency-rate-service/CONTEXT.md) §4; here §5 |
 | payment-service | `payment-service-client`: payment methods, the payment by `transactionUid` | [`payment-service/CONTEXT.md`](../payment-service/CONTEXT.md) §3, §5; here §6 |
+| notification-service | `notification-service-client`: the user's notifications | [`notification-service/CONTEXT.md`](../notification-service/CONTEXT.md) §4; here §7 |
 | webhook-service, fake-payment-provider, Kafka | no link: the outcome of a payment reaches the user through the transaction's status | root, §1 |
 
-Diagrams: `docs/diagrams/individuals-api/`, the cross-service `docs/diagrams/sequence-deposit.puml` and
-`sequence-withdrawal.puml`.
+Diagrams: `docs/diagrams/individuals-api/`, the cross-service `docs/diagrams/sequence-registration.puml`,
+`sequence-deposit.puml` and `sequence-withdrawal.puml`.
 
 ---
 
@@ -126,7 +127,8 @@ When that happens the service:
   found by `user_uid` and the individual are deleted, a failed roll-back is logged at
   ERROR with the `user_uid`.
 
-Nothing here silently retries or pretends the registration succeeded.
+Nothing here silently retries or pretends the registration succeeded. person-service refuses to delete a confirmed
+registration (409), so a roll-back never removes a user who may already have the welcome email.
 
 ### Keycloak realm
 
@@ -191,7 +193,7 @@ Consequences for the gateway code:
 
 ## 2. Registration flow (the core scenario)
 
-Nine steps, in this order. The order **is** the design, not an implementation
+Ten steps, in this order. The order **is** the design, not an implementation
 detail: person-service goes first because it issues the identity, and a refusal
 from it leaves nothing to undo anywhere.
 
@@ -205,7 +207,9 @@ from it leaves nothing to undo anywhere.
    password**, carrying `user_uid` as a user attribute
 7. `PUT /admin/realms/{realm}/users/{id}/reset-password` — sets the password
 8. assigns the realm role `USER` (Keycloak gives no role on its own)
-9. logs in via `/realms/{realm}/protocol/openid-connect/token` (`password`) and
+9. `POST /api/v1/individuals/confirm-registration/{id}` - person-service marks the registration complete and
+   queues `UserRegistered`: the notification and the welcome email come from it
+10. logs in via `/realms/{realm}/protocol/openid-connect/token` (`password`) and
    returns access token, refresh token, lifetime and `user_uid`
 
 Step 6 body — note what is *not* in it:
@@ -232,7 +236,7 @@ Step 7 body:
 ```
 
 `temporary: false` is mandatory. A temporary password makes Keycloak attach the
-`UPDATE_PASSWORD` required action, and step 9 then fails with
+`UPDATE_PASSWORD` required action, and step 10 then fails with
 `400 invalid_grant: Account is not fully set up` — after everything else looked
 successful.
 
@@ -259,11 +263,21 @@ when the second one fails; the compensation below removes it.
 | the client closes the connection during the Keycloak steps | nothing — the connection is gone | nothing — the account found by `user_uid` and the individual are removed in the background |
 | the client closes the connection while person-service creates the individual, or individuals-api stops mid-registration | nothing | the individual; no `user_uid` is known to us, support finds it by the email |
 | the compensation itself | **503** `REGISTRATION_INCONSISTENT` | the individual; `user_uid` in the log for a manual clean-up |
-| login | **503** `DEPENDENCY_UNAVAILABLE` | everything — **not** an inconsistency |
+| the confirmation, after all its repeats | **201**, the registration goes on | everything; ERROR with `user_uid`, then the alert `RegistrationUnconfirmed` of person-service if the request never arrived |
+| login | **503** `DEPENDENCY_UNAVAILABLE` | everything, confirmed — **not** an inconsistency: the client logs in later, the welcome email goes out |
 
 The last row is the subtle one. If only the login failed, the individual and the
 account both exist and work; we merely failed to hand tokens over, and the caller
 can log in normally. So the login is outside the compensation.
+
+**The confirmation.** `PersonClient.confirmRegistration`: 3 s for an answer, 2 repeats with a pause of 1 s, only on
+`DEPENDENCY_UNAVAILABLE` (`individuals.person-service.confirm-timeout`, `confirm-retries`, `confirm-retry-pause`). The call
+is idempotent, so a lost answer is simply repeated. Its failure is logged and does not fail the registration: the user and
+the account are complete, only the welcome email is late, and support repeats the call (person-service §4). A client that
+leaves at this step does not stop it (`UserService.finishEvenIfClientLeaves`: `cache()` keeps the work running without its
+subscriber). It stands before the login, so a failed login does not cost the user the email. Rejected: sending the event from
+here - this service has no database, a crash between Keycloak and Kafka would lose it without a trace; rolling the
+registration back because of an email.
 
 **Compensation.** A failure at step 7 or 8 leaves an account that can never be
 logged into while its email stays taken, so `UserService.removeHalfMadeAccount`
@@ -328,6 +342,9 @@ sequenceDiagram
     Svc->>AGw: assign role USER
     AGw->>Kc: POST .../role-mappings/realm
     Kc-->>AGw: 204
+    Svc->>PGw: confirm the registration
+    PGw->>Ps: POST .../confirm-registration/ID<br/>3 s, up to 2 repeats
+    Ps-->>PGw: 204, UserRegistered is in the outbox
     Svc->>AGw: log in (through TokenService.issueTokens)
     AGw->>Kc: POST token grant_type=password
     Kc-->>AGw: access, refresh, expiresIn
@@ -350,6 +367,7 @@ sequenceDiagram
 | POST | `/api/v1/transactions/{deposit,withdrawal,transfer}/{init,confirm}` | Bearer, §4-§6 |
 | GET | `/api/v1/transactions`, `/api/v1/transactions/{transactionId}/status` | Bearer, §4 |
 | GET | `/api/v1/payment-methods?currency=` | Bearer, §6 |
+| GET, PATCH | `/api/v1/notifications/{userUid}`, `/api/v1/notifications/{id}/status` | Bearer, §7 |
 
 The contract is `openapi/individuals-api.yaml`; Swagger UI shows this file itself,
 copied into the jar, not a spec guessed from the code.
@@ -373,41 +391,38 @@ Keycloak normally rotates the refresh token too, so both tokens in the response
 are fresh. `200` on success; an expired or revoked token is `401`.
 
 **`GET /auth/me`** — protected. Spring Security validates the JWT against the
-realm's JWKS, then the service makes two calls in parallel: the profile from
-person-service by the token's `user_uid` (`PersonClient.findProfile` →
-`GET /api/v1/individuals/{id}`), and `GET /admin/realms/{realm}/users/{id}` by
-`sub` through `KeycloakClient`.
+realm's JWKS, then the service makes one call: the profile from person-service
+by the token's `user_uid` (`PersonClient.findProfile` →
+`GET /api/v1/individuals/{id}`). A bad or expired token is `401`.
 
-The call to Keycloak is deliberate, not laziness about parsing the token. A JWT
-is a snapshot from the moment it was issued and stays valid for its lifetime, so
-a token alone cannot tell us whether the account was disabled or deleted a
-minute ago; the Admin API can. It also carries fields the token does not, such
-as the creation timestamp. If the account is gone, `/me` answers `404`; if the
-token itself is bad or expired, `401`.
+Keycloak is not asked: it issues the tokens, the profile belongs to
+person-service, so `/me` answers while Keycloak is down. The price: an account
+deleted in Keycloak itself still gets `/me` until its access token expires
+(300 s), the same as every other endpoint. Rejected: an Admin API call on every
+`/me` - one more dependency for a check nothing else makes.
 
 The roles in `CurrentUserResponse` are read from the token's `realm_access`, not
-from a second Admin API call - they are already there and cost nothing. Keycloak's
+from the Admin API - they are already there and cost nothing. Keycloak's
 own roles (`default-roles-*`, `offline_access`, `uma_authorization`) are filtered
 out: they say what an account may do inside Keycloak, the client asks a business
 question.
 
-**`email`, `firstName` and `lastName` come from person-service, the owner of the
-profile.** individuals-api still writes a copy of the names into Keycloak at
+**`email`, `firstName`, `lastName` and `registeredAt` (the profile's `createdAt`)
+come from person-service, the owner of the profile.** individuals-api still writes a copy of the names into Keycloak at
 registration, and nothing keeps that copy in step: a PATCH in person-service
 changes only the original, and every new token is built from the stale copy.
 So nothing on the platform reads the names from the token. The token gives only
-what is genuinely about the account: `user_uid`, `sub`, `roles`,
-`email_verified`. An individual person-service no longer finds - archived by the
+what is genuinely about the account: `user_uid` and `roles`. An individual person-service no longer finds - archived by the
 soft delete - answers `404` on `/me`, even with a valid token.
 
-`registeredAt` is declared in `CurrentUserResponse` and comes from Keycloak's
-`createdTimestamp`, which is epoch milliseconds. `KeycloakClient` converts
-it to UTC and its method is `findRegisteredAt`, returning `Mono<OffsetDateTime>`
-— no layer above the client sees the raw number, and none of them holds a
-Keycloak payload either. The record it is parsed into,
-`KeycloakUserRepresentation`, is a private record inside `KeycloakClient` with that one field;
-it is named after Keycloak's own model so the name can be looked up in their
-reference.
+Not in the answer: Keycloak's `sub`, an internal id no client needs, and
+`emailVerified`: the platform does not verify addresses, the flag would always be
+`false`. The account keeps Keycloak's default `emailVerified: false`, which is
+true, and the login does not depend on it. Rejected: `true` at the registration -
+nobody checked the address; a verification link before the login - the
+registration answers with the tokens at once. The price: a mistyped address gets
+the welcome email. The email is the login and cannot be changed; everything on
+the platform is linked by `user_uid`, not by the email.
 
 ### The error body
 
@@ -550,7 +565,7 @@ service token.
 ### Circuit breakers
 
 One Resilience4j breaker per platform service: `person-service`,
-`transaction-service`, `currency-rate-service`, `payment-service`. Each client wraps its call with
+`transaction-service`, `currency-rate-service`, `payment-service`, `notification-service`. Each client wraps its call with
 `.transformDeferred(CircuitBreakerOperator.of(breakers.circuitBreaker(name)))`
 right after the timer and before the error translation, so the breaker sees the
 raw `WebClientResponseException`.
@@ -569,8 +584,8 @@ turns it into **503** `DEPENDENCY_UNAVAILABLE`, and the request never leaves.
 
 | Decision | Why | Rejected |
 |---|---|---|
-| On the four platform services only | they are ours and fail as a whole; the breaker spares the user a 5 s wait per request while one is down | Keycloak: an open breaker on it would block every login and the service token itself; Kafka: individuals-api does not use it |
-| No retries | init and confirm are repeated by the client; a retry inside would double the wait | Resilience4j `Retry` |
+| On the five platform services only | they are ours and fail as a whole; the breaker spares the user a 5 s wait per request while one is down | Keycloak: an open breaker on it would block every login and the service token itself; Kafka: individuals-api does not use it |
+| No retries, except the confirmation of a registration (§2) | init and confirm are repeated by the client; a retry inside would double the wait. Nobody repeats the confirmation of a registration: the client already has its answer | Resilience4j `Retry` |
 | The compensation call goes through the breaker too | person-service down means the compensation fails either way; the open breaker answers at once | a breaker-less path for one call: more code for the same outcome |
 
 Observability: Micrometer publishes `resilience4j_circuitbreaker_state`
@@ -661,7 +676,26 @@ the cancel in a loop - the request would hang; the recovery repeats the whole st
 
 ---
 
-## 7. Observability
+## 7. Notifications
+
+The notifications belong to notification-service; here the owner is checked and the request is passed on.
+
+| Endpoint | What this service does |
+|---|---|
+| `GET /api/v1/notifications/{userUid}?page&size` | `userUid` must be the `user_uid` of the token, otherwise **404 (not found or not yours)** `NOT_FOUND` without a call; then the list, newest first, `size` 1-100 |
+| `PATCH /api/v1/notifications/{id}/status` `{"status": "COMPLETED"}` | sends the `user_uid` of the token in `X-User-Uid`; notification-service finds the row by both |
+
+| Answer of notification-service | The client gets |
+|---|---|
+| 404 | **404 (not found or not yours)** `NOTIFICATION_NOT_FOUND`: an unknown id and a foreign one look the same |
+| 400, 401, 403 | **500** `INTERNAL_ERROR`: this service has checked the request already, so it is our bug or our token |
+| 5xx, a timeout, an open breaker | **503** `DEPENDENCY_UNAVAILABLE`; registration and money do not depend on it |
+
+Rejected: 403 for a foreign `userUid` - it would tell that such a user exists.
+
+---
+
+## 8. Observability
 
 The shared part is in the root, §3 "Observability". Dashboard `infra/grafana/dashboards/individuals-api.json`.
 
@@ -678,13 +712,14 @@ The shared part is in the root, §3 "Observability". Dashboard `infra/grafana/da
 | `external.transaction_service.requests` | timer | transaction-service call duration |
 | `external.currency_rate_service.requests` | timer | currency-rate-service call duration |
 | `external.payment_service.requests` | timer | payment-service call duration |
+| `external.notification_service.requests` | timer | notification-service call duration |
 | `individuals.payment.compensation{result}` | counter | the cancel of a transaction whose payment was refused: `done`, or `failed` (alert `PaymentCompensationFailed`) |
 | `resilience4j.circuitbreaker.*` | gauges, counters | breaker state and refused calls per platform service (§5) |
 
 **Every step of the auth scenarios is a named span**, so a trace reads as the scenario and not as bare `http post`:
-`registration` → `registration.createPerson`, `.createAccount`, `.resetPassword`, `.assignRole`, `.login` (on a failure
+`registration` → `registration.createPerson`, `.createAccount`, `.resetPassword`, `.assignRole`, `.confirmRegistration`, `.login` (on a failure
 `.rollbackAccount`, `.removeAccountIfCreated`, `.compensateRegistration`); `login` → `login.getToken`,
-`login.readUserUid`; the same for `refresh`; `me` → `me.findProfile`, `me.findRegisteredAt`. Named in the services: only a
+`login.readUserUid`; the same for `refresh`; `me` → `me.findProfile`. Named in the services: only a
 service knows which scenario a call belongs to. Done with `util/Spans`:
 `mono.name(step).tap(Micrometer.observation(registry))`. Rejected: `@Observed` - a method returning a `Mono` returns before
 the work starts, the span would close at once; `@WithSpan` - it needs the OpenTelemetry instrumentation starter, a
@@ -698,7 +733,7 @@ trace id.
 
 ---
 
-## 8. Build and tests
+## 9. Build and tests
 
 - Versions come from `gradle/libs.versions.toml`, the clients from Nexus by the coordinates in `gradle.properties`; the
   image is built from the repository root (root, §2 and §6).
@@ -714,7 +749,9 @@ trace id.
 | Integration class | Interaction |
 |---|---|
 | `AuthControllerIT` | registration, login and `/me` against a real Keycloak: the account, its `user_uid`, the service token sent to person-service |
-| `KeycloakAccountRecoveryIT` | §2 "Where it can break": a lost answer, a half-made account, a failed roll-back, a client that leaves |
+| `KeycloakAccountRecoveryIT` | §2 "Where it can break": a lost answer, a half-made account, a failed roll-back, a client that leaves, a login that fails after the confirmation |
+| `RegistrationConfirmIT` | §2 "The confirmation": one confirmation and the tokens, person-service that does not confirm (3 calls, the registration stays), no confirmation of a refused registration |
+| `NotificationIT` | §7: the token's user, a foreign list without a call, a foreign notification, 400, 401, 503 |
 | `ErrorContractIT` | the error body, the three 401 codes, an unknown path, 405 |
 | `ObservabilityIT` | the meters, the pushed traces and their step names, the log fields |
 | `PersonSchemaMigrationIT` | the migrations of person-service run on an empty PostgreSQL, twice |

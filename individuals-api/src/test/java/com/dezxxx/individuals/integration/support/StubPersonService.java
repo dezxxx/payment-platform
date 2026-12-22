@@ -25,6 +25,10 @@ public final class StubPersonService {
 
     private static final String COMPENSATION_PATH = "/api/v1/individuals/compensate-registration/{id}";
 
+    private static final String CONFIRMATION_PATH = "/api/v1/individuals/confirm-registration/{id}";
+
+    public static final String CREATED_AT = "2026-12-17T10:00:00Z";
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final List<String> receivedBodies = new CopyOnWriteArrayList<>();
@@ -37,12 +41,21 @@ public final class StubPersonService {
 
     private final List<String> compensatedUserUids = new CopyOnWriteArrayList<>();
 
+    private final List<String> confirmedUserUids = new CopyOnWriteArrayList<>();
+
+    private final AtomicReference<HttpResponseStatus> confirmationAnswer =
+            new AtomicReference<>(HttpResponseStatus.NO_CONTENT);
+
     private DisposableServer server;
 
     public void start() {
         server = HttpServer.create()
                 .port(0)
                 .route(routes -> routes
+                        .post(CONFIRMATION_PATH, (request, response) -> {
+                            confirmedUserUids.add(request.param("id"));
+                            return response.status(confirmationAnswer.get()).send();
+                        })
                         .delete(COMPENSATION_PATH, (request, response) -> {
                             compensatedUserUids.add(request.param("id"));
                             return response.status(HttpResponseStatus.NO_CONTENT).send();
@@ -50,7 +63,7 @@ public final class StubPersonService {
                         .post(INDIVIDUALS_PATH, (request, response) -> bodyOf(request).flatMap(body -> {
                             receivedBodies.add(body);
                             receivedAuthorizations.add(request.requestHeaders().get(HttpHeaderNames.AUTHORIZATION));
-                            user.set((ObjectNode) read(body).path("user").deepCopy());
+                            user.set(((ObjectNode) read(body).path("user").deepCopy()).put("createdAt", CREATED_AT));
                             return sendIndividual(response, HttpResponseStatus.CREATED);
                         }))
                         .get(INDIVIDUAL_PATH, (request, response) -> sendIndividual(response, HttpResponseStatus.OK))
@@ -87,6 +100,14 @@ public final class StubPersonService {
         UUID next = UUID.randomUUID();
         userUid.set(next);
         return next;
+    }
+
+    public List<String> confirmedUserUids() {
+        return List.copyOf(confirmedUserUids);
+    }
+
+    public void answerConfirmation(HttpResponseStatus status) {
+        confirmationAnswer.set(status);
     }
 
     public List<String> compensatedUserUids() {

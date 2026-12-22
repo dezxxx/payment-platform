@@ -1,6 +1,7 @@
 package com.dezxxx.person.entity;
 
 import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -19,6 +20,7 @@ import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.envers.Audited;
+import org.hibernate.envers.NotAudited;
 
 @Getter
 @Setter
@@ -51,6 +53,11 @@ public class IndividualEntity {
     private Instant verifiedAt;
 
     private Instant archivedAt;
+
+    // a concurrent PATCH would write NULL back
+    @NotAudited
+    @Column(insertable = false, updatable = false)
+    private Instant registrationCompletedAt;
 
     @Enumerated(EnumType.STRING)
     private IndividualStatus status;

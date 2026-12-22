@@ -1,4 +1,6 @@
 package com.dezxxx.individuals.gateway.person;
 
-public record PersonProfile(String email, String firstName, String lastName) {
+import java.time.OffsetDateTime;
+
+public record PersonProfile(String email, String firstName, String lastName, OffsetDateTime registeredAt) {
 }

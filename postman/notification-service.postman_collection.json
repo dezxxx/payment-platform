@@ -1,0 +1,884 @@
+{
+  "info": {
+    "name": "notification-service",
+    "description": "notification-service step by step: a registered user becomes a notification and one welcome email, the user reads it, and every refusal.\n\nThe collection plays individuals-api: it registers a user through it, then reads and marks the notifications with the service token and the user in X-User-Uid, and repeats the confirmation of the registration to show that the event and the email are not doubled. Every run makes a fresh user, so it can be run again on the same database.\n\nbaseUrl is http://localhost:8089 - notification-service in docker compose (make up); mailpitUrl is the mail server of the stand, http://localhost:8025.\nclientSecret is KEYCLOAK_CLIENT_SECRET from .env - pass it with the local environment file or --env-var clientSecret=...; it is never stored in the collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{serviceToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8089"
+    },
+    {
+      "key": "individualsUrl",
+      "value": "http://localhost:8081"
+    },
+    {
+      "key": "personServiceUrl",
+      "value": "http://localhost:8082"
+    },
+    {
+      "key": "mailpitUrl",
+      "value": "http://localhost:8025"
+    },
+    {
+      "key": "keycloakUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "realm",
+      "value": "payment-platform"
+    },
+    {
+      "key": "clientId",
+      "value": "individuals-api"
+    },
+    {
+      "key": "clientSecret",
+      "value": "",
+      "description": "KEYCLOAK_CLIENT_SECRET from .env"
+    },
+    {
+      "key": "serviceToken",
+      "value": ""
+    },
+    {
+      "key": "userToken",
+      "value": ""
+    },
+    {
+      "key": "olegEmail",
+      "value": ""
+    },
+    {
+      "key": "olegUserUid",
+      "value": ""
+    },
+    {
+      "key": "notificationId",
+      "value": ""
+    },
+    {
+      "key": "tries",
+      "value": "0"
+    },
+    {
+      "key": "modifiedAt",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Infrastructure",
+      "item": [
+        {
+          "name": "Service token - client_credentials of individuals-api, realm role SERVICE",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.variables.get('clientSecret')) {",
+                  "    throw new Error('clientSecret is empty: set KEYCLOAK_CLIENT_SECRET from .env');",
+                  "}",
+                  "// a fresh user per run: the collection can be run again on the same database",
+                  "pm.collectionVariables.set('olegEmail', 'oleg-' + pm.variables.replaceIn('{{$guid}}') + '@example.com');",
+                  "pm.collectionVariables.set('tries', 0);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const token = pm.response.json().access_token;",
+                  "const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));",
+                  "pm.test('the realm role SERVICE', () => pm.expect(claims.realm_access.roles).to.include('SERVICE'));",
+                  "pm.collectionVariables.set('serviceToken', token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials"
+                },
+                {
+                  "key": "client_id",
+                  "value": "{{clientId}}"
+                },
+                {
+                  "key": "client_secret",
+                  "value": "{{clientSecret}}"
+                }
+              ]
+            },
+            "url": "{{keycloakUrl}}/realms/{{realm}}/protocol/openid-connect/token",
+            "description": "The token individuals-api sends to notification-service. Every request below carries it (collection auth)."
+          }
+        },
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/health"
+          }
+        },
+        {
+          "name": "Swagger UI",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/swagger-ui.html"
+          }
+        },
+        {
+          "name": "Contract file",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('our contract', () => pm.expect(pm.response.text()).to.include('operationId: updateNotificationStatus'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/openapi/notification-service.yaml"
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Registration - one notification and one email",
+      "item": [
+        {
+          "name": "Register Oleg through individuals-api",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('userToken', pm.response.json().accessToken);",
+                  "pm.collectionVariables.set('olegUserUid', pm.response.json().userUid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{individualsUrl}}/api/v1/auth/registration",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{olegEmail}}\",\n  \"password\": \"Str0ngPass!\",\n  \"confirmPassword\": \"Str0ngPass!\",\n  \"firstName\": \"Oleg\",\n  \"lastName\": \"Sidorov\",\n  \"address\": {\n    \"countryAlpha3\": \"UKR\",\n    \"city\": \"Kyiv\",\n    \"zipCode\": \"01001\",\n    \"addressLine\": \"1 Example St.\"\n  },\n  \"individual\": {\n    \"passportNumber\": \"123456789\",\n    \"phoneNumber\": \"+380441234567\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "Wait for the welcome notification",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (Number(pm.collectionVariables.get('tries') || 0) > 0) { setTimeout(() => {}, 500); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
+                  "if (!(list.length > 0) && tries < 120) {",
+                  "    pm.collectionVariables.set('tries', tries + 1);",
+                  "    pm.execution.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.collectionVariables.set('tries', 0);",
+                  "    pm.test('one notification', () => pm.expect(list).to.have.lengthOf(1));",
+                  "    pm.test('Welcome!, NEW, by SYSTEM', () => { pm.expect(list[0].subject).to.eql('Welcome!'); pm.expect(list[0].status).to.eql('NEW'); pm.expect(list[0].createdBy).to.eql('SYSTEM'); });",
+                  "    pm.test('no email address inside', () => pm.expect(pm.response.text()).to.not.include('@'));",
+                  "    pm.collectionVariables.set('notificationId', list[0].id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}"
+          }
+        },
+        {
+          "name": "Mailpit - the welcome email arrived",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (Number(pm.collectionVariables.get('tries') || 0) > 0) { setTimeout(() => {}, 500); }"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const found = pm.response.json();",
+                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
+                  "if (!(found.messages_count > 0) && tries < 120) {",
+                  "    pm.collectionVariables.set('tries', tries + 1);",
+                  "    pm.execution.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.collectionVariables.set('tries', 0);",
+                  "    pm.test('one welcome email', () => pm.expect(found.messages_count).to.eql(1));",
+                  "    pm.test('the subject', () => pm.expect(found.messages[0].Subject).to.eql('Welcome!'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{mailpitUrl}}/api/v1/search?query=to:{{olegEmail}}"
+          }
+        },
+        {
+          "name": "person-service - the registration is confirmed once more, as after a lost answer (204)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{personServiceUrl}}/api/v1/individuals/confirm-registration/{{olegUserUid}}"
+          }
+        },
+        {
+          "name": "Still one notification",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "setTimeout(() => {}, 3000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "pm.test('one notification', () => pm.expect(list).to.have.lengthOf(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}"
+          }
+        },
+        {
+          "name": "Mailpit - still one email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const found = pm.response.json();",
+                  "const tries = Number(pm.collectionVariables.get('tries') || 0);",
+                  "if (!(found.messages_count > 0) && tries < 120) {",
+                  "    pm.collectionVariables.set('tries', tries + 1);",
+                  "    pm.execution.setNextRequest(pm.info.requestName);",
+                  "} else {",
+                  "    pm.collectionVariables.set('tries', 0);",
+                  "    pm.test('one welcome email', () => pm.expect(found.messages_count).to.eql(1));",
+                  "    pm.test('the subject', () => pm.expect(found.messages[0].Subject).to.eql('Welcome!'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{mailpitUrl}}/api/v1/search?query=to:{{olegEmail}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Mark as read",
+      "item": [
+        {
+          "name": "Mark the welcome as read",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const n = pm.response.json();",
+                  "pm.test('COMPLETED', () => pm.expect(n.status).to.eql('COMPLETED'));",
+                  "pm.collectionVariables.set('modifiedAt', n.modifiedAt);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{olegUserUid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/{{notificationId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Mark it again - the same answer, nothing changes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('modifiedAt is the first one', () => pm.expect(pm.response.json().modifiedAt).to.eql(pm.collectionVariables.get('modifiedAt')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{olegUserUid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/{{notificationId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\"\n}"
+            }
+          }
+        },
+        {
+          "name": "A page after the last one is empty",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "pm.test('an empty list', () => pm.expect(list).to.eql([]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}?page=5&size=20"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Failures - RFC 9457",
+      "item": [
+        {
+          "name": "404 - another user's notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('NOTIFICATION_NOT_FOUND', () => pm.expect(p.error).to.eql('NOTIFICATION_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{$guid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/{{notificationId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\"\n}"
+            }
+          }
+        },
+        {
+          "name": "404 - no such notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404', () => pm.response.to.have.status(404));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('NOTIFICATION_NOT_FOUND', () => pm.expect(p.error).to.eql('NOTIFICATION_NOT_FOUND'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{olegUserUid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/999999999/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\"\n}"
+            }
+          }
+        },
+        {
+          "name": "400 - the owner is not named: no X-User-Uid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(p.error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/{{notificationId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\"\n}"
+            }
+          }
+        },
+        {
+          "name": "400 - back to NEW is not possible",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "pm.test('application/problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{olegUserUid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/{{notificationId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"NEW\"\n}"
+            }
+          }
+        },
+        {
+          "name": "400 - the id is not a number",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{olegUserUid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/abc/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\"\n}"
+            }
+          }
+        },
+        {
+          "name": "400 - 101 notifications per page",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400', () => pm.response.to.have.status(400));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('VALIDATION_ERROR', () => pm.expect(p.error).to.eql('VALIDATION_ERROR'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}?size=101"
+          }
+        },
+        {
+          "name": "405 - method not supported",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('405', () => pm.response.to.have.status(405));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('METHOD_NOT_ALLOWED', () => pm.expect(p.error).to.eql('METHOD_NOT_ALLOWED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}"
+          }
+        },
+        {
+          "name": "415 - not a JSON content type",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('415', () => pm.response.to.have.status(415));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('UNSUPPORTED_MEDIA_TYPE', () => pm.expect(p.error).to.eql('UNSUPPORTED_MEDIA_TYPE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain"
+              },
+              {
+                "key": "X-User-Uid",
+                "value": "{{olegUserUid}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/notifications/{{notificationId}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "COMPLETED"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Direct request is refused - only a platform service gets in",
+      "item": [
+        {
+          "name": "401 - no token, straight on the published port",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401', () => pm.response.to.have.status(401));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('AUTHENTICATION_REQUIRED', () => pm.expect(p.error).to.eql('AUTHENTICATION_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}"
+          }
+        },
+        {
+          "name": "401 - a forged token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401', () => pm.response.to.have.status(401));",
+                  "const body = pm.response.json();",
+                  "pm.test('RFC 9457 problem details', () => pm.expect(body).to.include.all.keys('type', 'title', 'status', 'detail', 'instance', 'error', 'traceId'));",
+                  "pm.test('AUTHENTICATION_REQUIRED', () => pm.expect(body.error).to.eql('AUTHENTICATION_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "eyJhbGciOiJSUzI1NiJ9.eyJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsiU0VSVklDRSJdfX0.Zm9yZ2Vk",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}"
+          }
+        },
+        {
+          "name": "403 - a user token: role USER, not SERVICE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403', () => pm.response.to.have.status(403));",
+                  "const p = pm.response.json();",
+                  "pm.test('RFC 9457 and platform fields', () => ['type', 'title', 'status', 'detail', 'instance', 'timestamp', 'error', 'traceId', 'details'].forEach(f => pm.expect(p).to.have.property(f)));",
+                  "pm.test('ACCESS_DENIED', () => pm.expect(p.error).to.eql('ACCESS_DENIED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{userToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/notifications/{{olegUserUid}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Metrics",
+      "item": [
+        {
+          "name": "Prometheus scrape",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "['notification_email_unsent', 'notification_email_failed', 'notification_events_dead_letter_total'].forEach(m => pm.test(m, () => pm.expect(pm.response.text()).to.include(m)));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

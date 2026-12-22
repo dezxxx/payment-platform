@@ -86,6 +86,30 @@ The ways and their tests:
 | 12 | an empty secret in the settings, so that anyone can sign | the service does not start | `WebhookReceiverPropertiesTest.refusesBlankSecret` |
 | 13 | `Content-Type` of a form on a signed notification | **worked before the fix**, now saved as sent | `WebhookReceiveIT.keepsSignedBytesWhateverContentType` |
 
+### Module 8 - notification-service, registration event
+- The first design published the registration event when the individual was created; a registration rolled back later
+  would still have sent the welcome email. The event goes out only after the confirmation.
+- A confirmed registration could still be deleted by the compensation call, its welcome email would go out anyway:
+  person-service now locks the row and answers 409.
+- Only the roll-back locked the row at its first read. A confirmation at the same moment read the profile without a lock,
+  updated 0 rows and answered 204 as "confirmed already", though the profile was deleted. Now both lock first, the
+  confirmation that comes second gets 404.
+- The recovery query in README had no age limit and returned users who were registering at that moment; it has the 10
+  minutes of the alert now.
+- README promised the email after any stop of the mail server; the retries end after 24 hours, then support returns it.
+- The standard Kafka error logger printed the whole event, with the email address, when a dead letter could not be
+  sent; notification-service logs it without the content.
+- Private methods were moved to utility classes without asking; they are back in the classes that use them.
+- The login after a registration was not covered by a test: a failed login must leave the registration confirmed.
+- A person-service test switched off trace propagation together with the exporter, so the `traceparent` header was
+  missing only in the test; the setting now turns off the OTLP exporter only.
+- A test that counts the migrations was left at V005 after V006 was added.
+- `/me` gave out `keycloakUserId` and `emailVerified` and asked Keycloak for the registration date on every call; the
+  profile now comes from person-service alone.
+- The token examples in the contract looked like real tokens and were pasted into Swagger as such; they are plain text now.
+- The build of transaction-service had no coverage gate, unlike the other services, and its CONTEXT had no section about
+  the tests; both are added.
+
 ## Problems met and how they were solved
 
 Short: problem → solution.
@@ -213,6 +237,25 @@ The first version called the gateway as well as receiving its webhooks; the call
   pools (`SKIP LOCKED` needs one physical database), keyed by `userUid`.
 - **An outbox row with JSONB through ShardingSphere** → JPA with `@JdbcTypeCode(SqlTypes.JSON)` and `Persistable`:
   ShardingSphere's parser breaks `CAST(? AS jsonb)` in native SQL.
+
+### Module 8
+- **A welcome email for a registration that was rolled back** → the individual is created first, the Keycloak account
+  after it and may fail: the event goes out only after individuals-api confirms the whole registration.
+- **The confirmation must not be lost between Keycloak and Kafka** → individuals-api has no database, so person-service
+  writes `registration_completed_at` and the outbox row in one transaction; a repeated call updates 0 rows and adds no event.
+- **The confirmation never arrived** → a gauge of the registrations without it for over 10 minutes, an alert, a described
+  recovery: the password and the role in Keycloak decide between a confirmation and a roll-back.
+- **A confirmation and a roll-back at the same moment (a non-repeatable read)** → both start with `SELECT … FOR UPDATE` of
+  the individual: the second one waits for the COMMIT of the first and gets 404 or 409, never a false 204.
+- **One event delivered twice, two emails** → `UNIQUE (event_id)` with `ON CONFLICT DO NOTHING`, the email task in the
+  same transaction only for a new notification.
+- **The mail server is down** → the email is a row of `email_outbox`, not a call inside the Kafka listener: the offset
+  moves on, the email is tried again every minute for 24 hours.
+- **One bad address holds the queue** → each email has its own transaction, a refused address is set aside with the reason.
+- **The money of a failed withdrawal is "back" before it is** → the notification follows `TransactionStatusChanged`,
+  written together with the money, not the provider's outcome.
+- **The email address in the logs** → the event id and `user_uid` are logged, the failure reason is the type of the
+  error, the Kafka error logger prints no content.
 
 ### Observability and tests
 - **A failure seen only through complaints** → counters per outcome, alerts on the DLT, breakers, undelivered webhooks.

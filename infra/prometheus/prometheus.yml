@@ -43,6 +43,11 @@ scrape_configs:
     static_configs:
       - targets: ["payment-service:8090"]
 
+  - job_name: "notification-service"
+    metrics_path: "/actuator/prometheus"
+    static_configs:
+      - targets: ["notification-service:8089"]
+
   # one target per shard; the shard label lets one Grafana panel draw both
   - job_name: "transaction-shards"
     static_configs:

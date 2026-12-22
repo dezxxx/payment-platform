@@ -1,0 +1,43 @@
+@startuml sequence-email-send
+title The welcome email from email_outbox to the mail server
+skinparam maxMessageSize 280
+skinparam responseMessageBelowArrow true
+
+box "notification-service" #F5F9FF
+    participant "EmailSender\n@Scheduled every 1 s" as Sender
+    database "notification-postgres\nnotifications, email_outbox" as DB
+end box
+participant "Mail server\n(Mailpit on the stand)" as Mail
+
+loop while there is a task
+    group one DB transaction, one email
+        Sender -> DB: SELECT … FROM email_outbox\nWHERE sent_at IS NULL AND failed_at IS NULL AND next_attempt_at <= now\nORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED
+        note right of DB: another instance skips the locked row: no two instances send one email
+        Sender -> Mail: SMTP: to = recipient, subject and message from notifications\n(timeouts: 5 s to connect, 5 s for an answer)
+        alt accepted
+            Sender -> DB: UPDATE sent_at = now
+            Sender -> Sender: INFO with eventId and userUid
+        else temporary failure: server down, timeout, 4xx SMTP reply, login refused
+            alt the task is younger than 24 hours
+                Sender -> DB: UPDATE next_attempt_at = now + 1 minute
+                Sender -> Sender: WARN with eventId and userUid
+            else older than 24 hours
+                Sender -> DB: UPDATE failed_at = now, failure_reason
+                Sender -> Sender: ERROR with eventId and userUid
+            end
+        else final failure: the address is malformed or refused (5xx SMTP reply to the recipient)
+            Sender -> DB: UPDATE failed_at = now, failure_reason
+            Sender -> Sender: ERROR with eventId and userUid
+            note right of Sender: failure_reason has the cause, never the address.\nOne bad address does not hold the other emails
+        end
+        Sender -> DB: COMMIT
+    end
+end
+
+note over Sender, Mail
+  The notification is in the user's list all the time: the mail server does not affect it. notification_status is not changed here.
+  A crash after "accepted" and before the COMMIT: the email is sent once more. SMTP has no key to recognise a repeat.
+  Unsent emails (gauge) grow → alert. Failed emails (gauge) → alert: support fixes the cause, clears failed_at and failure_reason,
+  sets next_attempt_at = now, and the email goes on the next run.
+end note
+@enduml

@@ -33,6 +33,8 @@ tags:
     description: Deposit, withdrawal, transfer of the current user, done by transaction-service
   - name: payment-methods
     description: Deposit methods available to the current user, kept by payment-service
+  - name: notifications
+    description: Notifications of the current user, kept by notification-service
 
 paths:
 
@@ -110,8 +112,8 @@ paths:
                 registered:
                   summary: Tokens issued right after registration
                   value:
-                    accessToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9
-                    refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+                    accessToken: "<access token: copy it from the Server response>"
+                    refreshToken: "<refresh token: copy it from the Server response>"
                     expiresIn: 300
                     tokenType: Bearer
                     userUid: 6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33
@@ -152,8 +154,8 @@ paths:
               examples:
                 authenticated:
                   value:
-                    accessToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9
-                    refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+                    accessToken: "<access token: copy it from the Server response>"
+                    refreshToken: "<refresh token: copy it from the Server response>"
                     expiresIn: 300
                     tokenType: Bearer
                     userUid: 6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33
@@ -182,7 +184,7 @@ paths:
               valid:
                 summary: Refresh token issued by a previous login
                 value:
-                  refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+                  refreshToken: "<refresh token: copy it from the Server response>"
       responses:
         "200":
           description: Token refreshed
@@ -193,8 +195,8 @@ paths:
               examples:
                 refreshed:
                   value:
-                    accessToken: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9
-                    refreshToken: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+                    accessToken: "<access token: copy it from the Server response>"
+                    refreshToken: "<refresh token: copy it from the Server response>"
                     expiresIn: 300
                     tokenType: Bearer
                     userUid: 6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33
@@ -213,9 +215,9 @@ paths:
       operationId: getCurrentUser
       summary: Get the currently authenticated user
       description: |
-        The profile (email, first and last name) is read from person-service by the
-        token's user_uid; roles and emailVerified come from the token, registeredAt
-        from Keycloak. An individual person-service no longer finds answers 404.
+        The profile (email, first and last name, registration time) is read from
+        person-service by the token's user_uid, the roles come from the token.
+        An individual person-service no longer finds answers 404.
       security:
         - bearerAuth: []
       responses:
@@ -230,11 +232,9 @@ paths:
                   summary: Resolved from the bearer token
                   value:
                     userUid: 6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33
-                    keycloakUserId: 0b7a5f2c-19d4-4a8e-9c3b-77e1a0d4f5b6
                     email: user@dezxxx.com
                     firstName: Ivan
                     lastName: Ivanov
-                    emailVerified: false
                     roles: [USER]
                     registeredAt: "2026-08-19T12:34:56Z"
         "401":
@@ -677,6 +677,97 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /api/v1/notifications/{userUid}:
+    get:
+      tags: [notifications]
+      operationId: getNotifications
+      summary: Notifications of the current user, newest first, page by page; another user's are not found
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userUid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Notifications, an empty list when there are none
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/NotificationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotificationNotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /api/v1/notifications/{id}/status:
+    patch:
+      tags: [notifications]
+      operationId: updateNotificationStatus
+      summary: Mark a notification of the current user as read; a repeat changes nothing
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotificationStatusRequest"
+            examples:
+              read:
+                value:
+                  status: COMPLETED
+      responses:
+        "200":
+          description: The notification is COMPLETED, now or by an earlier call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotificationNotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
 components:
 
   securitySchemes:
@@ -793,7 +884,7 @@ components:
         refreshToken:
           type: string
           minLength: 1
-          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+          example: "<refresh token: copy it from the Server response>"
 
     TokenResponse:
       type: object
@@ -801,10 +892,10 @@ components:
       properties:
         accessToken:
           type: string
-          example: eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9
+          example: "<access token: copy it from the Server response>"
         refreshToken:
           type: string
-          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+          example: "<refresh token: copy it from the Server response>"
         expiresIn:
           type: integer
           format: int64
@@ -821,20 +912,13 @@ components:
 
     CurrentUserResponse:
       type: object
-      required: [userUid, keycloakUserId, email, firstName, lastName, emailVerified, roles, registeredAt]
+      required: [userUid, email, firstName, lastName, roles, registeredAt]
       properties:
         userUid:
           type: string
           format: uuid
           description: The platform identifier - the only one the business layer uses
           example: 6f1d2a4e-8c3b-4a7f-9e2d-1b5c7a9f0e33
-        keycloakUserId:
-          type: string
-          maxLength: 64
-          description: |
-            Keycloak `sub`. A technical link to the account, never the
-            platform's primary identifier.
-          example: 0b7a5f2c-19d4-4a8e-9c3b-77e1a0d4f5b6
         email:
           type: string
           format: email
@@ -850,9 +934,6 @@ components:
           maxLength: 64
           description: From the individual's profile in person-service - always the current value
           example: Ivanov
-        emailVerified:
-          type: boolean
-          example: false
         roles:
           type: array
           items:
@@ -861,10 +942,7 @@ components:
         registeredAt:
           type: string
           format: date-time
-          description: |
-            When the account was created in Keycloak. Not present in the access
-            token, which is why /me reads the profile through the Admin API
-            instead of answering from the token alone.
+          description: When the user registered - from the individual's profile in person-service
           example: "2026-08-19T12:34:56Z"
 
     # The schemas down to TransactionStatus describe transaction-service's models; no classes are
@@ -1087,6 +1165,42 @@ components:
     TransactionStatus:
       type: string
       enum: [PENDING, COMPLETED, FAILED]
+
+    NotificationResponse:
+      type: object
+      required: [id, subject, message, status, createdBy, createdAt, modifiedAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 15
+        subject:
+          type: string
+          example: "Welcome!"
+        message:
+          type: string
+          example: Your registration is complete
+        status:
+          type: string
+          enum: [NEW, COMPLETED]
+          description: NEW until the user marks it as read
+        createdBy:
+          type: string
+          example: SYSTEM
+        createdAt:
+          type: string
+          format: date-time
+        modifiedAt:
+          type: string
+          format: date-time
+
+    UpdateNotificationStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [COMPLETED]
 
     ErrorResponse:
       type: object
@@ -1394,6 +1508,33 @@ components:
                 status: 404
                 error: TRANSACTION_NOT_FOUND
                 message: Transaction not found
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                details: []
+    NotificationNotFound:
+      description: |
+        Another user's notifications, or a notification that does not exist or
+        belongs to another user; both answer the same.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            anotherUser:
+              value:
+                timestamp: "2026-12-17T12:34:56Z"
+                path: /api/v1/notifications/7fd6212d-0f71-42a0-bf6e-7dbce6cf04fb
+                status: 404
+                error: NOT_FOUND
+                message: Resource not found
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                details: []
+            notificationNotFound:
+              value:
+                timestamp: "2026-12-17T12:34:56Z"
+                path: /api/v1/notifications/15/status
+                status: 404
+                error: NOTIFICATION_NOT_FOUND
+                message: Notification not found
                 traceId: 4bf92f3577b34da6a3ce929d0e0e4736
                 details: []
     PaymentMethodNotApplicable:

@@ -342,6 +342,11 @@
           "refId": "E",
           "expr": "rate(external_payment_service_requests_seconds_sum[5m]) / rate(external_payment_service_requests_seconds_count[5m])",
           "legendFormat": "payment-service"
+        },
+        {
+          "refId": "F",
+          "expr": "rate(external_notification_service_requests_seconds_sum[5m]) / rate(external_notification_service_requests_seconds_count[5m])",
+          "legendFormat": "notification-service"
         }
       ]
     },

@@ -13,6 +13,9 @@ dependencyResolutionManagement {
     repositories {
         mavenLocal()
         mavenCentral()
+        maven("https://packages.confluent.io/maven/") {
+            content { includeGroup("io.confluent") }
+        }
         maven {
             name = "nexus"
             url = uri(providers.gradleProperty("nexusPublicUrl").get())

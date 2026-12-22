@@ -29,6 +29,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 
 @Slf4j
 @Component
@@ -56,6 +57,15 @@ public class PersonClient {
     // the country of the user's address: the payment methods and their limits depend on it
     public Mono<String> findCountry(UUID userUid) {
         return guarded(() -> individualsApi.getIndividualById(userUid), PersonClient::countryOf);
+    }
+
+    public Mono<Void> confirmRegistration(UUID userUid) {
+        return guarded(() -> individualsApi.confirmRegistration(userUid).timeout(properties.confirmTimeout()),
+                Function.identity())
+                .retryWhen(Retry.fixedDelay(properties.confirmRetries(), properties.confirmRetryPause())
+                        .filter(PersonClient::isUnavailable)
+                        .onRetryExhaustedThrow((retry, last) -> last.failure()))
+                .then();
     }
 
     public Mono<Void> compensateRegistration(UUID userUid) {
@@ -100,7 +110,7 @@ public class PersonClient {
 
     private static PersonProfile profileOf(ResponseEntity<IndividualResponseDto> response) {
         IndividualResponseUserDto user = userOf(response);
-        return new PersonProfile(user.getEmail(), user.getFirstName(), user.getLastName());
+        return new PersonProfile(user.getEmail(), user.getFirstName(), user.getLastName(), user.getCreatedAt());
     }
 
     private static String countryOf(ResponseEntity<IndividualResponseDto> response) {
@@ -131,6 +141,10 @@ public class PersonClient {
         ErrorCode code = classify(ex.getStatusCode());
         log.warn("person-service answered {}: {} -> {}", ex.getStatusCode().value(), ex.getResponseBodyAsString(), code);
         return new ApiException(code);
+    }
+
+    private static boolean isUnavailable(Throwable failure) {
+        return failure instanceof ApiException ex && ex.getErrorCode() == ErrorCode.DEPENDENCY_UNAVAILABLE;
     }
 
     private static boolean isUnknownCountry(WebClientResponseException ex) {

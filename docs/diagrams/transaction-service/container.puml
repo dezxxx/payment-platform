@@ -19,6 +19,7 @@ Container_Ext(kafka, "Kafka", "Apache Kafka 4, KRaft, one broker", "payment.stat
 Container_Ext(schemaRegistry, "Schema Registry", "Confluent", "Avro schemas of the events, compatibility checks")
 Container_Ext(paymentService, "payment-service", "Spring Boot MVC", "Creates the payment at the provider by transactionUid; transaction-service never calls it")
 Container_Ext(webhookService, "webhook-service", "Spring Boot MVC", "Receives the provider notifications, publishes payment.status.updated")
+Container_Ext(notificationService, "notification-service", "Spring Boot MVC", "Notifies the user of the outcome of a deposit or a withdrawal")
 
 Container_Ext(nexus, "Nexus", "Maven repository", "Holds transaction-service-client and event-contracts")
 Container_Ext(prometheus, "Prometheus", "metrics", "Scrapes /actuator/prometheus")
@@ -40,6 +41,7 @@ Rel(kafka, app, "PaymentStatusUpdated (key transactionUid)", "Avro, own consumer
 Rel(webhookService, kafka, "PaymentStatusUpdated", "Avro")
 Rel(kafka, paymentService, "PaymentStatusUpdated", "Avro, own consumer group")
 Rel(app, kafka, "TransactionStatusChanged (key userUid) from the outbox", "Avro")
+Rel(kafka, notificationService, "TransactionStatusChanged", "Avro, own consumer group")
 Rel(app, schemaRegistry, "reads and registers schemas", "HTTP")
 Rel(nexus, individualsApi, "client import", "Maven")
 Rel(nexus, app, "event classes import (event-contracts)", "Maven")

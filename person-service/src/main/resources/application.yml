@@ -36,6 +36,28 @@ spring:
       org.hibernate.envers.modified_column_naming_strategy: improved
       org.hibernate.envers.modified_flag_suffix: _mod
       org.hibernate.envers.store_data_at_delete: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    properties:
+      schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8085}
+      avro.use.logical.type.converters: true
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+    template:
+      observation-enabled: true
+
+person:
+  outbox:
+    publish-interval: 1s
+    batch-size: 100
+    send-timeout: 10s
+  kafka:
+    partitions: 4
 
 springdoc:
   swagger-ui:

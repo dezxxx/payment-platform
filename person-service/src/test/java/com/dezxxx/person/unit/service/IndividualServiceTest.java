@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -18,22 +21,35 @@ import com.dezxxx.person.api.model.UpdateIndividualRequestUserDto;
 import com.dezxxx.person.entity.CountryEntity;
 import com.dezxxx.person.entity.IndividualEntity;
 import com.dezxxx.person.entity.IndividualStatus;
+import com.dezxxx.person.entity.OutboxEventEntity;
 import com.dezxxx.person.entity.UserEntity;
 import com.dezxxx.person.exception.ErrorCode;
 import com.dezxxx.person.exception.PersonException;
+import com.dezxxx.person.kafka.UserRegisteredPayload;
 import com.dezxxx.person.mapper.IndividualMapper;
 import com.dezxxx.person.repository.CountryRepository;
 import com.dezxxx.person.repository.IndividualRepository;
+import com.dezxxx.person.repository.OutboxEventRepository;
 import com.dezxxx.person.repository.UserRepository;
 import com.dezxxx.person.service.IndividualService;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.TraceContext;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
+import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("IndividualService")
@@ -42,6 +58,8 @@ class IndividualServiceTest {
     private static final UUID INDIVIDUAL_ID = UUID.fromString("7fd6212d-0f71-42a0-bf6e-7dbce6cf04fb");
 
     private static final String EMAIL = "ivan.petrov@example.org";
+
+    private static final String TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     @Mock
     private IndividualRepository individualRepository;
@@ -53,7 +71,19 @@ class IndividualServiceTest {
     private CountryRepository countryRepository;
 
     @Mock
+    private OutboxEventRepository outboxEventRepository;
+
+    @Mock
     private IndividualMapper individualMapper;
+
+    @Spy
+    private ObjectMapper objectMapper = JsonMapper.builder().build();
+
+    @Mock
+    private Tracer tracer;
+
+    @Mock
+    private Propagator propagator;
 
     @InjectMocks
     private IndividualService individualService;
@@ -328,11 +358,81 @@ class IndividualServiceTest {
     }
 
     @Test
+    @DisplayName("The first confirmation of a registration queues one event about the new user")
+    void firstConfirmationQueuesEvent() {
+        // given
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
+        when(individualRepository.markRegistrationCompleted(eq(INDIVIDUAL_ID), any())).thenReturn(1);
+
+        // when
+        individualService.confirmRegistration(INDIVIDUAL_ID);
+
+        // then
+        ArgumentCaptor<Instant> completedAt = ArgumentCaptor.forClass(Instant.class);
+        verify(individualRepository).markRegistrationCompleted(eq(INDIVIDUAL_ID), completedAt.capture());
+        OutboxEventEntity event = savedEvent();
+        assertThat(event.getUid()).isNotNull();
+        assertThat(event.getUserUid()).isEqualTo(INDIVIDUAL_ID);
+        assertThat(event.getEventType()).isEqualTo("UserRegistered");
+        assertThat(event.getCreatedAt()).isEqualTo(completedAt.getValue());
+        assertThat(event.getSentAt()).isNull();
+        assertThat(event.getTraceparent()).isNull();
+        assertThat(objectMapper.readValue(event.getPayload(), UserRegisteredPayload.class))
+                .isEqualTo(new UserRegisteredPayload(INDIVIDUAL_ID, EMAIL, completedAt.getValue()));
+    }
+
+    @Test
+    @DisplayName("A confirmation repeated after a lost answer does not queue a second event")
+    void repeatedConfirmationQueuesNothing() {
+        // given
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
+        when(individualRepository.markRegistrationCompleted(eq(INDIVIDUAL_ID), any())).thenReturn(0);
+
+        // when
+        individualService.confirmRegistration(INDIVIDUAL_ID);
+
+        // then
+        verify(outboxEventRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("The queued event keeps the trace of the registration request")
+    void queuedEventKeepsTrace() {
+        // given
+        givenCurrentTrace();
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individualWithUser()));
+        when(individualRepository.markRegistrationCompleted(eq(INDIVIDUAL_ID), any())).thenReturn(1);
+
+        // when
+        individualService.confirmRegistration(INDIVIDUAL_ID);
+
+        // then
+        assertThat(savedEvent().getTraceparent()).isEqualTo(TRACEPARENT);
+    }
+
+    @Test
+    @DisplayName("The registration of an unknown or archived user cannot be confirmed")
+    void confirmNotFound() {
+        // given
+        when(individualRepository.findActiveByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.empty());
+
+        // when / then
+        assertThatThrownBy(() -> individualService.confirmRegistration(INDIVIDUAL_ID))
+                .isInstanceOf(PersonException.class)
+                .extracting(ex -> ((PersonException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.INDIVIDUAL_NOT_FOUND);
+
+        // then
+        verify(individualRepository, never()).markRegistrationCompleted(any(), any());
+        verify(outboxEventRepository, never()).save(any());
+    }
+
+    @Test
     @DisplayName("given an individual of any status, when compensating its registration, then the aggregate is deleted")
     void compensates() {
         // given
         IndividualEntity individual = individualWithUser();
-        when(individualRepository.findById(INDIVIDUAL_ID)).thenReturn(Optional.of(individual));
+        when(individualRepository.findByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individual));
 
         // when
         individualService.compensateRegistration(INDIVIDUAL_ID);
@@ -342,10 +442,26 @@ class IndividualServiceTest {
     }
 
     @Test
+    @DisplayName("A confirmed registration is not rolled back: the user keeps the profile")
+    void confirmedRegistrationIsNotCompensated() {
+        // given
+        IndividualEntity individual = individualWithUser();
+        individual.setRegistrationCompletedAt(Instant.now());
+        when(individualRepository.findByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.of(individual));
+
+        // when / then
+        assertThatThrownBy(() -> individualService.compensateRegistration(INDIVIDUAL_ID))
+                .isInstanceOf(PersonException.class)
+                .extracting(ex -> ((PersonException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.REGISTRATION_ALREADY_CONFIRMED);
+        verify(individualRepository, never()).delete(any());
+    }
+
+    @Test
     @DisplayName("given an unknown id, when compensating, then INDIVIDUAL_NOT_FOUND and nothing is deleted")
     void compensateNotFound() {
         // given
-        when(individualRepository.findById(INDIVIDUAL_ID)).thenReturn(Optional.empty());
+        when(individualRepository.findByIdLocked(INDIVIDUAL_ID)).thenReturn(Optional.empty());
 
         // when / then
         assertThatThrownBy(() -> individualService.compensateRegistration(INDIVIDUAL_ID))
@@ -355,6 +471,25 @@ class IndividualServiceTest {
 
         // then
         verify(individualRepository, never()).delete(any());
+    }
+
+    private OutboxEventEntity savedEvent() {
+        ArgumentCaptor<OutboxEventEntity> event = ArgumentCaptor.forClass(OutboxEventEntity.class);
+        verify(outboxEventRepository).save(event.capture());
+        return event.getValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private void givenCurrentTrace() {
+        Span span = mock(Span.class);
+        TraceContext context = mock(TraceContext.class);
+        when(tracer.currentSpan()).thenReturn(span);
+        when(span.context()).thenReturn(context);
+        doAnswer(invocation -> {
+            Map<String, String> headers = invocation.getArgument(1);
+            headers.put("traceparent", TRACEPARENT);
+            return null;
+        }).when(propagator).inject(eq(context), any(Map.class), any(Propagator.Setter.class));
     }
 
     private static CreateIndividualRequestDto createRequest(String alpha3, String alpha2) {

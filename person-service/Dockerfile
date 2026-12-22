@@ -1,12 +1,14 @@
 FROM eclipse-temurin:25-jdk AS build
 
+ARG NEXUS_PUBLIC_URL=http://host.docker.internal:8083/repository/maven-public/
+
 WORKDIR /workspace
 
 COPY . .
 
 # own cache id: images built in parallel must not share one Gradle home lock
 RUN --mount=type=cache,id=person-service-gradle,target=/root/.gradle \
-    ./gradlew bootJar --no-daemon
+    ./gradlew bootJar --no-daemon -PnexusPublicUrl=${NEXUS_PUBLIC_URL}
 
 FROM eclipse-temurin:25-jre AS runtime
 

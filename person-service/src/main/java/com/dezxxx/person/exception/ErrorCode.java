@@ -24,6 +24,8 @@ public enum ErrorCode {
 
     CONCURRENT_MODIFICATION(HttpStatus.CONFLICT, "The individual was changed by another request, reload it and try again"),
 
+    REGISTRATION_ALREADY_CONFIRMED(HttpStatus.CONFLICT, "The registration is confirmed, it cannot be rolled back"),
+
     NOT_FOUND(HttpStatus.NOT_FOUND, "Resource not found"),
 
     METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not supported for this path"),
