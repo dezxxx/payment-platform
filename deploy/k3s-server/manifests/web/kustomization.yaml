@@ -9,16 +9,6 @@ resources:
   - 02-service.yaml
   - 03-ingress.yaml
 
-# The content hash in each ConfigMap name changes with the file, so a changed page or config
-# changes the pod template: a new ReplicaSet, a revision, and `rollout undo` works for it.
-configMapGenerator:
-  - name: web-html
-    files:
-      - html/index.html
-  - name: web-nginx-conf
-    files:
-      - nginx/default.conf
-
 # The tag of our site image; the workflow web-image writes it after each build (the short commit SHA).
 images:
   - name: ghcr.io/dezxxx/web

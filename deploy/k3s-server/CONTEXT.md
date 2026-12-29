@@ -20,13 +20,11 @@ deploy/k3s-server/
 │       └── nginx/default.conf          nginx config of the pods
 ├── manifests/
 │   ├── web/                            the site: kubectl apply -k manifests/web
-│   │   ├── kustomization.yaml          resources + ConfigMap generators
+│   │   ├── kustomization.yaml          resources + the image tag (images:), written by CI
 │   │   ├── 00-namespace.yaml           namespace lab
 │   │   ├── 01-deployment.yaml          Deployment web, 3 replicas
 │   │   ├── 02-service.yaml             Service web, ClusterIP
-│   │   ├── 03-ingress.yaml             Ingress web: / -> Service web
-│   │   ├── html/index.html             page, becomes ConfigMap web-html-<hash>
-│   │   └── nginx/default.conf          nginx config of the pods, becomes ConfigMap web-nginx-conf-<hash>
+│   │   └── 03-ingress.yaml             Ingress web: / -> Service web
 │   ├── ingress/
 │   │   └── nginx-ingress-values.yaml   our overrides of the controller chart
 │   └── argocd/
@@ -154,7 +152,7 @@ browser ──HTTP──► <server-ip>:80
    ► ServiceLB pod svclb-nginx-ingress-controller-…   (kube-system; hostPort 80/443 on the node)          L4
    ► Service nginx-ingress-controller                   (type LoadBalancer, EXTERNAL-IP = <server-ip>)
    ► Ingress Controller pod (nginx)                     reads the Ingress rules, proxies to the pods     L7
-   ► pod web (one of 3)                                  nginx serves index.html from the ConfigMap
+   ► pod web (one of 3)                                  nginx serves index.html from its image
 ```
 | Link | Installed by | Sees | Chooses |
 |---|---|---|---|
@@ -163,18 +161,18 @@ browser ──HTTP──► <server-ip>:80
 | Service `web` | us, manifest | IP and port (L4), kube-proxy rules on the node | used by everything inside the cluster that calls `web` |
 
 ## 5. Site `web` (namespace `lab`)
-Applied with Kustomize, built into kubectl: `make web-deploy` (= `kubectl apply -k manifests/web` + wait + look).
+Built with Kustomize; delivered by Argo CD from `main` (6a). `make web-deploy` (= `kubectl apply -k manifests/web` + wait + look) is only a manual bypass.
 
 | Part | Decision | Why |
 |---|---|---|
-| Deployment | 3 replicas of `nginx:1.30.8-alpine` | a pod can go without the site going down; rolling update replaces them one by one |
+| Deployment | 3 replicas of our image `ghcr.io/dezxxx/web` (`nginx:1.30.8-alpine` + page + config, built by CI: 6b) | a pod can go without the site going down; rolling update replaces them one by one |
 | Labels | `app.kubernetes.io/name: web` | the recommended Kubernetes key; selector, Service and Ingress use it |
 | readinessProbe | `GET /healthz` every 5 s | a pod gets traffic only when nginx answers |
 | livenessProbe | `GET /healthz` every 10 s, 3 failures | a hung nginx is restarted; it checks nginx only, never neighbours (their failure would restart every pod) |
 | `/healthz` | `return 200` in `default.conf`, no access log | does not read files, does not fill the log with probes |
 | resources | requests `10m` / `16Mi`, limit memory `64Mi`, no CPU limit | measured ~1m / 5Mi per pod (`kubectl top pods`); over a CPU limit a process is throttled, so none is set. QoS class Burstable |
 | ServiceAccount token | `automountServiceAccountToken: false` | nginx never calls the Kubernetes API; a broken-in container finds no token. Pods that need the API get their own ServiceAccount and RBAC |
-| Page and config | `configMapGenerator` from `html/index.html` and `nginx/default.conf`, mounted as whole folders | config without rebuilding the image; the hash in the ConfigMap name makes each change a new ReplicaSet, a revision and an undo point. No `subPath`: such files are not refreshed |
+| Page and config | inside the image (`images/web`); the tag in `images:` of the kustomization | one artifact per version: a changed page builds a new image, a new tag in Git, a new ReplicaSet and a revision. The ConfigMaps of earlier revisions were pruned by Argo CD, so a `rollout undo` to such a revision fails: roll back with `git revert` |
 | change-cause | annotation `kubernetes.io/change-cause` on the Deployment | `kubectl rollout history` says what each revision is; it sits outside the pod template, so it alone makes no new ReplicaSet |
 | Service | `ClusterIP`, port `http` 80 → container port `http` | stable address in front of pods whose IPs change |
 | Ingress | class `nginx`, no host, `/` Prefix → Service `web` port `http`, `ingress.kubernetes.io/ssl-redirect: "false"` | see 6 and 9 (known traps) |
@@ -268,7 +266,7 @@ manual bypass, and `selfHeal` reverts whatever is not in `main`. A rollback is `
 | Event | What Argo CD does | How fast |
 |---|---|---|
 | first `make argocd-app-apply` over objects made by `make web-deploy` | adopts them: equal to Git → `Synced`, no new ReplicaSet | about a minute |
-| a merge to `main` that changes the page | `OutOfSync` → sync → new ConfigMap hash, new ReplicaSet | up to ~3 minutes (Git is polled; **Refresh** in the UI checks at once) |
+| a merge to `main` that changes `manifests/web` (page v4, then from a ConfigMap) | `OutOfSync` → sync → new ConfigMap hash, new ReplicaSet | up to ~3 minutes (Git is polled; **Refresh** in the UI checks at once) |
 | a change by hand (`kubectl scale deploy/web -n lab --replicas=1`) | `selfHeal`: a partial sync of the same commit back to Git, `replicas: 3`; same ReplicaSet | about 2 seconds (the cluster is watched, not polled) |
 
 What is kept: **History and Rollback** (`status.history`) lists deployments of a new revision only (10 by default); a
