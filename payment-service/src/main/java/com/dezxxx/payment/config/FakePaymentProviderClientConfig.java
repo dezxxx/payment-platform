@@ -16,7 +16,6 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.support.RestClientAdapter;
 import org.springframework.web.service.invoker.HttpServiceProxyFactory;
 
-// the clients come from the fake-payment-provider-client jar in Nexus; here they get the address, timeouts and login
 @Configuration
 public class FakePaymentProviderClientConfig {
 
@@ -28,7 +27,7 @@ public class FakePaymentProviderClientConfig {
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(provider.connectTimeout())
                 .build();
-        // the JDK factory's read timeout covers the whole body, not only the wait for the headers
+        // the JDK factory's read timeout covers the whole body, not only the headers
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(provider.readTimeout());
 
@@ -40,7 +39,7 @@ public class FakePaymentProviderClientConfig {
         return HttpServiceProxyFactory.builderFor(RestClientAdapter.create(restClient)).build();
     }
 
-    // only a call without a result is repeated: no connection, a timeout, 5xx; a 4xx is the provider's answer
+    // a 4xx is the provider's answer and is not repeated
     @Bean
     RetryTemplate providerRetryTemplate(PaymentProperties properties) {
         PaymentProperties.Retry retry = properties.provider().retry();
@@ -52,7 +51,6 @@ public class FakePaymentProviderClientConfig {
         return new RetryTemplate(policy);
     }
 
-    // settings from resilience4j.circuitbreaker.instances.provider
     @Bean
     CircuitBreaker providerCircuitBreaker(CircuitBreakerRegistry circuitBreakerRegistry) {
         return circuitBreakerRegistry.circuitBreaker(PROVIDER_BREAKER);

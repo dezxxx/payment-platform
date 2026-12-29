@@ -38,7 +38,6 @@ import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
 
-// the only class that knows the provider's classes; the merchant secret and the Authorization header are never logged
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -48,8 +47,7 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
 
     static final String NO_REASON_FROM_PROVIDER = "The provider gave no reason";
 
-    // answered before the provider looked at transactionUid (the credentials, the timeout, the rate limit): the answer says
-    // nothing about an operation an earlier call may have created
+    // refused before the provider looked at transactionUid: an earlier call may have created the operation
     private static final Set<Integer> NOT_HANDLED = Set.of(HttpStatus.UNAUTHORIZED.value(),
             HttpStatus.FORBIDDEN.value(), HttpStatus.REQUEST_TIMEOUT.value(), HttpStatus.TOO_MANY_REQUESTS.value());
 
@@ -94,7 +92,6 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
                 () -> statusOf(payoutsApi.getPayout(externalId), PayoutDto::getStatus));
     }
 
-    // one attempt: the next check asks again
     private Optional<PaymentStatus> outcome(UUID externalId, Supplier<StatusDto> providerCall) {
         try {
             return switch (providerCircuitBreaker.executeSupplier(providerCall)) {
@@ -114,8 +111,7 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
         return Optional.ofNullable(response.getBody()).map(status).orElse(null);
     }
 
-    // every attempt goes through the breaker and carries the same transactionUid, so a repeat never creates a second
-    // operation at the provider. One attempt that reached the provider makes the whole call UNKNOWN, not UNREACHED
+    // one attempt that reached the provider makes the whole call UNKNOWN, not UNREACHED
     private ProviderResult call(UUID transactionUid, Supplier<UUID> providerCall) {
         AtomicInteger attempts = new AtomicInteger();
         AtomicBoolean reached = new AtomicBoolean();
@@ -134,12 +130,11 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
         } catch (CallNotPermittedException | HttpServerErrorException | ResourceAccessException ex) {
             return noResult(transactionUid, reached.get(), attempts.get(), ex);
         } catch (RestClientException ex) {
-            // any other client error came with an answer (a body we cannot read, a redirect): the request was sent
             return noResult(transactionUid, true, attempts.get(), ex);
         }
     }
 
-    // without its id the operation cannot be found later: the next check repeats the create and reads the id
+    // without the id the next check repeats the create and reads it
     private static ProviderResult accepted(UUID transactionUid, UUID externalId) {
         if (externalId == null) {
             warn(transactionUid, ProviderResult.Outcome.UNKNOWN, HttpStatus.OK.value())
@@ -173,8 +168,7 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
         return result;
     }
 
-    // refused or timed out while connecting: the request was never sent. A read timeout is not here: the provider
-    // got the request and may have created the operation
+    // a read timeout is not here: the provider may have created the operation
     private static boolean isConnectionNotMade(Throwable ex) {
         for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
             if (cause instanceof ConnectException || cause instanceof HttpConnectTimeoutException) {
@@ -184,8 +178,7 @@ public class FakePaymentProviderAdapter implements PaymentProviderPort {
         return false;
     }
 
-    // a 4xx ends the payment, except IDEMPOTENCY_CONFLICT: the provider already holds this transactionUid with other
-    // data, so the operation exists there and its outcome comes by the event
+    // IDEMPOTENCY_CONFLICT is no refusal: the operation exists at the provider
     private ProviderResult refusal(UUID transactionUid, HttpClientErrorException ex) {
         ErrorResponseDto error = ex.getResponseBodyAs(ErrorResponseDto.class);
         String reason = error == null ? NO_REASON_FROM_PROVIDER : error.getError() + ": " + error.getMessage();

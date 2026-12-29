@@ -56,7 +56,7 @@ public class CurrencyRateServiceClient {
             log.warn("currency-rate-service answered {}: {}", ex.getStatusCode().value(), ex.getResponseBodyAsString());
             return new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         }
-        // any other 4xx means our request is wrong - our bug, not the caller's; the body goes to the log only
+        // any other 4xx is our bug, not the caller's
         log.error("currency-rate-service answered {} to our request: {}",
                 ex.getStatusCode().value(), ex.getResponseBodyAsString());
         return new ApiException(ErrorCode.INTERNAL_ERROR);

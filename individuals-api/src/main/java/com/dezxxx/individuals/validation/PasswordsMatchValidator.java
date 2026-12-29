@@ -20,7 +20,7 @@ public class PasswordsMatchValidator implements ConstraintValidator<PasswordsMat
         return false;
     }
 
-    // details are built from field errors only, so the error moves onto confirmPassword
+    // details are built from field errors only
     private static void reportOnConfirmation(ConstraintValidatorContext context) {
         context.disableDefaultConstraintViolation();
         context.buildConstraintViolationWithTemplate(context.getDefaultConstraintMessageTemplate())

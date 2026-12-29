@@ -24,9 +24,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-// sends the unsent rows of outbox_events. sent_at is set only after the broker acknowledged, so a failure leaves
-// the row for the next run: at-least-once, the readers find their row by transactionUid and ignore a repeat.
-// A row whose payload cannot be decoded would fail on every run, so it is set aside with the reason
+// sent_at only after the ack: at-least-once, the readers ignore a repeat
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -49,7 +47,7 @@ public class OutboxEventPublisher {
         transactionTemplate.executeWithoutResult(status -> publishBatch());
     }
 
-    // in order; the first row Kafka does not take stops the batch, so a later event never overtakes it
+    // the first unsent row stops the batch, so events never overtake each other
     private void publishBatch() {
         for (OutboxEvent event : outboxEventRepository.lockUnsent(properties.batchSize())) {
             PaymentStatusUpdated outcome;
@@ -65,7 +63,7 @@ public class OutboxEventPublisher {
         }
     }
 
-    // support clears failed_at when the cause is gone, and the row is sent again
+    // support clears failed_at, and the row is sent again
     private void setAside(OutboxEvent event, OutboxPayloadException ex) {
         String reason = ex.getCause().toString();
         outboxEventRepository.markFailed(event.getUid(), Instant.now(clock),
@@ -74,7 +72,6 @@ public class OutboxEventPublisher {
                 event.getUid(), event.getEventKey(), reason, ex);
     }
 
-    // "try": the span scope is opened only to be closed
     @SuppressWarnings("try")
     private boolean send(OutboxEvent event, PaymentStatusUpdated outcome) {
         Span span = continueTrace(event.getTraceparent()).name("publish " + event.getTopic()).start();
@@ -105,7 +102,7 @@ public class OutboxEventPublisher {
         }
     }
 
-    // Avro reports broken bytes and an unknown schema with runtime exceptions, a short payload with an IOException
+    // broken bytes give a runtime exception, a short payload an IOException
     private static PaymentStatusUpdated decoded(OutboxEvent event) {
         try {
             return PaymentStatusUpdated.fromByteBuffer(ByteBuffer.wrap(event.getPayload()));
@@ -114,7 +111,6 @@ public class OutboxEventPublisher {
         }
     }
 
-    // the producer span continues the trace of the request that stored the row
     private Span.Builder continueTrace(String traceparent) {
         if (traceparent == null) {
             return tracer.spanBuilder();

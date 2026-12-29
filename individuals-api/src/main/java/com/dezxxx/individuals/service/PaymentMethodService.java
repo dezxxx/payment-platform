@@ -10,7 +10,6 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
-// the client never sends a country: it comes from the user's address in person-service
 @Service
 @RequiredArgsConstructor
 public class PaymentMethodService {

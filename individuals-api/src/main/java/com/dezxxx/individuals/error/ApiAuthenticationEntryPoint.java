@@ -13,7 +13,6 @@ public class ApiAuthenticationEntryPoint implements ServerAuthenticationEntryPoi
 
     private final SecurityErrorWriter securityErrorWriter;
 
-    // an unknown path lands here too: it needs a token before routing
     @Override
     public Mono<Void> commence(ServerWebExchange exchange, AuthenticationException ex) {
         return securityErrorWriter.write(exchange, ErrorCode.AUTHENTICATION_REQUIRED);

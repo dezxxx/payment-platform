@@ -44,7 +44,7 @@ public class SecurityErrorWriter {
         DataBuffer buffer = response.bufferFactory().wrap(bytes);
         RequestLog.errorCode(code.name());
         log.warn("{} {} -> {} {}", exchange.getRequest().getMethod(), path, code.getStatus().value(), code);
-        // an unwritten buffer must be released by hand, or pooled memory leaks
+        // an unwritten buffer must be released by hand
         return response.writeWith(Mono.just(buffer))
                 .doOnError(ex -> DataBufferUtils.release(buffer));
     }

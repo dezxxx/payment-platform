@@ -2,8 +2,7 @@ package com.dezxxx.individuals.gateway.payment;
 
 import com.dezxxx.payment.client.model.PaymentDto;
 
-// what the saga does next: CREATED keeps the provider's id, or completes the transaction when the payment is already
-// SUCCESS; REFUSED cancels the transaction; OUTCOME_UNKNOWN leaves it PENDING for the event or the recovery
+// REFUSED cancels the transaction, OUTCOME_UNKNOWN leaves it PENDING
 public record PaymentCreationResult(Outcome outcome, PaymentDto payment) {
 
     public enum Outcome {

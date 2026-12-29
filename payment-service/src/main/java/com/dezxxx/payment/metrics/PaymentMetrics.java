@@ -23,7 +23,6 @@ public class PaymentMetrics {
     private final PaymentRepository paymentRepository;
     private final PaymentProperties properties;
 
-    // refreshStaleNew() fills it, a scrape only reads it
     private final AtomicLong staleNewPayments = new AtomicLong();
 
     private final Counter providerRetries;
@@ -67,7 +66,7 @@ public class PaymentMetrics {
         deadLetterCounter(topic).increment();
     }
 
-    // counted only when the database has kept the change: a rolled back transaction is not counted
+    // after the COMMIT: a rolled back transaction is not counted
     public void finishedAfterCommit(PaymentType type, PaymentStatus status) {
         afterCommit(() -> finished(type, status));
     }
@@ -85,7 +84,7 @@ public class PaymentMetrics {
         afterCommit(() -> inconsistentCounter().increment());
     }
 
-    // increase() in an alert does not see a counter that appears with 1 already in it
+    // increase() does not see a counter that appears with 1 already in it
     private void registerAlertCounters() {
         for (PaymentType type : PaymentType.values()) {
             reconcileCounter(type, ProviderResult.Outcome.REJECTED);

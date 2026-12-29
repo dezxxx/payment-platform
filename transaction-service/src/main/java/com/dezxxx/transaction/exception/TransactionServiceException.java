@@ -3,7 +3,7 @@ package com.dezxxx.transaction.exception;
 import java.io.Serial;
 import lombok.Getter;
 
-// not TransactionException: Spring already has one in org.springframework.transaction
+// TransactionException is taken by Spring
 @Getter
 public class TransactionServiceException extends RuntimeException {
 

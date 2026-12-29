@@ -6,8 +6,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-// currencyCode: the wallet's, for the payment of a deposit or a withdrawal;
-// paymentMethodId and country: a deposit only, sealed as individuals-api sent them
 public record OfferTerms(UUID requestId,
                          UUID userUid,
                          TransactionPaymentType type,

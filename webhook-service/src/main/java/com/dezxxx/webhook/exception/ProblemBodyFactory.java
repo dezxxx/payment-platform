@@ -12,7 +12,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
-// one RFC 9457 body for both writers: the signature filter answers before Spring MVC, the handler after it
 @Component
 @RequiredArgsConstructor
 public class ProblemBodyFactory {

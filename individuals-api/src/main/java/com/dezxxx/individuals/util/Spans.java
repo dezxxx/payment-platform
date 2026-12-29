@@ -5,7 +5,7 @@ import java.util.function.Function;
 import reactor.core.observability.micrometer.Micrometer;
 import reactor.core.publisher.Mono;
 
-// not @Observed: it does not handle Mono
+// @Observed does not handle Mono
 public final class Spans {
 
     private Spans() {

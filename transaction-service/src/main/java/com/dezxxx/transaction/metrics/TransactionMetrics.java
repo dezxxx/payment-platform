@@ -25,7 +25,6 @@ public class TransactionMetrics {
     private final MeterRegistry registry;
     private final TransactionRepository transactionRepository;
 
-    // refresh() fills them, a scrape only reads them
     private final AtomicLong pendingTransactions = new AtomicLong();
     private final AtomicLong oldestPendingSeconds = new AtomicLong();
     private final Map<String, AtomicLong> outboxUnsentByShard = new ConcurrentHashMap<>();
@@ -50,23 +49,19 @@ public class TransactionMetrics {
         oldestPendingSeconds.set(seconds(transactionRepository.findOldestPendingAgeSeconds()));
     }
 
-    // the payment ended opposite to the transaction (a SUCCESS after the cancel): ERROR in the log, an alert here
     public void inconsistent(TransactionPaymentType type) {
         inconsistentCounter(type).increment();
     }
 
-    // the provider's id kept with the transaction differs from the one now reported: support compares both
     public void providerPaymentMismatch(TransactionPaymentType type) {
         providerPaymentMismatchCounter(type).increment();
     }
 
-    // TransactionStatusPublisher counts each shard after its batch; a scrape only reads the number
     public void outboxUnsent(String shard, long unsent) {
         outboxUnsentByShard.computeIfAbsent(shard, name -> shardGauge("transaction.outbox.unsent", name,
                 "Events in outbox_events of the shard not yet confirmed by Kafka")).set(unsent);
     }
 
-    // the events support has to look at: the publisher cannot read their rows
     public void outboxFailed(String shard, long failed) {
         outboxFailedByShard.computeIfAbsent(shard, name -> shardGauge("transaction.outbox.failed", name,
                 "Events in outbox_events of the shard set aside: their row cannot be read")).set(failed);
@@ -76,7 +71,7 @@ public class TransactionMetrics {
         deadLetterCounter(topic).increment();
     }
 
-    // counted only when the database has kept the new status: a rolled back transaction is not counted
+    // after the COMMIT: a rolled back transaction is not counted
     public void finishedAfterCommit(TransactionPaymentType type, TransactionStatus status) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -91,8 +86,7 @@ public class TransactionMetrics {
         });
     }
 
-    // increase() in an alert does not see a counter that appears with 1 already in it;
-    // a transfer has no provider, so it has neither of the two counters
+    // increase() does not see a counter that appears with 1 already in it
     private void registerAlertCounters() {
         for (TransactionPaymentType type : List.of(TransactionPaymentType.DEPOSIT, TransactionPaymentType.WITHDRAWAL)) {
             inconsistentCounter(type);

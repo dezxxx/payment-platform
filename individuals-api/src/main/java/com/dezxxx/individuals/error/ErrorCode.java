@@ -10,7 +10,7 @@ public enum ErrorCode {
 
     VALIDATION_ERROR(HttpStatus.BAD_REQUEST, "Request validation failed"),
 
-    // never says which of the two was wrong, or anyone could probe registered emails
+    // never says which one is wrong: nobody can probe emails
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "Email or password is incorrect"),
 
     AUTHENTICATION_REQUIRED(HttpStatus.UNAUTHORIZED, "A valid access token is required"),
@@ -57,11 +57,10 @@ public enum ErrorCode {
     PAYMENT_METHOD_NOT_APPLICABLE(HttpStatus.CONFLICT,
             "The payment method does not fit the currency, the country or the amount"),
 
-    // transaction-service's answer to a cancel of a finished transaction; the saga reads the status instead,
     // the client never gets it
     TRANSACTION_NOT_CANCELLABLE(HttpStatus.CONFLICT, "The transaction is already finished"),
 
-    // transaction-service keeps another provider id for the transaction; the saga logs it, the client never gets it
+    // the client never gets it
     PROVIDER_PAYMENT_MISMATCH(HttpStatus.CONFLICT, "The transaction keeps another id of the provider"),
 
     PAYMENT_NOT_COMPENSATED(HttpStatus.SERVICE_UNAVAILABLE,

@@ -11,14 +11,12 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.databind.ObjectMapper;
 
-// the only place that knows the provider's notification format; unknown fields are ignored
 @Component
 @RequiredArgsConstructor
 public class FakePaymentProviderAdapter {
 
     public static final String PROVIDER = "fake-payment-provider";
 
-    // maxLength of reason in the provider's contract, the width of provider_callbacks.reason
     private static final int REASON_MAX_LENGTH = 255;
 
     private final ObjectMapper objectMapper;
@@ -39,7 +37,6 @@ public class FakePaymentProviderAdapter {
         return callback;
     }
 
-    // not JSON at all or an empty body is MALFORMED_JSON; JSON with a value of the wrong kind (not a UUID, an unknown enum) is UNKNOWN_VALUE
     private WebhookNotificationDto readNotification(byte[] body) {
         if (body.length == 0) {
             throw new CallbackNotUnderstoodException(UnknownCallbackCause.MALFORMED_JSON, "the body is empty");
@@ -62,8 +59,7 @@ public class FakePaymentProviderAdapter {
         }
     }
 
-    // the database refuses a longer reason and the zero character on every resend: the answer would always be 503.
-    // Code points, as both PostgreSQL and the contract count characters
+    // PostgreSQL would refuse it on every resend; it counts code points
     private static void requireStorableReason(String reason) {
         if (reason == null) {
             return;

@@ -34,7 +34,6 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 @RequiredArgsConstructor
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
-    // the provider's refusal is its answer, not our failure; PaymentService logs it with the transaction_uid
     private static final Set<ErrorCode> PROVIDER_REFUSALS =
             EnumSet.of(ErrorCode.PROVIDER_REJECTED, ErrorCode.PROVIDER_UNAVAILABLE);
 
@@ -77,8 +76,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return respond(ex, code, code.getDefaultMessage(), List.of(), request);
     }
 
-    // the framework's own errors: every 400 is VALIDATION_ERROR, every 5xx INTERNAL_ERROR;
-    // 404 of an unknown path, 405 and 415 keep their status and its name as the error
+    // the framework's own errors in our format
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
                                                              HttpStatusCode statusCode, WebRequest request) {

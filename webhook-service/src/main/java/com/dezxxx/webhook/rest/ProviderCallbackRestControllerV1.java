@@ -11,9 +11,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-// hand-written: the body stays bytes, they are what the signature was checked over and what is stored.
-// InputStream and not @RequestBody: Spring rebuilds the body of a form, and Content-Type is not signed.
-// WebhookSignatureFilter has already answered 404, 413 and 401; 200 goes back only after the COMMIT
+// InputStream, not @RequestBody: the signature is over the exact bytes
 @RestController
 @RequiredArgsConstructor
 public class ProviderCallbackRestControllerV1 {

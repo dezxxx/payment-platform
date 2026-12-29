@@ -9,7 +9,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-// answers by status come from http.server.requests; these say what happened to the notification itself
 @Component
 public class WebhookMetrics {
 
@@ -24,7 +23,6 @@ public class WebhookMetrics {
 
     private final MeterRegistry registry;
 
-    // a scrape counts the unsent rows: a growing number means Kafka is not taking the events
     public WebhookMetrics(MeterRegistry registry, OutboxEventRepository outboxEventRepository,
                           WebhookReceiverProperties receiverProperties) {
         this.registry = registry;
@@ -37,7 +35,7 @@ public class WebhookMetrics {
         receiverProperties.providers().keySet().forEach(this::registerAlertCounters);
     }
 
-    // a rolled back transaction stored nothing, so it is not counted
+    // after the COMMIT: a rolled back transaction is not counted
     public void receivedAfterCommit(String provider, String result) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -52,7 +50,7 @@ public class WebhookMetrics {
         rejectedCounter(provider, cause).increment();
     }
 
-    // increase() in an alert does not see a counter that appears with 1 already in it
+    // increase() does not see a counter that appears with 1 already in it
     private void registerAlertCounters(String provider) {
         receivedCounter(provider, RESULT_UNKNOWN);
         rejectedCounter(provider, CAUSE_SIGNATURE);

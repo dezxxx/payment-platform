@@ -42,7 +42,7 @@ public class TokenService {
                 .flatMap(this::withUserUid);
     }
 
-    // invalid_grant here means a dead refresh token, not a wrong password: no password was sent
+    // invalid_grant here is a dead refresh token, not a wrong password
     public Mono<TokenResponseDto> refresh(String refreshToken) {
         return keycloakClient.refresh(refreshToken)
                 .transform(span("refresh.getToken"))

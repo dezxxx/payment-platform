@@ -10,7 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
 
-    // the row locks live until the publisher's COMMIT: another instance skips these rows instead of sending them twice
+    // another instance skips the rows locked until the COMMIT
     @Query(value = """
             SELECT * FROM outbox_events
             WHERE sent_at IS NULL AND failed_at IS NULL

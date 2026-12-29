@@ -13,13 +13,11 @@ import org.springframework.boot.jdbc.metadata.HikariDataSourcePoolMetadata;
 import org.springframework.boot.jdbc.metrics.DataSourcePoolMetrics;
 import org.springframework.stereotype.Component;
 
-// the pools ShardingSphere opens to each shard. Spring sees only the pool in front of ShardingSphere,
-// so these are bound here with Spring Boot's own binder: jdbc.connections.active{name="ds_0"} and so on
+// Spring sees only the pool in front of ShardingSphere, not the pools of the shards
 @Component
 @RequiredArgsConstructor
 public class ShardPoolMetrics implements MeterBinder {
 
-    // ShardingSphere wraps each Hikari pool; the unwrapper reaches it through JDBC's unwrap
     private static final DataSourcePoolMetadataProvider HIKARI = dataSource -> {
         HikariDataSource hikari = DataSourceUnwrapper.unwrap(dataSource, HikariConfigMXBean.class, HikariDataSource.class);
         return hikari == null ? null : new HikariDataSourcePoolMetadata(hikari);

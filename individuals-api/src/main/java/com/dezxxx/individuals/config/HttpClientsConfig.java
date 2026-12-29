@@ -61,7 +61,7 @@ public class HttpClientsConfig {
         return serviceWebClient(builder, properties.baseUrl(), properties.responseTimeout(), keycloakClient);
     }
 
-    // its own connect timeout: the confirm answers PENDING within a second when payment-service is not there
+    // a short connect timeout: confirm answers PENDING at once when payment-service is down
     @Bean
     WebClient paymentWebClient(WebClient.Builder builder, PaymentServiceProperties properties,
                                KeycloakClient keycloakClient) {
@@ -105,7 +105,7 @@ public class HttpClientsConfig {
         return transactionClient(transactionWebClient, TransactionsApi.class);
     }
 
-    // ?type=deposit: by default the proxy writes an enum by its constant name (DEPOSIT), the contract wants the value
+    // ?type=deposit: the proxy would write the constant name DEPOSIT
     public static ConversionService transactionQueryValues() {
         DefaultFormattingConversionService conversions = new DefaultFormattingConversionService();
         conversions.addConverter(TransactionTypeDto.class, String.class, TransactionTypeDto::getValue);
@@ -142,9 +142,7 @@ public class HttpClientsConfig {
                 .createClient(api);
     }
 
-    // person-service, transaction-service, currency-rate-service and payment-service let in only a token with
-    // the realm role SERVICE:
-    // the service account token of individuals-api, the one KeycloakClient already caches for the Admin API
+    // the inner services let in only the role SERVICE
     private static ExchangeFilterFunction serviceToken(KeycloakClient keycloakClient) {
         return (request, next) -> keycloakClient.adminLogin()
                 .map(token -> ClientRequest.from(request).headers(headers -> headers.setBearerAuth(token)).build())

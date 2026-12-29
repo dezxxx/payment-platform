@@ -42,7 +42,6 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final String NO_TRACE = "unavailable";
 
-    // the confirm claim names a wallet that is not in the user's shard
     private static final String TRANSACTION_WALLET_FK = "transactions_wallet_uid_fkey";
 
     private final Tracer tracer;

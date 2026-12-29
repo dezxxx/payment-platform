@@ -48,7 +48,7 @@ public class OfferTokenSigner {
         try {
             byte[] expected = sign(parts[0].getBytes(StandardCharsets.UTF_8));
             byte[] actual = DECODER.decode(parts[1]);
-            // constant-time compare: Arrays.equals stops at the first wrong byte and leaks it through timing
+            // constant time: Arrays.equals leaks the first wrong byte through timing
             if (!MessageDigest.isEqual(expected, actual)) {
                 throw invalid();
             }
@@ -58,7 +58,7 @@ public class OfferTokenSigner {
         }
     }
 
-    // Mac is not thread-safe and this bean serves every request, so a new one per call
+    // Mac is not thread-safe
     private byte[] sign(byte[] tokenPayload) {
         try {
             Mac mac = Mac.getInstance(ALGORITHM);

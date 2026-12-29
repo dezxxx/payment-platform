@@ -17,24 +17,20 @@ import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
 @Configuration
 public class KafkaConfig {
 
-    // Avro 1.12 builds from a schema only the classes it trusts; the event package joins its defaults
+    // Avro 1.12 builds only the classes it trusts
     static {
         String eventPackage = PaymentStatusUpdated.class.getPackageName();
         ClassSecurityValidator.setGlobal(ClassSecurityValidator.composite(ClassSecurityValidator.getGlobal(),
                 type -> type.getPackageName().equals(eventPackage)));
     }
 
-    // the topic itself belongs to its publisher; the dead letters of this consumer group belong here
     @Bean
     public KafkaAdmin.NewTopics deadLetterTopic(PaymentProperties properties) {
         return new KafkaAdmin.NewTopics(
                 TopicBuilder.name(properties.kafka().deadLetterTopic()).partitions(1).replicas(1).build());
     }
 
-    // a failure (the database is down) is retried with a growing pause, then the event goes to the dead letters.
-    // An unknown payment or another externalId (PaymentServiceException) and an event that cannot be read
-    // go there at once:
-    // retrying would not help and would hold the partition
+    // retried with a pause, then the DLT; what a retry cannot fix goes to the DLT at once
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(KafkaOperations<Object, Object> kafkaTemplate,
                                                  PaymentProperties properties, PaymentMetrics paymentMetrics) {
@@ -44,7 +40,7 @@ public class KafkaConfig {
         ExponentialBackOffWithMaxRetries backOff = new ExponentialBackOffWithMaxRetries(kafka.retryAttempts());
         backOff.setInitialInterval(kafka.retryFirstDelay().toMillis());
         backOff.setMultiplier(2);
-        // counted after the publish: a failed publish throws, the event is retried and not counted twice
+        // counted after the publish, so a retry is not counted twice
         DefaultErrorHandler errorHandler = new DefaultErrorHandler((consumerRecord, exception) -> {
             deadLetters.accept(consumerRecord, exception);
             paymentMetrics.deadLettered(consumerRecord.topic());

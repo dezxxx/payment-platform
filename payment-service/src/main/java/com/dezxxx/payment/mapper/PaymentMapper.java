@@ -15,7 +15,6 @@ import org.springframework.stereotype.Component;
 @Component
 public class PaymentMapper {
 
-    // the limits come from the rule that applies, the rest from its method
     public PaymentMethodDto toPaymentMethodDto(PaymentMethodRule rule) {
         return new PaymentMethodDto()
                 .uid(rule.getPaymentMethod().getUid())

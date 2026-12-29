@@ -22,7 +22,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private final ProblemBodyFactory problemBodyFactory;
 
-    // nothing is stored: the DB transaction is rolled back, the provider sends the same webhook again
+    // nothing is stored, the provider sends it again
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
     public ResponseEntity<Object> handleDatabaseUnavailable(Exception ex, WebRequest request) {
         return respond(ex, ErrorCode.SERVICE_UNAVAILABLE, HttpHeaders.EMPTY, request);
@@ -33,8 +33,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return respond(ex, ErrorCode.INTERNAL_ERROR, HttpHeaders.EMPTY, request);
     }
 
-    // errors Spring MVC raises itself: every 400 is VALIDATION_ERROR, every 5xx INTERNAL_ERROR;
-    // 404 of an unknown path, 405 and 415 keep their status and its name as the code
+    // the framework's own errors in our format
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
                                                              HttpStatusCode statusCode, WebRequest request) {

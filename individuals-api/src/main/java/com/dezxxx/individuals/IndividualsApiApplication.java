@@ -8,7 +8,7 @@ import reactor.core.publisher.Hooks;
 public class IndividualsApiApplication {
 
     public static void main(String[] args) {
-        // the span lives in the Reactor context: without this, error bodies and logs lose the traceId
+        // without this, logs and error bodies lose the traceId
         Hooks.enableAutomaticContextPropagation();
         SpringApplication.run(IndividualsApiApplication.class, args);
     }

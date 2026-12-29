@@ -21,8 +21,7 @@ public final class TransactionSpecifications {
     }
 
     public static Specification<TransactionEntity> ofType(TransactionPaymentType type) {
-        // the column is the PostgreSQL enum payment_type, and ShardingSphere binds the parameter as varchar:
-        // compared as text, so both sides are strings
+        // as text: ShardingSphere binds varchar, PostgreSQL has no payment_type = varchar
         return type == null ? unrestricted()
                 : (root, query, cb) -> cb.equal(root.get("type").cast(String.class), type.name());
     }

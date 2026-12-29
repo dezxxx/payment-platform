@@ -25,7 +25,6 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
-// no shared transaction: person-service first (it issues user_uid), then Keycloak, then login
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -50,9 +49,9 @@ public class UserService {
         return personClient
                 .createPerson(request)
                 .transform(span("registration.createPerson"))
-                // defer: otherwise login() runs while the chain is built, before the account exists
+                // defer: login() must not run before the account exists
                 .flatMap(userUid -> createAccount(request, userUid)
-                        // a cancel is no error, so no onErrorResume above runs for it
+                        // a cancel is no error: onErrorResume does not run for it
                         .doOnCancel(() -> rollBackCancelledRegistration(userUid))
                         .then(Mono.defer(() -> confirmRegistration(userUid)))
                         .then(Mono.defer(() -> login(request))))
@@ -79,11 +78,10 @@ public class UserService {
                 .then()
                 .onErrorResume(KeycloakAccountOutcomeUnknownException.class,
                         cause -> removeAccountIfCreated(userUid, cause))
-                // an account that may still exist keeps its individual: support removes both by user_uid
+                // the account may still exist: support removes both by user_uid
                 .onErrorResume(cause -> !isInconsistent(cause), cause -> compensate(userUid, cause));
     }
 
-    // without the password or the role the account can never log in, while its email stays taken
     private Mono<Void> removeHalfMadeAccount(UUID userUid, String keycloakUserId, Throwable cause) {
         log.warn("Registration of {} failed after Keycloak account {} was created, removing it",
                 userUid, keycloakUserId, cause);
@@ -91,14 +89,14 @@ public class UserService {
                 .transform(span("registration.rollbackAccount")), userUid, cause, ACCOUNT_MAY_REMAIN);
     }
 
-    // Keycloak has no idempotency key: a lost answer to the create is resolved by searching the account by user_uid
+    // Keycloak has no idempotency key: a lost answer is resolved by a search
     private Mono<Void> removeAccountIfCreated(UUID userUid, KeycloakAccountOutcomeUnknownException cause) {
         log.warn("No clear answer to creating the Keycloak account of {}, looking it up", userUid, cause);
         return rollBackThenFail(deleteAccountByUserUid(userUid)
                 .transform(span("registration.removeAccountIfCreated")), userUid, cause, ACCOUNT_MAY_REMAIN);
     }
 
-    // the client closed the connection: nobody waits for an answer, so the roll-back runs on its own subscription
+    // on its own subscription: the client is gone
     private void rollBackCancelledRegistration(UUID userUid) {
         log.warn("Registration of {} was cancelled by the client, rolling it back", userUid);
         deleteAccountByUserUid(userUid)
@@ -110,7 +108,6 @@ public class UserService {
                         () -> log.warn("Cancelled registration of {} rolled back", userUid));
     }
 
-    // the step may have been cut off before its answer, so the account is found by user_uid, not by a known id
     private Mono<Void> deleteAccountByUserUid(UUID userUid) {
         return keycloakClient.findAccountIdByUserUid(userUid.toString())
                 .flatMap(keycloakUserId -> keycloakClient.deleteAccount(keycloakUserId)
@@ -124,7 +121,6 @@ public class UserService {
                 userUid, cause, INDIVIDUAL_REMAINS);
     }
 
-    // the client gets the first error; when the roll-back fails too, both systems may keep a half of the registration
     private Mono<Void> rollBackThenFail(Mono<Void> rollBack, UUID userUid, Throwable cause, String whatRemains) {
         return rollBack
                 .onErrorMap(rollBackFailure -> {
@@ -147,7 +143,7 @@ public class UserService {
                 .onErrorComplete());
     }
 
-    // cache() keeps the work running without its subscriber, the context carries the request's trace into it
+    // cache(): the work goes on when the client disconnects
     private static <T> Mono<T> finishEvenIfClientLeaves(Mono<T> work) {
         return Mono.deferContextual(context -> work.contextWrite(context).cache());
     }

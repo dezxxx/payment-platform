@@ -61,7 +61,6 @@ public class TransactionMapper {
                 .status(TransactionStatusDto.fromValue(status.name()));
     }
 
-    // what individuals-api needs to create the payment; the method and the country are null for a withdrawal
     public TransactionConfirmResponseDto toPaymentConfirmResponse(UUID transactionId, TransactionStatus status,
                                                                   BigDecimal paymentAmount, OfferTerms terms) {
         return toConfirmResponse(transactionId, status)

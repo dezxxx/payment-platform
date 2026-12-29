@@ -42,7 +42,6 @@ public class GlobalExceptionHandler {
                 details, exchange, ex);
     }
 
-    // a query parameter that breaks the contract: the generated interface is @Validated
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ErrorResponseDto> handleConstraintViolation(ConstraintViolationException ex,
                                                                    ServerWebExchange exchange) {
@@ -60,7 +59,7 @@ public class GlobalExceptionHandler {
         return respond(ErrorCode.VALIDATION_ERROR, "Malformed request body", List.of(), exchange, ex);
     }
 
-    // without this the catch-all would turn 404, 405 and 415 into 500
+    // without this the catch-all turns 404, 405 and 415 into 500
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ErrorResponseDto> handleResponseStatus(ResponseStatusException ex,
                                                               ServerWebExchange exchange) {

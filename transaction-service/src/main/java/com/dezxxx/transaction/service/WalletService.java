@@ -43,7 +43,7 @@ public class WalletService {
         WalletTypeEntity walletType = findActiveType(request.getWalletTypeUid());
         WalletEntity wallet = newWallet(request, walletType, userUid);
 
-        // flush now: a failed INSERT must answer 500 here, not after the response is built
+        // flush now: a failed INSERT must answer 500 here
         WalletEntity saved = walletRepository.saveAndFlush(wallet);
         log.info("Created wallet {} of user {}", saved.getUid(), userUid);
         return walletMapper.toWalletResponse(saved);
@@ -76,8 +76,6 @@ public class WalletService {
         return source;
     }
 
-    // confirm takes a DB row lock on both wallets (FOR NO KEY UPDATE) until its transaction ends;
-    // currencies are checked at init only: they are signed into the offer token, and a wallet never changes its type
     @Transactional
     public WalletEntity lockActiveWallets(UUID walletUid, UUID targetWalletUid, UUID userUid) {
         List<WalletEntity> wallets = requireTransferPair(
@@ -132,7 +130,6 @@ public class WalletService {
         return wallets;
     }
 
-    // one currency: the request carries no codes; two currencies: the codes are the wallets' real currencies
     private static void requireCodesMatchCurrencies(String sourceCurrency, String targetCurrency, String sourceCode,
                                                     String destinationCode) {
         boolean matches = sourceCurrency.equals(targetCurrency)

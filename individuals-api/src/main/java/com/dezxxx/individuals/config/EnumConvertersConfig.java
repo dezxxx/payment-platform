@@ -6,7 +6,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.format.FormatterRegistry;
 import org.springframework.web.reactive.config.WebFluxConfigurer;
 
-// ?type=deposit: Spring looks enums up by constant name (DEPOSIT), the contract sends the value
+// ?type=deposit: Spring expects the constant name DEPOSIT
 @Configuration
 public class EnumConvertersConfig implements WebFluxConfigurer {
 
