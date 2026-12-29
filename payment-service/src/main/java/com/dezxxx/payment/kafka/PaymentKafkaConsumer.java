@@ -7,7 +7,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-// the offset is committed only after the outcome is in the database; an error goes to KafkaConfig's error handler
 @Component
 @RequiredArgsConstructor
 public class PaymentKafkaConsumer {

@@ -54,7 +54,6 @@ public class PersonClient {
         return guarded(() -> individualsApi.getIndividualById(userUid), PersonClient::profileOf);
     }
 
-    // the country of the user's address: the payment methods and their limits depend on it
     public Mono<String> findCountry(UUID userUid) {
         return guarded(() -> individualsApi.getIndividualById(userUid), PersonClient::countryOf);
     }
@@ -131,7 +130,6 @@ public class PersonClient {
         return body.getUser();
     }
 
-    // its body goes to the log only: it may name columns or constraints
     private static ApiException translate(WebClientResponseException ex) {
         if (isUnknownCountry(ex)) {
             ProblemResponseDto problem = ex.getResponseBodyAs(ProblemResponseDto.class);
@@ -165,7 +163,7 @@ public class PersonClient {
         if (status.is5xxServerError()) {
             return ErrorCode.DEPENDENCY_UNAVAILABLE;
         }
-        // a 400 means their validation and ours disagree - our bug, not the caller's
+        // a 400 is our bug, not the caller's
         return ErrorCode.INTERNAL_ERROR;
     }
 }

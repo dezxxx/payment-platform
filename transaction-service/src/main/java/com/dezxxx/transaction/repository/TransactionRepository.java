@@ -11,14 +11,11 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
-// every query carries user_uid: ShardingSphere goes to one shard. The PENDING metrics and findById
-// (the outcome event carries no user) are the exceptions: they read both shards
+// user_uid in every query: ShardingSphere goes to one shard
 public interface TransactionRepository extends JpaRepository<TransactionEntity, UUID>,
         JpaSpecificationExecutor<TransactionEntity> {
 
-    // empty when the requestId is already taken; a concurrent claim waits here until the first one ends.
-    // The type is a literal: ShardingSphere rewrites CAST(:type AS payment_type) into broken SQL,
-    // so each type has its own statement
+    // empty: the requestId is taken. The type is a literal: ShardingSphere breaks CAST(:type AS payment_type)
     @Query(value = "INSERT INTO transactions (uid, user_uid, wallet_uid, amount, fee, payment_method_id, country,"
             + " type, status, request_id)"
             + " VALUES (:uid, :userUid, :walletUid, :amount, :fee, :paymentMethodId, :country, 'DEPOSIT',"
@@ -54,12 +51,7 @@ public interface TransactionRepository extends JpaRepository<TransactionEntity, 
 
     Optional<TransactionEntity> findByUidAndUserUid(UUID uid, UUID userUid);
 
-    // only a PENDING transaction that keeps no other id of the provider: 0 rows means the outcome or the cancel came
-    // first, or the id differs. The condition is here and not in a check before it: the id may be written in between.
-    // The type is compared as text,
-    // as in TransactionSpecifications.ofType: ShardingSphere binds the parameter as varchar, and PostgreSQL has
-    // no payment_type = varchar. The provider's id only fills an empty column (the cancel passes none).
-    // clearAutomatically: the row read before the update is read again afterwards
+    // 0 rows: the outcome or the cancel came first, or the provider's id differs
     @Modifying(clearAutomatically = true)
     @Query("update TransactionEntity t set t.status = :status, t.failureReason = :failureReason,"
             + " t.externalId = coalesce(t.externalId, :externalId),"
@@ -71,15 +63,14 @@ public interface TransactionRepository extends JpaRepository<TransactionEntity, 
     int finishPending(UUID uid, UUID userUid, String type, TransactionStatus status, String failureReason,
                       UUID externalId, Instant modifiedAt);
 
-    // written once, only into an empty column; the status is not touched. A transfer never
-    // reaches the provider, so it never matches. 0 rows: not found, a transfer, or the column is filled
+    // 0 rows: not found, a transfer, or the id is already written
     @Modifying(clearAutomatically = true)
     @Query("update TransactionEntity t set t.externalId = :externalId"
             + " where t.uid = :uid and t.userUid = :userUid"
             + " and cast(t.type as String) <> 'TRANSFER' and t.externalId is null")
     int setProviderPaymentIfEmpty(UUID uid, UUID userUid, UUID externalId);
 
-    // for TransactionMetrics, both shards: native with an alias, ShardingSphere merges an aggregate by its alias
+    // the alias is needed: ShardingSphere merges an aggregate by it
     @Query(value = "SELECT count(*) AS pending FROM transactions WHERE status = 'PENDING'", nativeQuery = true)
     long countPending();
 

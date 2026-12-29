@@ -26,7 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-// inbox and outbox in one DB transaction: the notification is stored and its event queued together, or neither
+// the notification and its event in one transaction
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -56,18 +56,6 @@ public class ProviderCallbackService {
                 callback.getProvider(), callback.getTransactionUid(), callback.getStatus());
     }
 
-    // kept for support: five resends would bring the same bytes, so the provider gets 200 and no event is made
-    @Transactional
-    public void saveUnknownCallback(String provider, UnknownCallbackCause cause, String reason, byte[] body) {
-        UnknownCallback unknown = new UnknownCallback();
-        unknown.setProvider(provider);
-        unknown.setCause(cause);
-        unknown.setPayload(storableText(body));
-        UUID uid = unknownCallbackRepository.save(unknown).getUid();
-        metrics.receivedAfterCommit(provider, WebhookMetrics.RESULT_UNKNOWN);
-        log.warn("Callback of {} not understood: {} ({}), stored as {}", provider, cause, reason, uid);
-    }
-
     private OutboxEvent paymentStatusUpdatedRow(ProviderCallback callback) {
         PaymentStatusUpdated event = PaymentStatusUpdated.newBuilder()
                 .setEventId(UUID.randomUUID())
@@ -86,6 +74,18 @@ public class ProviderCallbackService {
         return row;
     }
 
+    // 200 to the provider: a resend would bring the same bytes
+    @Transactional
+    public void saveUnknownCallback(String provider, UnknownCallbackCause cause, String reason, byte[] body) {
+        UnknownCallback unknown = new UnknownCallback();
+        unknown.setProvider(provider);
+        unknown.setCause(cause);
+        unknown.setPayload(storableText(body));
+        UUID uid = unknownCallbackRepository.save(unknown).getUid();
+        metrics.receivedAfterCommit(provider, WebhookMetrics.RESULT_UNKNOWN);
+        log.warn("Callback of {} not understood: {} ({}), stored as {}", provider, cause, reason, uid);
+    }
+
     private static byte[] encoded(PaymentStatusUpdated event) {
         try {
             ByteBuffer buffer = event.toByteBuffer();
@@ -98,7 +98,6 @@ public class ProviderCallbackService {
         }
     }
 
-    // the trace of this request lives on in the row until the publisher sends the event
     private String currentTraceparent() {
         Span span = tracer.currentSpan();
         if (span == null) {

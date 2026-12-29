@@ -44,7 +44,6 @@ public class TransactionService {
 
     private static final String USD = "USD";
 
-    // the calls to payment-service at once: each may take 8 s
     private static final int RECOVERY_CONCURRENCY = 4;
 
     private final TransactionClient transactionClient;
@@ -54,8 +53,6 @@ public class TransactionService {
     private final TransactionMapper transactionMapper;
     private final AuthMetrics metrics;
 
-    // person-service gives the country, transaction-service seals the method and the country into the offerToken,
-    // payment-service checks the method against the wallet currency, the country and the total with the fee
     public Mono<TransactionInitResponseDto> initDeposit(Jwt jwt, DepositInitRequestDto request) {
         return CurrentUser.userUid(jwt)
                 .flatMap(userUid -> personClient.findCountry(userUid)
@@ -110,9 +107,7 @@ public class TransactionService {
                 .flatMap(userUid -> transactionClient.searchTransactions(userUid, search));
     }
 
-    // the PENDING transactions whose outcome did not come: the same saga step again with the same transactionUid.
-    // payment-service creates the payment it does not have and returns the one it has, with its status.
-    // One failed transaction does not stop the others, transaction-service gives it again later
+    // the same saga step with the same transactionId; one failure does not stop the others
     public Mono<Void> recoverPendingPayments() {
         return transactionClient.claimPendingTransactions()
                 .flatMapMany(Flux::fromIterable)
@@ -147,9 +142,7 @@ public class TransactionService {
                 });
     }
 
-    // the saga after the transaction exists. A finished transaction (a repeated confirm) is returned as it is;
-    // a created payment gets its provider id kept, a paid one completes the transaction, a refused one cancels it,
-    // an unknown outcome leaves it PENDING for the event or the recovery
+    // created: keep the id, paid: complete, refused: cancel, unknown: leave PENDING
     private Mono<TransactionConfirmResponseDto> createPaymentOrCancel(
             UUID userUid, com.dezxxx.transaction.client.model.TransactionConfirmResponseDto confirmed,
             PaymentTypeDto type) {
@@ -174,13 +167,12 @@ public class TransactionService {
                 });
     }
 
-    // a closed connection cancels the subscription and would stop the saga half way, with the money reserved:
-    // cache() keeps the work running without its subscriber, the context carries the request's trace into it
+    // cache(): the saga goes on when the client disconnects
     private static <T> Mono<T> finishEvenIfClientLeaves(Mono<T> saga) {
         return Mono.deferContextual(context -> saga.contextWrite(context).cache());
     }
 
-    // once, no retries: the outcome event fills an empty column too, so a failure here is only logged
+    // a failure is only logged: the outcome event fills an empty id too
     private Mono<Void> keepProviderPayment(UUID userUid, UUID transactionId, PaymentDto payment) {
         return Mono.justOrEmpty(payment.getExternalId())
                 .flatMap(externalId -> transactionClient.setProviderPayment(userUid, transactionId,
@@ -199,8 +191,7 @@ public class TransactionService {
                 });
     }
 
-    // the payment is paid, the outcome event did not finish the transaction yet. The user is not told about a failure
-    // here: the transaction stays PENDING and the recovery completes it
+    // a failure leaves the transaction PENDING, the recovery completes it
     private Mono<TransactionConfirmResponseDto> complete(
             UUID userUid, com.dezxxx.transaction.client.model.TransactionConfirmResponseDto confirmed,
             PaymentDto payment) {
@@ -214,7 +205,6 @@ public class TransactionService {
                 });
     }
 
-    // once, no retries: the recovery repeats a lost cancel
     private Mono<TransactionConfirmResponseDto> cancel(UUID userUid, UUID transactionId) {
         return transactionClient.cancelTransaction(userUid, transactionId)
                 .map(cancelled -> {
@@ -225,7 +215,7 @@ public class TransactionService {
                 .onErrorResume(ex -> notCancelled(ex, userUid, transactionId));
     }
 
-    // TRANSACTION_NOT_CANCELLABLE: the outcome event came first, the transaction is returned as it is
+    // not cancellable: the outcome event came first
     private Mono<TransactionConfirmResponseDto> notCancelled(Throwable ex, UUID userUid, UUID transactionId) {
         if (ex instanceof ApiException apiException
                 && apiException.getErrorCode() == ErrorCode.TRANSACTION_NOT_CANCELLABLE) {
@@ -246,7 +236,7 @@ public class TransactionService {
                         && total.compareTo(method.getMaxAmount()) <= 0);
     }
 
-    // a wallet not among the user's goes without rates: transaction-service gives the exact refusal
+    // not the user's wallet: transaction-service gives the exact refusal
     private Mono<TransferInitRequestDto> withRates(TransferInitUserRequestDto request, List<WalletResponseDto> wallets) {
         String sourceCode = currencyOf(wallets, request.getWalletUid());
         String destinationCode = currencyOf(wallets, request.getTargetWalletUid());
@@ -261,7 +251,7 @@ public class TransactionService {
                         .rateToUsd(rateToUsd));
     }
 
-    // transaction-service checks the minimum conversion amount in USD with this rate
+    // for the minimum conversion amount in USD
     private Mono<BigDecimal> rateToUsd(String sourceCode) {
         return USD.equals(sourceCode) ? Mono.just(BigDecimal.ONE) : currencyRateServiceClient.getRate(sourceCode, USD);
     }

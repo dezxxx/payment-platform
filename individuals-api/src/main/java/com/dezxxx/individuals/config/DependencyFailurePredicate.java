@@ -4,8 +4,7 @@ import com.dezxxx.individuals.util.GatewayErrors;
 import java.util.function.Predicate;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
-// a 4xx is an answer of a working service, and so is the provider's refusal payment-service passes on as 502/503:
-// neither moves the breaker towards open
+// a 4xx and the provider's refusal are answers of a working service
 public class DependencyFailurePredicate implements Predicate<Throwable> {
 
     @Override

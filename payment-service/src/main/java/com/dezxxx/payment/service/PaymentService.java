@@ -68,8 +68,7 @@ public class PaymentService {
         return paymentMapper.toPaymentDto(paymentOf(transactionUid));
     }
 
-    // create and its repeat. A stored payment is returned before any rule of a new one is checked: a refusal means
-    // to the caller that no payment exists, and the money goes back
+    // create and its repeat: a stored payment is returned before any rule of a new one
     public PaymentCreationResult create(CreatePaymentRequestDto request) {
         UUID transactionUid = request.getTransactionUid();
         Optional<Payment> existing = paymentRepository.findByTransactionUid(transactionUid);
@@ -89,7 +88,6 @@ public class PaymentService {
         return callProvider(payment, providerMethod);
     }
 
-    // the one rule the schema cannot express: a deposit has a method and a country, a payout has neither
     private static void requireFieldsOfType(CreatePaymentRequestDto request) {
         boolean hasMethodFields = request.getPaymentMethodId() != null || request.getCountry() != null;
         boolean hasAllMethodFields = request.getPaymentMethodId() != null && request.getCountry() != null;
@@ -100,8 +98,7 @@ public class PaymentService {
         }
     }
 
-    // a NEW payment is asked about only by the reconciliation: a second call next to the first one could be accepted
-    // while the first one, which reached nobody, marks the payment FAILED
+    // only the reconciliation asks about a NEW payment: two calls at once could end differently
     private PaymentCreationResult repeat(Payment payment, CreatePaymentRequestDto request) {
         if (!hasSameData(payment, request)) {
             log.atError().addKeyValue(TRANSACTION_UID, payment.getTransactionUid())
@@ -123,7 +120,6 @@ public class PaymentService {
                 && Objects.equals(payment.getPaymentMethodUid(), request.getPaymentMethodId());
     }
 
-    // payment method check
     private String applicableProviderMethod(CreatePaymentRequestDto request) {
         return applicableRules(request.getCurrencyCode(), request.getCountry()).stream()
                 .filter(rule -> rule.getPaymentMethod().getUid().equals(request.getPaymentMethodId()))
@@ -224,7 +220,6 @@ public class PaymentService {
         }
     }
 
-    // the notification is late or lost: the status is read by the provider's id
     private void finishIfProviderDid(Payment payment) {
         UUID externalId = payment.getExternalId();
         Optional<PaymentStatus> outcome = payment.getType() == PaymentType.DEPOSIT
@@ -316,7 +311,6 @@ public class PaymentService {
         }
     }
 
-    // the outcome of another provider operation says nothing about this payment: the event goes to the dead letters
     private static void requireSameProviderPayment(Payment payment, PaymentStatusUpdated event) {
         UUID stored = payment.getExternalId();
         UUID reported = event.getExternalId();

@@ -8,7 +8,6 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface ProviderCallbackRepository extends JpaRepository<ProviderCallback, UUID> {
 
-    // the unique (provider, provider_event_id) decides a repeat, two requests at once included: 0 rows = stored already
     @Modifying
     @Query(value = """
             INSERT INTO provider_callbacks (uid, provider, provider_event_id, type, external_id, transaction_uid,

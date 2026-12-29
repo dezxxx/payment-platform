@@ -23,7 +23,6 @@ import org.springframework.web.reactive.function.client.WebClientResponseExcepti
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-// createPayment never fails: it tells the saga whether the payment exists, was refused for sure, or may exist
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -31,7 +30,6 @@ public class PaymentClient {
 
     private static final String PAYMENT_SERVICE = "payment-service";
 
-    // payment-service refused before it stored or called anything, or marked the payment FAILED
     private static final Set<String> REFUSALS = Set.of("PAYMENT_METHOD_NOT_APPLICABLE", "PROVIDER_REJECTED",
             "PROVIDER_UNAVAILABLE");
 
@@ -68,8 +66,7 @@ public class PaymentClient {
                 .transformDeferred(CircuitBreakerOperator.of(breakers.circuitBreaker(PAYMENT_SERVICE)));
     }
 
-    // 202: payment-service could not learn the provider's answer, the payment stays NEW and is checked later;
-    // 200 with FAILED is a repeat of a payment refused before
+    // 202: the provider's answer is unknown; 200 with FAILED: a repeat of a refused payment
     private static PaymentCreationResult createdOrNot(ResponseEntity<PaymentDto> response,
                                                       CreatePaymentRequestDto request) {
         PaymentDto payment = response.getBody();
@@ -85,8 +82,7 @@ public class PaymentClient {
         return PaymentCreationResult.created(payment);
     }
 
-    // refused for sure only with one of the known codes. Anything else says nothing about a payment an earlier call
-    // may have created: a 5xx after the INSERT, a 400, 401 or 403 before the payment was looked up, TRANSACTION_UID_REUSED
+    // refused only with a known code, any other error may hide a created payment
     private static PaymentCreationResult refusedOrUnknown(WebClientResponseException ex,
                                                           CreatePaymentRequestDto request) {
         String error = GatewayErrors.errorCodeOf(ex);
@@ -95,7 +91,6 @@ public class PaymentClient {
                     ex.getStatusCode().value(), error);
             return PaymentCreationResult.refused();
         }
-        // the body goes to the log only: it may name columns or constraints
         log.error("payment-service answered {} to payment {}, its outcome is unknown: {}", ex.getStatusCode().value(),
                 request.getTransactionUid(), ex.getResponseBodyAsString());
         return PaymentCreationResult.outcomeUnknown();
@@ -111,7 +106,6 @@ public class PaymentClient {
             log.info("payment-service refused with {}", error);
             return new ApiException(ErrorCode.PAYMENT_METHOD_NOT_APPLICABLE);
         }
-        // its body goes to the log only: it may name columns or constraints
         log.error("payment-service answered {} to our request: {}", ex.getStatusCode().value(),
                 ex.getResponseBodyAsString());
         return new ApiException(ErrorCode.INTERNAL_ERROR);

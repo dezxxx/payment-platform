@@ -9,8 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.apache.shardingsphere.driver.jdbc.core.connection.ShardingSphereConnection;
 import org.springframework.stereotype.Component;
 
-// the pools ShardingSphere opens to each shard, by its name (ds_0, ds_1): for work that must reach one shard
-// even when the other is down
+// the pool of each shard (ds_0, ds_1), for work past ShardingSphere
 @Component
 @RequiredArgsConstructor
 public class ShardDataSources {

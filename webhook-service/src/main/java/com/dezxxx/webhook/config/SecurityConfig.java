@@ -15,7 +15,6 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
-// nobody logs in here: a provider proves itself by the signature, everything else is infrastructure
 @Configuration
 @EnableWebSecurity
 @EnableConfigurationProperties(WebhookReceiverProperties.class)
@@ -29,7 +28,7 @@ public class SecurityConfig {
             "/error"
     };
 
-    // the filter is created here and not as a bean: a bean filter would also run on every other path
+    // not a bean: a bean filter would run on every path
     @Bean
     @Order(1)
     SecurityFilterChain webhookFilterChain(HttpSecurity http, SignatureVerifier signatureVerifier,

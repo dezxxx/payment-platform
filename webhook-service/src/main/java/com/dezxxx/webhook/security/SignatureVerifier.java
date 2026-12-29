@@ -15,20 +15,20 @@ import javax.crypto.spec.SecretKeySpec;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-// the provider signs "timestamp.body" over the raw bytes with the webhook secret: HMAC-SHA256, lowercase hex
+// HMAC-SHA256 of "timestamp.body", lowercase hex
 @Component
 @RequiredArgsConstructor
 public class SignatureVerifier {
 
     private static final String ALGORITHM = "HmacSHA256";
 
-    // ASCII digits only, at most 18 so the number always fits a long
+    // at most 18 digits: fits a long
     private static final Pattern EPOCH_SECONDS = Pattern.compile("\\d{1,18}");
 
     private final WebhookReceiverProperties receiverProperties;
     private final Clock clock;
 
-    // empty when valid; the window is checked only for a valid signature, so a forged request learns nothing about it
+    // empty when valid; the window is checked last, so a forged request learns nothing
     public Optional<ErrorCode> findRefusal(byte[] body, String timestamp, String signature, String secret) {
         if (timestamp == null || signature == null || !EPOCH_SECONDS.matcher(timestamp).matches()) {
             return Optional.of(ErrorCode.SIGNATURE_INVALID);

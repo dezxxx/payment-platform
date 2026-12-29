@@ -91,7 +91,6 @@ public class AuthMetrics {
         compensationsDone.increment();
     }
 
-    // the transaction stays PENDING: support settles it, the TransactionPendingTooLong alert shows it
     public void compensationFailed() {
         compensationsFailed.increment();
     }
@@ -124,7 +123,7 @@ public class AuthMetrics {
         return time(notificationServiceRequests, call);
     }
 
-    // defer: the stopwatch starts on subscribe; doFinally: failed and cancelled calls count too
+    // defer: the stopwatch starts on subscribe
     private <T> Mono<T> time(Timer timer, Mono<T> call) {
         return Mono.defer(() -> {
             Timer.Sample sample = Timer.start(registry);

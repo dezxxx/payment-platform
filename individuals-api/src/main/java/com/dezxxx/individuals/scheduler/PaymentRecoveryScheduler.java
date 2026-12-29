@@ -7,8 +7,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
-// a withdrawal is debited before its payment is created: when payment-service does not answer or refuses later,
-// nobody would finish it without this run. fixedDelay waits for the Mono to end, so the runs never overlap
+// fixedDelay waits for the Mono to end, so the runs never overlap
 @Slf4j
 @Component
 @RequiredArgsConstructor

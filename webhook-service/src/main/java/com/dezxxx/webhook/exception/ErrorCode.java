@@ -4,7 +4,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 
-// the provider reads only the status: 2xx ends its attempts, anything else is a failed attempt and a resend
+// the provider reads only the status: anything but 2xx is a resend
 @Getter
 @RequiredArgsConstructor
 public enum ErrorCode {

@@ -34,7 +34,7 @@ public final class KeycloakClaims {
         }
     }
 
-    // missing means the realm mapper is broken: our fault, so 500, not 401
+    // missing: the realm mapper is broken, so 500, not 401
     public static UUID requireUserUid(Jwt jwt) {
         return userUid(jwt).orElseThrow(() -> {
             log.error("Access token of {} carries no usable user_uid claim", jwt.getSubject());

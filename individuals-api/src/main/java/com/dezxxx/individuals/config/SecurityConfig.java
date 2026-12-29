@@ -26,7 +26,7 @@ public class SecurityConfig {
             "/actuator/prometheus",
             "/v3/api-docs/**",
             "/openapi/**",
-            // not covered by /swagger-ui/** - a dot, not a slash
+            // not covered by /swagger-ui/**
             "/swagger-ui.html",
             "/swagger-ui/**",
             "/webjars/**"
@@ -49,7 +49,7 @@ public class SecurityConfig {
                         .pathMatchers(INFRASTRUCTURE_ENDPOINTS).permitAll()
                         .anyExchange().authenticated())
 
-                // a broken token fails here, so without this entry point the 401 has no body
+                // without this entry point the 401 of a broken token has no body
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .jwt(Customizer.withDefaults()))

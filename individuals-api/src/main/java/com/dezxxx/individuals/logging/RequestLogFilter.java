@@ -11,7 +11,7 @@ import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
-// runs first, before security, so a 401 is logged like any other request
+// before security, so a 401 is logged too
 @Slf4j
 @Component
 public class RequestLogFilter implements WebFilter, Ordered {
@@ -39,7 +39,7 @@ public class RequestLogFilter implements WebFilter, Ordered {
         RequestLog requestLog = new RequestLog(method, path);
 
         return chain.filter(exchange)
-                // doOnEach, not doFinally: only here is the traceId restored
+                // doFinally has no traceId
                 .doOnEach(signal -> {
                     if (signal.isOnComplete() || signal.isOnError()) {
                         finish(exchange, requestLog, method, path);

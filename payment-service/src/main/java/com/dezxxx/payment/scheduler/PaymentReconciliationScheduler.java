@@ -14,14 +14,13 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-// asks the provider about payments without a final status until it answers: NEW - was the operation created,
-// PENDING - what came of it, in case the notification was lost
+// asks the provider about payments without a final status
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class PaymentReconciliationScheduler {
 
-    // the pause reaches max-check-delay long before; keeps the shift within a long
+    // keeps the shift within a long
     private static final int MAX_DOUBLINGS = 20;
 
     private final PaymentRepository paymentRepository;
@@ -41,8 +40,7 @@ public class PaymentReconciliationScheduler {
         }
     }
 
-    // a short DB transaction: the next check time is written before the call, so the pause is also the lease -
-    // another instance does not take the row until then, and a crash leaves it due again after the pause
+    // the moved next_check_at is the lease: nobody else takes the row until then
     private List<Payment> takeDueChecks() {
         PaymentProperties.Reconciliation reconciliation = properties.reconciliation();
         return transactionTemplate.execute(status -> {
@@ -56,7 +54,6 @@ public class PaymentReconciliationScheduler {
         });
     }
 
-    // NEW: 20, 40, 80 s and on, PENDING: 6 min and on; never longer than max-check-delay
     private Duration pauseAfterCheck(Payment payment) {
         PaymentProperties.Reconciliation reconciliation = properties.reconciliation();
         Duration firstPause = payment.getStatus() == PaymentStatus.NEW ? reconciliation.firstCheckDelay()

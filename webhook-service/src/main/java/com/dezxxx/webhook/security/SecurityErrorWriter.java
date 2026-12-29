@@ -10,7 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
-// a filter answers before Spring MVC, so @RestControllerAdvice does not see its errors
+// a filter runs before Spring MVC: @RestControllerAdvice does not see its errors
 @Component
 @RequiredArgsConstructor
 public class SecurityErrorWriter {

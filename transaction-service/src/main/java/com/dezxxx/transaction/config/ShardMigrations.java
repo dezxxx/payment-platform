@@ -12,7 +12,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-// Flyway talks to each shard directly: through ShardingSphere it would see one logical database
+// Flyway goes to each shard directly: through ShardingSphere it sees one database
 @Slf4j
 @Configuration
 @RequiredArgsConstructor
@@ -21,7 +21,7 @@ public class ShardMigrations implements InitializingBean {
 
     private final ShardProperties properties;
 
-    // ShardingSphere reads the tables on its first connection, so the shards are migrated before the DataSource exists
+    // before the DataSource: ShardingSphere reads the tables on its first connection
     @Bean
     static BeanFactoryPostProcessor dataSourceDependsOnShardMigrations() {
         return new AbstractDependsOnBeanFactoryPostProcessor(DataSource.class, "shardMigrations") {

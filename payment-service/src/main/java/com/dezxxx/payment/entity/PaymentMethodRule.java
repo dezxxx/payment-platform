@@ -13,7 +13,7 @@ import lombok.Getter;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
-// filled by the migrations only; an empty country is the rule for every country
+// an empty country is the rule for every country
 @Getter
 @Entity
 @Table(name = "payment_method_rules")

@@ -8,7 +8,6 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
-// checked at start: without the merchant keys the service does not start rather than fail every payment
 @Validated
 @ConfigurationProperties("payment")
 public record PaymentProperties(@Valid @NotNull Provider provider,

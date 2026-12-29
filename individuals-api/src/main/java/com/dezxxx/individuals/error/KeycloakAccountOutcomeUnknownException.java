@@ -2,7 +2,7 @@ package com.dezxxx.individuals.error;
 
 import java.io.Serial;
 
-// the create request was sent and no clear answer came back: Keycloak may hold the account
+// the account may exist
 public class KeycloakAccountOutcomeUnknownException extends ApiException {
 
     @Serial

@@ -135,7 +135,7 @@ public class TransactionClient {
                 .map(response -> GatewayErrors.bodyOf(response, TRANSACTION_SERVICE)));
     }
 
-    // collected here, so a failure turns into an error answer before the controller writes a 200
+    // collected here: a failure comes before the controller writes a 200
     private <T> Mono<List<T>> list(Supplier<Mono<ResponseEntity<Flux<T>>>> call) {
         return guarded(Mono.defer(call)
                 .map(response -> GatewayErrors.bodyOf(response, TRANSACTION_SERVICE))
@@ -159,7 +159,6 @@ public class TransactionClient {
                 .map(ErrorResponseDto::getError)
                 .flatMap(TransactionClient::passedThrough);
         if (passed.isEmpty()) {
-            // its body goes to the log only: it may name columns or constraints
             log.error("transaction-service answered {} to our request: {}",
                     ex.getStatusCode().value(), ex.getResponseBodyAsString());
             return new ApiException(ErrorCode.INTERNAL_ERROR);

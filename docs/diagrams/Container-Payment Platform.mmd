@@ -1,0 +1,111 @@
+---
+config:
+  theme: default
+---
+graph TB
+    client["👤 Client"]
+    admin["👤 Bank admin"]
+    
+    subgraph platform["payment-platform"]
+        individualsApi["individuals-api<br/>Spring Boot WebFlux:8081<br/>Entry point & orchestrator"]
+        personService["person-service<br/>Spring Boot MVC:8082<br/>Individuals + Audit"]
+        transactionService["transaction-service<br/>Spring Boot MVC:8084<br/>Wallets & Transactions"]
+        currencyRateService["currency-rate-service<br/>Spring Boot MVC:8088<br/>Exchange Rates"]
+        paymentService["payment-service<br/>Spring Boot MVC:8090<br/>Payments & Payouts"]
+        webhookService["webhook-service<br/>Spring Boot MVC:8087<br/>Provider Notifications"]
+        notificationService["notification-service<br/>Spring Boot MVC:8089<br/>User Notifications"]
+        
+        personDb[("person-postgres<br/>PostgreSQL 18")]
+        transactionDb[("transaction-postgres<br/>0,1 sharded<br/>PostgreSQL 18")]
+        currencyDb[("currency-postgres<br/>PostgreSQL 18")]
+        paymentDb[("payment-postgres<br/>PostgreSQL 18")]
+        webhookDb[("webhook-postgres<br/>PostgreSQL 18")]
+        notificationDb[("notification-postgres<br/>PostgreSQL 18")]
+        
+        schemaRegistry["Schema Registry<br/>Confluent<br/>Avro Schemas"]
+        mail["Mailpit<br/>SMTP Server"]
+        
+        subgraph kafka["Kafka - KRaft"]
+            userRegistered["user.registered<br/>Topic - Avro"]
+            statusUpdated["payment.status.updated<br/>Topic - Avro"]
+            statusChanged["transaction.status.changed<br/>Topic - Avro"]
+            dlt["DLT Topics<br/>Dead Letter Topics"]
+        end
+    end
+    
+    keycloak["🔐 Keycloak<br/>Identity Provider"]
+    keycloakDb[("keycloak-postgres<br/>PostgreSQL 18")]
+    
+    subgraph bank["fake-payment-provider"]
+        provider["fake-payment-provider<br/>Spring Boot MVC:8086<br/>Payment Gateway Sim"]
+        providerDb[("provider-postgres<br/>PostgreSQL 18")]
+    end
+    
+    oxr["📊 Open Exchange Rates<br/>Latest Rates API"]
+    observability["📈 Observability<br/>Prometheus, Alloy, Loki<br/>Tempo, Grafana"]
+    
+    client -->|REST /api/v1 HTTP Bearer| individualsApi
+    individualsApi -->|Admin API, Tokens| keycloak
+    keycloak -->|JDBC| keycloakDb
+    
+    individualsApi -->|REST Service Token| personService
+    individualsApi -->|REST Service Token| transactionService
+    individualsApi -->|REST Service Token| currencyRateService
+    individualsApi -->|REST Service Token| paymentService
+    individualsApi -->|REST Service Token| notificationService
+    
+    personService -->|JPA| personDb
+    transactionService -->|JPA, ShardingSphere| transactionDb
+    currencyRateService -->|JPA| currencyDb
+    paymentService -->|JPA| paymentDb
+    webhookService -->|JPA| webhookDb
+    notificationService -->|JPA| notificationDb
+    
+    currencyRateService -->|HTTPS Hourly| oxr
+    paymentService -->|HTTP Basic Auth| provider
+    provider -->|JPA| providerDb
+    provider -->|HTTP HMAC Webhook| webhookService
+    admin -->|HTTP Basic Auth| provider
+    
+    personService -->|Outbox Pattern| userRegistered
+    webhookService -->|Outbox Pattern| statusUpdated
+    transactionService -->|Outbox Pattern| statusChanged
+    
+    userRegistered -->|Consumer Group| notificationService
+    statusUpdated -->|Consumer Group| transactionService
+    statusUpdated -->|Consumer Group| paymentService
+    statusChanged -->|Consumer Group| notificationService
+    
+    transactionService -->|DLT| dlt
+    paymentService -->|DLT| dlt
+    notificationService -->|DLT| dlt
+    
+    personService -->|HTTP| schemaRegistry
+    transactionService -->|HTTP| schemaRegistry
+    paymentService -->|HTTP| schemaRegistry
+    webhookService -->|HTTP| schemaRegistry
+    notificationService -->|HTTP| schemaRegistry
+    
+    notificationService -->|SMTP| mail
+    
+    individualsApi -.->|Metrics, Logs, Traces| observability
+    personService -.->|Metrics, Logs, Traces| observability
+    transactionService -.->|Metrics, Logs, Traces| observability
+    currencyRateService -.->|Metrics, Logs, Traces| observability
+    paymentService -.->|Metrics, Logs, Traces| observability
+    webhookService -.->|Metrics, Logs, Traces| observability
+    notificationService -.->|Metrics, Logs, Traces| observability
+    
+    classDef person fill:#eef2ff,stroke:#818cf8,stroke-width:2px
+    classDef service fill:#f0fdfa,stroke:#2dd4bf,stroke-width:2px
+    classDef database fill:#f5f3ff,stroke:#a78bfa,stroke-width:2px
+    classDef external fill:#fff7ed,stroke:#fb923c,stroke-width:2px
+    classDef messaging fill:#fdf4ff,stroke:#e879f9,stroke-width:2px
+    classDef security fill:#ecfeff,stroke:#22d3ee,stroke-width:2px
+    
+    class client,admin person
+    class individualsApi,personService,transactionService,currencyRateService,paymentService,webhookService,notificationService,schemaRegistry,mail service
+    class personDb,transactionDb,currencyDb,paymentDb,webhookDb,notificationDb,keycloakDb,providerDb database
+    class oxr,observability,provider external
+    class keycloak security
+    class userRegistered,statusUpdated,statusChanged,dlt messaging

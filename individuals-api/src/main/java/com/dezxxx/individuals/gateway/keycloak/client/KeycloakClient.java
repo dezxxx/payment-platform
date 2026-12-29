@@ -46,14 +46,14 @@ public class KeycloakClient {
     private static final String BY_NAME = "/{name}";
     private static final String BY_ATTRIBUTE = "?q={query}";
 
-    // role from realm-export.json - rename both together
+    // the same name is in realm-export.json
     private static final String PLATFORM_ROLE = "USER";
 
     private static final String INVALID_GRANT = "invalid_grant";
-    // our own client failed to authenticate; Keycloak 26 says unauthorized_client
+    // Keycloak 26 says unauthorized_client
     private static final Set<String> CLIENT_AUTH_FAILURES = Set.of("invalid_client", "unauthorized_client");
 
-    // dropped this long before expiry, so a call started with it never outlives it
+    // a call started with the token never outlives it
     private static final Duration EXPIRY_MARGIN = Duration.ofSeconds(10);
 
     private final WebClient keycloakWebClient;
@@ -62,7 +62,7 @@ public class KeycloakClient {
 
     private final AtomicReference<CachedToken> adminToken = new AtomicReference<>();
 
-    // written by hand: Lombok does not copy @Qualifier onto its constructor
+    // by hand: Lombok does not copy @Qualifier
     public KeycloakClient(@Qualifier("keycloakWebClient") WebClient keycloakWebClient,
                           KeycloakProperties properties,
                           AuthMetrics metrics) {
@@ -104,13 +104,12 @@ public class KeycloakClient {
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(body),
                 response -> response.toBodilessEntity()   // 201 has no body, the id is in Location
-                        // only errors of the create itself: a failed admin token means the request was never sent
+                        // a failed admin token is not here: the create was never sent
                         .onErrorMap(KeycloakClient::mayHaveCreated,
                                 cause -> new KeycloakAccountOutcomeUnknownException(ErrorCode.DEPENDENCY_UNAVAILABLE, cause))
                         .map(KeycloakClient::idFromLocation));
     }
 
-    // user_uid never changes, unlike the email, and points at one registration only
     public Mono<String> findAccountIdByUserUid(String userUid) {
         return withAdminToken(keycloakWebClient.get()
                         .uri(properties.usersUri() + BY_ATTRIBUTE, KeycloakUserRequestDto.USER_UID_ATTRIBUTE + ":" + userUid),
@@ -126,7 +125,7 @@ public class KeycloakClient {
                 KeycloakClient::noBody);
     }
 
-    // Keycloak names it reset-password; here it sets the first password, Keycloak hashes it
+    // reset-password also sets the first password
     public Mono<Void> setAccountPassword(String keycloakUserId, String password) {
         KeycloakCredential body = KeycloakCredential.password(password);
         return withAdminToken(keycloakWebClient.put()
@@ -136,7 +135,7 @@ public class KeycloakClient {
                 KeycloakClient::noBody);
     }
 
-    // Keycloak maps roles by id, so the role is read first
+    // Keycloak assigns a role by its id
     public Mono<Void> assignPlatformRole(String keycloakUserId) {
         return findRealmRole(PLATFORM_ROLE)
                 .flatMap(role -> withAdminToken(keycloakWebClient.post()
@@ -207,13 +206,13 @@ public class KeycloakClient {
         return id;
     }
 
-    // a 4xx is a refusal and stores nothing; no answer, a lost connection or a 5xx may come after the write
+    // a 4xx stores nothing; a 5xx or no answer may come after the write
     private static boolean mayHaveCreated(Throwable cause) {
         return !(cause instanceof ApiException refusal)
                 || refusal.getErrorCode() == ErrorCode.DEPENDENCY_UNAVAILABLE;
     }
 
-    // Keycloak's text goes to the log only: it leaks internals and lets anyone probe emails
+    // the text goes to the log only: it lets anyone probe emails
     private static Mono<Throwable> translate(ClientResponse response) {
         HttpStatusCode status = response.statusCode();
         return response.bodyToMono(KeycloakError.class)
@@ -227,7 +226,7 @@ public class KeycloakClient {
                 });
     }
 
-    // a wrong password is 400 in Keycloak and 401 here; an unexpected 4xx is our bug, so 500
+    // a wrong password is 400 in Keycloak and 401 here
     private static ErrorCode classify(HttpStatusCode status, KeycloakError body) {
         String error = body.error();
         if (error != null && CLIENT_AUTH_FAILURES.contains(error)) {
@@ -278,7 +277,7 @@ public class KeycloakClient {
         }
     }
 
-    // temporary=true still answers 204, but the next login fails with "Account is not fully set up"
+    // temporary=true answers 204, but the next login fails
     private record KeycloakCredential(String type, String value, boolean temporary) {
 
         static KeycloakCredential password(String value) {

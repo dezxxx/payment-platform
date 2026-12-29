@@ -15,15 +15,13 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-// each shard on its own, past ShardingSphere: there is no user_uid to route by, and a shard that is down keeps back
-// only its own transactions
+// each shard on its own: there is no user_uid to route by
 @Slf4j
 @Repository
 @RequiredArgsConstructor
 public class PendingTransactionRepository {
 
-    // one statement moves next_check_at and returns the rows, so the pause is also the lease: another caller does not
-    // get them until then. Pauses of 2, 4, 8 minutes, then max-pause
+    // the moved next_check_at is the lease: nobody else takes the row until then
     private static final String CLAIM_DUE = """
             WITH due AS (
                 SELECT uid FROM transactions

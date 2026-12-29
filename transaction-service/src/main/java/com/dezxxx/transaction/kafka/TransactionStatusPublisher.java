@@ -31,10 +31,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
-// sends the unsent rows of outbox_events, each shard on its own: a shard that is down stops only its own events.
-// sent_at is set only after the broker acknowledged, so a failure leaves the row for the next run: at-least-once,
-// the readers deduplicate by eventId (the row's uid). A row that cannot be turned into an event would fail on every
-// run, so it is set aside with the reason
+// each shard on its own; sent_at only after the ack: at-least-once, the readers deduplicate by eventId
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -59,7 +56,7 @@ public class TransactionStatusPublisher {
 
     private static final String COUNT_FAILED = "SELECT count(*) FROM outbox_events WHERE failed_at IS NOT NULL";
 
-    // a shard that cannot be counted shows -1: TransactionOutboxNotDrained fires on any value but 0
+    // -1 fires TransactionOutboxNotDrained
     private static final long COUNT_UNKNOWN = -1;
 
     private final ShardDataSources shardDataSources;
@@ -71,7 +68,6 @@ public class TransactionStatusPublisher {
     private final Propagator propagator;
     private final Clock clock;
 
-    // built on the first run: ShardingSphere opens the shard pools with the application context
     private List<ShardOutbox> shards;
 
     @Scheduled(fixedDelayString = "${transaction.outbox.publish-interval}")
@@ -97,8 +93,7 @@ public class TransactionStatusPublisher {
         }
     }
 
-    // in order; the first row Kafka does not take stops the batch of this shard, so a later event of a user never
-    // overtakes an earlier one
+    // the first unsent row stops the batch, so events never overtake each other
     private void publishBatch(ShardOutbox shard) {
         List<OutboxRow> rows = shard.jdbc().query(SELECT_UNSENT, (resultSet, rowNumber) -> new OutboxRow(
                 resultSet.getObject("uid", UUID.class), resultSet.getObject("transaction_uid", UUID.class),
@@ -118,7 +113,7 @@ public class TransactionStatusPublisher {
         }
     }
 
-    // support clears failed_at when the cause is gone, and the row is sent again
+    // support clears failed_at, and the row is sent again
     private void setAside(ShardOutbox shard, OutboxRow row, RuntimeException ex) {
         String reason = ex.toString();
         shard.jdbc().update(MARK_FAILED, Timestamp.from(Instant.now(clock)),
@@ -127,7 +122,6 @@ public class TransactionStatusPublisher {
                 row.uid(), row.transactionUid(), shard.name(), reason, ex);
     }
 
-    // "try": the span scope is opened only to be closed
     @SuppressWarnings("try")
     private boolean send(OutboxRow row, TransactionStatusChanged event) {
         Span span = continueTrace(row.traceparent()).name("publish " + EventTopics.TRANSACTION_STATUS_CHANGED).start();
@@ -172,7 +166,6 @@ public class TransactionStatusPublisher {
                 .build();
     }
 
-    // the producer span continues the trace of the request or the event that changed the status
     private Span.Builder continueTrace(String traceparent) {
         if (traceparent == null) {
             return tracer.spanBuilder();

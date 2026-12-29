@@ -5,7 +5,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.MDC;
 
-// the MDC is per thread and a request hops threads, so this object rides in the Reactor Context
+// the MDC is per thread and a request hops threads
 public final class RequestLog {
 
     public static final String CONTEXT_KEY = "com.dezxxx.individuals.request-log";

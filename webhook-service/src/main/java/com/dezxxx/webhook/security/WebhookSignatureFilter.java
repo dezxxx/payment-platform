@@ -13,8 +13,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-// the signature is over the exact bytes the provider sent, so it is checked before anything parses the body;
-// the controller then reads the same bytes from CachedBodyRequest. A refused request is not stored
+// checked before the body is parsed; CachedBodyRequest gives the same bytes again
 @Slf4j
 @RequiredArgsConstructor
 public class WebhookSignatureFilter extends OncePerRequestFilter {

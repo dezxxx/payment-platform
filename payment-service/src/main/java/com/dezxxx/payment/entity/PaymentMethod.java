@@ -6,7 +6,6 @@ import jakarta.persistence.Table;
 import java.util.UUID;
 import lombok.Getter;
 
-// filled by the migrations only; the service reads it
 @Getter
 @Entity
 @Table(name = "payment_methods")

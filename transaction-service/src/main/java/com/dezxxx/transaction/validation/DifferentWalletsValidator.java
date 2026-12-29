@@ -19,7 +19,7 @@ public class DifferentWalletsValidator implements ConstraintValidator<DifferentW
         return false;
     }
 
-    // details are built from field errors only, so the error moves onto targetWalletUid
+    // details are built from field errors only
     private static void reportOnTarget(ConstraintValidatorContext context) {
         context.disableDefaultConstraintViolation();
         context.buildConstraintViolationWithTemplate(context.getDefaultConstraintMessageTemplate())

@@ -13,7 +13,6 @@ import reactor.core.publisher.Mono;
 @Slf4j
 public final class GatewayErrors {
 
-    // the codes payment-service passes on for the provider's refusal, as 502 / 503
     public static final Set<String> PROVIDER_REFUSALS = Set.of("PROVIDER_REJECTED", "PROVIDER_UNAVAILABLE");
 
     private static final String NO_ERROR = "";
@@ -40,7 +39,7 @@ public final class GatewayErrors {
         return body;
     }
 
-    // empty when the body carries no code or cannot be read
+    // empty: no code in the body
     public static String errorCodeOf(WebClientResponseException ex) {
         try {
             Map<?, ?> problem = ex.getResponseBodyAs(Map.class);

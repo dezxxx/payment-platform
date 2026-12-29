@@ -15,7 +15,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.type.SqlTypes;
 
-// the row is created by PaymentRepository.insertNew, not by save
+// inserted by PaymentRepository.insertNew, not by save
 @Getter
 @Setter
 @Entity

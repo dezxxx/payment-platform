@@ -7,10 +7,9 @@ public record ProviderResult(Outcome outcome, UUID externalId) {
     public enum Outcome {
         ACCEPTED,
         REJECTED,
-        // no attempt was handled by the provider (connection refused, connect timeout, the breaker open, 401): this
-        // call created nothing
+        // this call created nothing
         UNREACHED,
-        // a request reached the provider but no result came back: it may have created the operation
+        // the operation may exist at the provider
         UNKNOWN
     }
 

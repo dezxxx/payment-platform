@@ -12,8 +12,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import org.springframework.data.domain.Persistable;
 
-// written in the DB transaction of the status change, in the user's shard (user_uid routes it); the uid is the
-// event's eventId, so a resend after a crash carries the same id. Always new: save() inserts without a SELECT
+// the uid is the eventId; always new, so save() inserts without a SELECT
 @Getter
 @Setter
 @Entity

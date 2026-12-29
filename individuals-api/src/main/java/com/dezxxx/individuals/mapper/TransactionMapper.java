@@ -10,8 +10,7 @@ import com.dezxxx.transaction.client.model.TransactionTypeDto;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
-// our contract and transaction-service's share a name but not the fields: the user never sends the country and
-// never sees the wallet currency field, so the classes of the two sides are named in full here
+// full class names: our contract and transaction-service's share them
 @Component
 public class TransactionMapper {
 
@@ -53,8 +52,6 @@ public class TransactionMapper {
         return PaymentTypeDto.valueOf(type.name());
     }
 
-    // everything comes from the confirm answer: the id the payment is known by, the amount the provider charges (with the fee for a deposit),
-    // the method and the country sealed at init; a withdrawal has neither
     public CreatePaymentRequestDto toCreatePaymentRequest(
             UUID userUid, com.dezxxx.transaction.client.model.TransactionConfirmResponseDto confirmed,
             PaymentTypeDto type) {
