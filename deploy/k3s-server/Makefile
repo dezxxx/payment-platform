@@ -14,6 +14,11 @@ ARGOCD     := argocd
 ARGO_CHART := charts/argo-cd
 ARGO_VALUES := manifests/argocd/argocd-values.yaml
 ARGO_APPS  := manifests/argocd/web-application.yaml
+NS_SEALED  := kube-system
+SEALED     := sealed-secrets
+SEALED_CHART := charts/sealed-secrets
+SEALED_VALUES := manifests/sealed-secrets/sealed-secrets-values.yaml
+SEALED_CERT := manifests/sealed-secrets/sealed-secrets-cert.pem
 WEB        := manifests/web
 SERVER     := http://$(SERVER_IP)/
 SSH_HOST   := $(SSH_USER)@$(SERVER_IP)
@@ -36,6 +41,7 @@ export MSYS_NO_PATHCONV := 1
         ingress-template ingress-upgrade ingress-status ingress-deploy ingress-history ingress-rollback \
         ingress-conf ingress-upstream ingress-logs \
         argocd-template argocd-deploy argocd-status argocd-history argocd-rollback argocd-ui argocd-password argocd-app-apply \
+        sealed-secrets-template sealed-secrets-deploy sealed-secrets-status sealed-secrets-backup sealed-secrets-cert \
         deploy-all check ssh htop top server-health server-pods k3s-logs firewall poweroff need-server
 
 help:
@@ -66,6 +72,11 @@ help:
 	@echo argocd-ui        - web UI on https://localhost:8080 through port-forward: keep this terminal open, Ctrl+C to close
 	@echo argocd-password  - password of the admin user, generated at install
 	@echo argocd-app-apply - hand the Applications to Argo CD, once: then Git main is what runs. Lists them with sync and health
+	@echo sealed-secrets-template - show Sealed Secrets manifests, send nothing: helm template
+	@echo sealed-secrets-deploy - pipeline: helm upgrade --install into kube-system, then rollout status, then the pod
+	@echo sealed-secrets-status - Helm release, controller pod, its key Secrets: names only
+	@echo sealed-secrets-backup - private keys into SEALED_BACKUP_DIR from local.mk, outside Git, again after each key renewal every 30 days
+	@echo sealed-secrets-cert - public certificate into manifests/sealed-secrets: kubeseal encrypts with it without the cluster
 	@echo deploy-all       - whole cluster in order: ingress-deploy, then web-deploy. For an empty cluster too
 	@echo check            - request from outside: curl to port 80
 	@echo --- server, over ssh ---
@@ -198,6 +209,33 @@ argocd-password:
 argocd-app-apply:
 	kubectl apply -f $(ARGO_APPS)
 	kubectl get applications -n $(NS_ARGOCD)
+
+# --- Sealed Secrets (namespace kube-system) ---
+sealed-secrets-template:
+	helm template $(SEALED) $(SEALED_CHART) -n $(NS_SEALED) -f $(SEALED_VALUES)
+
+# The CRD SealedSecret is in the chart folder crds: Helm installs it, helm template does not show it.
+sealed-secrets-deploy:
+	helm upgrade --install $(SEALED) $(SEALED_CHART) -n $(NS_SEALED) -f $(SEALED_VALUES)
+	kubectl rollout status deploy/sealed-secrets-controller -n $(NS_SEALED)
+	kubectl get pods -n $(NS_SEALED) -l app.kubernetes.io/name=sealed-secrets -o wide
+
+# The key Secrets hold the private key: names and age only, never -o yaml here.
+sealed-secrets-status:
+	helm list -n $(NS_SEALED)
+	kubectl get pods -n $(NS_SEALED) -l app.kubernetes.io/name=sealed-secrets -o wide
+	kubectl get secret -n $(NS_SEALED) -l sealedsecrets.bitnami.com/sealed-secrets-key
+
+# Old keys stay in the cluster, so the newest backup holds all of them: one file, overwritten.
+# The folder must exist; the file holds private keys: never into Git, never on the server only.
+sealed-secrets-backup:
+	$(if $(SEALED_BACKUP_DIR),,$(error SEALED_BACKUP_DIR is not set: copy local.mk.example to local.mk))
+	kubectl get secret -n $(NS_SEALED) -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > "$(SEALED_BACKUP_DIR)/sealed-secrets-keys.yaml"
+	kubectl get secret -n $(NS_SEALED) -l sealedsecrets.bitnami.com/sealed-secrets-key
+
+# The certificate of the newest key; public, safe in Git. Refresh after each key renewal.
+sealed-secrets-cert:
+	kubeseal --fetch-cert > $(SEALED_CERT)
 
 # The controller first: the site Ingress needs its IngressClass nginx.
 deploy-all: ingress-deploy web-deploy

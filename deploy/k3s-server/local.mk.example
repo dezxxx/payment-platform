@@ -1,3 +1,5 @@
 # Copy to local.mk (not in Git) and fill in this machine's values.
+# SEALED_BACKUP_DIR: an existing folder outside the repository and off the server, for the Sealed Secrets keys.
 SERVER_IP := <server-ip>
 SSH_USER  := <ssh-user>
+SEALED_BACKUP_DIR := <backup-dir>
