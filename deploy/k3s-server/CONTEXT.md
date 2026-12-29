@@ -12,7 +12,7 @@ done by hand, then recorded here, and its commands go into the `Makefile`.
 deploy/k3s-server/
 ├── CONTEXT.md                          this file
 ├── Makefile                            every operation as a target (make help)
-├── local.mk.example                    template of local.mk: server address and SSH user (local.mk is not in Git)
+├── local.mk.example                    template of local.mk: server address, SSH user, key backup folder (local.mk is not in Git)
 ├── images/
 │   └── web/                            the site image, built by .github/workflows/web-image.yml
 │       ├── Dockerfile                  nginx:1.30.8-alpine + our page and config inside
@@ -27,12 +27,16 @@ deploy/k3s-server/
 │   │   └── 03-ingress.yaml             Ingress web: / -> Service web
 │   ├── ingress/
 │   │   └── nginx-ingress-values.yaml   our overrides of the controller chart
-│   └── argocd/
-│       ├── argocd-values.yaml          our overrides of the Argo CD chart
-│       └── web-application.yaml        Application web: Argo CD deploys manifests/web from Git main
+│   ├── argocd/
+│   │   ├── argocd-values.yaml          our overrides of the Argo CD chart
+│   │   └── web-application.yaml        Application web: Argo CD deploys manifests/web from Git main
+│   └── sealed-secrets/
+│       ├── sealed-secrets-values.yaml  our overrides of the Sealed Secrets chart
+│       └── sealed-secrets-cert.pem     public certificate of the controller: kubeseal encrypts with it
 └── charts/
     ├── nginx-ingress/                  F5 NGINX Ingress Controller chart 2.9.2, as pulled, unchanged
-    └── argo-cd/                        Argo CD chart 10.20.14 (Argo CD v3.6.7), as pulled, unchanged
+    ├── argo-cd/                        Argo CD chart 10.20.14 (Argo CD v3.6.7), as pulled, unchanged
+    └── sealed-secrets/                 Sealed Secrets chart 2.22.0 (controller v0.41.2), as pulled, unchanged
 ```
 Placeholders: `<server-ip>` is the server address on the LAN, `<ssh-user>` the login on the server,
 `<lan>` the LAN range (a `/24`).
@@ -294,6 +298,43 @@ Workflow `.github/workflows/web-image.yml` (repository root), job `build` on a G
 - **Rejected:** Argo CD Image Updater (watches the registry and changes the tag from inside the cluster): one more
   component and writes to Git from the cluster; a commit from the workflow is simpler and stays in the history.
 
+## 6c. Secrets: Sealed Secrets
+A `Secret` in Git is only base64: anyone reading the repository reads the password. Argo CD takes everything from Git,
+so secrets go to Git **encrypted**. Sealed Secrets is asymmetric encryption: the controller in the cluster holds the
+private key; `kubeseal` on the workstation encrypts with the public key; the result, a `SealedSecret`, is safe in Git.
+
+| What | Value |
+|---|---|
+| Chart | `sealed-secrets` 2.22.0 (controller v0.41.2) from `https://bitnami.github.io/sealed-secrets` (repository `bitnami/sealed-secrets`, formerly `bitnami-labs`); `helm pull … --untar` into `charts/sealed-secrets/`, SHA-256 checked against the GitHub release |
+| Release | `sealed-secrets` in `kube-system`: where `kubeseal` looks by default |
+| Our values | `fullnameOverride: sealed-secrets-controller` (the name `kubeseal` expects; the chart would say `sealed-secrets`), requests `20m` / `32Mi`, memory limit `128Mi` |
+| CLI | `kubeseal` 0.41.2 on the workstation, `kubeseal-0.41.2-windows-amd64.tar.gz` from the same release, SHA-256 checked, installed off drive C and on the user PATH |
+| Objects | Deployment `sealed-secrets-controller`, 2 Services (API for `kubeseal`, metrics), ServiceAccount, RBAC; CRD `SealedSecret` from the chart folder `crds/` (installed by Helm, not shown by `helm template`) |
+
+**Flow:** a plain Secret written on the workstation (never committed) → `kubeseal` → `SealedSecret` → Git → Argo CD applies
+it → the controller decrypts it → a plain `Secret` in the target namespace → the pod reads it. Argo CD never sees the
+password. A `SealedSecret` is bound to its name and namespace: copied elsewhere it does not decrypt.
+
+**The key.** The controller creates a key pair on first start (Secret with label
+`sealedsecrets.bitnami.com/sealed-secrets-key` in `kube-system`) and a new one every 30 days; old keys stay, so old
+`SealedSecret`s still decrypt, new ones use the newest key. Losing the keys (the cluster) means no `SealedSecret` in Git
+can be decrypted. Backup, kept outside the server and out of Git, renewed after each key renewal:
+`kubectl get secret -n kube-system -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > main.key`; restore:
+`kubectl apply -f main.key`, then delete the controller pod.
+
+**Rejected:** SOPS (encryption around the repo, a plugin in Argo CD to decrypt: more moving parts); External Secrets
+(needs an external store such as Vault or a cloud secret manager, none here).
+
+**Public certificate in Git:** `manifests/sealed-secrets/sealed-secrets-cert.pem` (`make sealed-secrets-cert` =
+`kubeseal --fetch-cert`), so sealing needs no access to the cluster: `kubeseal --cert <file>`, also from CI. Public, safe
+in Git; refreshed after each key renewal (an older certificate still works: its key stays in the cluster).
+**Backup target:** `make sealed-secrets-backup` writes `sealed-secrets-keys.yaml` into `SEALED_BACKUP_DIR` from `local.mk`
+(an existing folder off the server and out of Git); one file, overwritten, because the cluster keeps the old keys.
+
+`make sealed-secrets-deploy` (= `helm upgrade --install … -n kube-system -f values` + `rollout status` + pod),
+`make sealed-secrets-status` (release, pod, key Secrets by name only).
+`helm list` without `-n` shows only the namespace `default`: the release is seen with `helm list -n kube-system` or `-A`.
+
 ## 7. Operations: Makefile
 All commands that were run by hand are targets of the `Makefile`; it is the working environment, `make help` lists it.
 - Machine data is in `local.mk` (from `local.mk.example`, not in Git).
@@ -304,6 +345,8 @@ All commands that were run by hand are targets of the `Makefile`; it is the work
 - Look-only targets for the site and the controller: `web-logs` (who answered), `ingress-conf`, `ingress-upstream` (the load balancer: pod IPs and method), `ingress-logs`.
 - Argo CD: `argocd-template` (render only), `argocd-deploy`, `argocd-status`, `argocd-history`, `argocd-rollback`,
   `argocd-ui` (port-forward, runs until Ctrl+C), `argocd-password`, `argocd-app-apply` (hands the Applications to Argo CD, once).
+- Sealed Secrets: `sealed-secrets-template` (render only), `sealed-secrets-deploy`, `sealed-secrets-status`,
+  `sealed-secrets-backup` (keys into `SEALED_BACKUP_DIR`), `sealed-secrets-cert` (public certificate into the repository).
 - Run from this folder (`cd deploy/k3s-server` once). kubectl uses the current context (`home-server`).
 
 ## 8. Operations and diagnostics
