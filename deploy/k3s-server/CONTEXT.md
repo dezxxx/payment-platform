@@ -13,6 +13,11 @@ deploy/k3s-server/
 ├── CONTEXT.md                          this file
 ├── Makefile                            every operation as a target (make help)
 ├── local.mk.example                    template of local.mk: server address and SSH user (local.mk is not in Git)
+├── images/
+│   └── web/                            the site image, built by .github/workflows/web-image.yml
+│       ├── Dockerfile                  nginx:1.30.8-alpine + our page and config inside
+│       ├── html/index.html             the page
+│       └── nginx/default.conf          nginx config of the pods
 ├── manifests/
 │   ├── web/                            the site: kubectl apply -k manifests/web
 │   │   ├── kustomization.yaml          resources + ConfigMap generators
@@ -259,6 +264,38 @@ Objects already created by `make web-deploy` are adopted when they equal Git: no
 With the Application active, a change goes through Git: commit → PR → merge to `main`. `make web-deploy` stays only as a
 manual bypass, and `selfHeal` reverts whatever is not in `main`. A rollback is `git revert`, not `rollout undo`.
 
+**How it behaves** (checked on this cluster):
+| Event | What Argo CD does | How fast |
+|---|---|---|
+| first `make argocd-app-apply` over objects made by `make web-deploy` | adopts them: equal to Git → `Synced`, no new ReplicaSet | about a minute |
+| a merge to `main` that changes the page | `OutOfSync` → sync → new ConfigMap hash, new ReplicaSet | up to ~3 minutes (Git is polled; **Refresh** in the UI checks at once) |
+| a change by hand (`kubectl scale deploy/web -n lab --replicas=1`) | `selfHeal`: a partial sync of the same commit back to Git, `replicas: 3`; same ReplicaSet | about 2 seconds (the cluster is watched, not polled) |
+
+What is kept: **History and Rollback** (`status.history`) lists deployments of a new revision only (10 by default); a
+self-heal of the same commit is not one. The last operation is in `status.operationState`; every step (`OutOfSync`,
+"Initiated automated sync", "Partial sync … succeeded") is an Event in `argocd`, kept about an hour. Longer memory of
+such moments is monitoring (notifications, Argo CD metrics).
+
+## 6b. CI: the site image (GitHub Actions → GHCR)
+Workflow `.github/workflows/web-image.yml` (repository root), job `build` on a GitHub-hosted `ubuntu-latest` runner:
+| Step | Does |
+|---|---|
+| trigger | a push to `main` that changes `deploy/k3s-server/images/web/**`, or by hand (`workflow_dispatch`, Actions tab) |
+| tag | the short commit SHA (`${GITHUB_SHA::7}`): the tag names the commit the image is built from |
+| `docker/setup-buildx-action@v4`, `docker/login-action@v4`, `docker/build-push-action@v7` | build `images/web` and push `ghcr.io/dezxxx/web:<sha>`; login with the built-in `GITHUB_TOKEN` |
+| write the tag | `sed` sets `newTag` under `images:` in `manifests/web/kustomization.yaml`, commit `chore: web image <sha>` by `github-actions[bot]`, push to `main` |
+| delivery | Argo CD sees the commit and deploys it, as any other change of `manifests/web` |
+
+- Permissions in the workflow: `packages: write` (push to GHCR), `contents: write` (the tag commit). Nothing is configured on
+  GitHub: a package created by a workflow with `GITHUB_TOKEN` inherits the visibility of the repository, public here, so
+  k3s pulls it without credentials.
+- A push made with `GITHUB_TOKEN` starts no new workflow run: the tag commit does not build again.
+- `concurrency: web-image`: two runs never commit a tag at the same time; the second waits, `git pull --rebase` before the push.
+- The image is built from the folder, the tag from the commit: the same files give a new tag on every build. A tag is never
+  reused, `latest` is not used (Git would not change, Argo CD would see no difference).
+- **Rejected:** Argo CD Image Updater (watches the registry and changes the tag from inside the cluster): one more
+  component and writes to Git from the cluster; a commit from the workflow is simpler and stays in the history.
+
 ## 7. Operations: Makefile
 All commands that were run by hand are targets of the `Makefile`; it is the working environment, `make help` lists it.
 - Machine data is in `local.mk` (from `local.mk.example`, not in Git).
@@ -286,6 +323,7 @@ All commands that were run by hand are targets of the `Makefile`; it is the work
 | Does the Ingress work? | `kubectl describe ingress web -n lab`, `curl.exe -s -i http://<server-ip>/` | event `AddedOrUpdated` = the controller took the rule; the list of backend pod IPs; status code and `Location` of the answer |
 | Which pods does the load balancer use? | `kubectl exec -n nginx-ingress deploy/nginx-ingress-controller -- grep -rn -A6 upstream /etc/nginx/conf.d` (`make ingress-upstream`); `ls /etc/nginx/conf.d` (`make ingress-conf`); controller log (`make ingress-logs`) | the `upstream` the controller wrote itself: the IPs of the ready pods (rewritten on every change, e.g. new IPs after a reboot), `random two least_conn` (two random pods, the one with fewer active connections), `max_fails=1 fail_timeout=10s` (a failed pod is skipped for 10 s). An Ingress without host lives in `_default-server.conf` |
 | Network and access | `ufw status numbered` (`make firewall`), `ssh -o BatchMode=yes <ssh-user>@<server-ip> hostname`, `ping <server-ip>` | open ports and from where; key login without a password prompt; the server is up |
+| What did Argo CD do? | `kubectl get applications -n argocd`, `kubectl get events -n argocd --field-selector involvedObject.name=web --sort-by=.lastTimestamp`, the UI (`make argocd-ui`) | `Synced` / `OutOfSync`, `Healthy` / `Progressing` / `Degraded`; Events: which sync started, to which commit, succeeded or failed and why; History: deployments by commit |
 
 After a reboot of the server: `kubectl get nodes` → `Ready`, pods come back by themselves (`RESTARTS` +1, new pod IPs),
 `make check` → 200 (OK).
@@ -308,8 +346,8 @@ After a reboot of the server: `kubectl get nodes` → `Ready`, pods come back by
 | reboot | GRUB boots Windows by default | `grub-reboot 0` before a remote reboot, or pick Ubuntu in the menu |
 
 ## 10. Next
-1. CI/CD: an Argo CD Application for `web` (auto sync from `main`, prune, self-heal), then GitHub Actions builds images
-   into GHCR (pull model: no inbound access to the server).
+1. CI/CD: GitHub Actions builds the `web` image
+   into GHCR and writes its tag to Git; Argo CD delivers it (pull model: no inbound access to the server).
 2. Secrets out of Git (Sealed Secrets or External Secrets); then Argo CD notifications to Telegram / Slack.
 3. The platform services in the cluster, with Postgres, Kafka and Redis.
 4. TLS with cert-manager and names: then `ssl-redirect` back on, `allowEmptyIngressHost` back to false, and the Argo CD UI
