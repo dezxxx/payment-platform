@@ -22,4 +22,4 @@ configMapGenerator:
 # The tag of our site image; the workflow web-image writes it after each build (the short commit SHA).
 images:
   - name: ghcr.io/dezxxx/web
-    newTag: not-built-yet
+    newTag: 10f94ec
