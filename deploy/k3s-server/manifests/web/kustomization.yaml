@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: lab
+
+resources:
+  - 00-namespace.yaml
+  - 01-deployment.yaml
+  - 02-service.yaml
+  - 03-ingress.yaml
+
+# The content hash in each ConfigMap name changes with the file, so a changed page or config
+# changes the pod template: a new ReplicaSet, a revision, and `rollout undo` works for it.
+configMapGenerator:
+  - name: web-html
+    files:
+      - html/index.html
+  - name: web-nginx-conf
+    files:
+      - nginx/default.conf

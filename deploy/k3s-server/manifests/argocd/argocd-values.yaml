@@ -1,0 +1,51 @@
+# Overrides for the Argo CD chart (argo-cd 10.20.14, Argo CD v3.6.7).
+# Only what differs from the chart's values.yaml. Resources: the chart sets none; requests are a start,
+# to be corrected by kubectl top pods -n argocd. Memory limits only, no CPU limits (throttling instead of a stop).
+
+# One user: the built-in admin login is enough, no SSO.
+dex:
+  enabled: false
+
+# Turned on when the bot token can be kept as a proper Secret.
+notifications:
+  enabled: false
+
+controller:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+repoServer:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+server:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
+redis:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      memory: 64Mi
+
+applicationSet:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 64Mi

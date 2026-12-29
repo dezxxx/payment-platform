@@ -584,6 +584,7 @@ payment-platform/              a Git root, NOT a Gradle project
 ├── docker-compose.yml
 ├── .env                       image tags, ports, credentials (not in git)
 ├── infra/                     prometheus, tempo, loki, alloy, grafana provisioning
+├── deploy/k3s-server/         the k3s server: its own CONTEXT, manifests, ingress controller chart and values, Makefile
 ├── postman/                   one collection per service: every endpoint and its failures
 ├── docs/
 │   ├── diagrams/              C4 diagrams: one folder per service (container, component, its sequences);

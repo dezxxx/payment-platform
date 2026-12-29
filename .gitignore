@@ -71,3 +71,6 @@ docs-local/
 
 # the platform merchant of a local stand, with its secrets
 fake-payment-provider/src/main/resources/db/seed-local/
+
+# Machine data of the k3s server (address, SSH user); the template is local.mk.example
+deploy/k3s-server/local.mk
