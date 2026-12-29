@@ -172,7 +172,7 @@ Built with Kustomize; delivered by Argo CD from `main` (6a). `make web-deploy` (
 | `/healthz` | `return 200` in `default.conf`, no access log | does not read files, does not fill the log with probes |
 | resources | requests `10m` / `16Mi`, limit memory `64Mi`, no CPU limit | measured ~1m / 5Mi per pod (`kubectl top pods`); over a CPU limit a process is throttled, so none is set. QoS class Burstable |
 | ServiceAccount token | `automountServiceAccountToken: false` | nginx never calls the Kubernetes API; a broken-in container finds no token. Pods that need the API get their own ServiceAccount and RBAC |
-| Page and config | inside the image (`images/web`); the tag in `images:` of the kustomization | one artifact per version: a changed page builds a new image, a new tag in Git, a new ReplicaSet and a revision. The ConfigMaps of earlier revisions were pruned by Argo CD, so a `rollout undo` to such a revision fails: roll back with `git revert` |
+| Page and config | inside the image (`images/web`); the tag in `images:` of the kustomization | one artifact per version: a changed page builds a new image, a new tag in Git, a new ReplicaSet and a revision. Argo CD pruned the ConfigMaps it tracked, so a `rollout undo` to a revision from before the image fails: roll back with `git revert`. ConfigMaps made by `kubectl apply` before Argo CD were not its own and stayed (9) |
 | change-cause | annotation `kubernetes.io/change-cause` on the Deployment | `kubectl rollout history` says what each revision is; it sits outside the pod template, so it alone makes no new ReplicaSet |
 | Service | `ClusterIP`, port `http` 80 → container port `http` | stable address in front of pods whose IPs change |
 | Ingress | class `nginx`, no host, `/` Prefix → Service `web` port `http`, `ingress.kubernetes.io/ssl-redirect: "false"` | see 6 and 9 (known traps) |
@@ -342,6 +342,8 @@ After a reboot of the server: `kubectl get nodes` → `Ready`, pods come back by
 | waiting for a release by pod label | a Job pod of the release (`argocd-redis-secret-init`) stays `Completed` and never becomes Ready: `kubectl wait pods -l … --for=condition=Ready` hangs until its timeout | wait for Deployments (`condition=Available`) and StatefulSets (`rollout status`) |
 | `make web-deploy` with the Application active | the change is applied, then `selfHeal` reverts it to Git `main` within minutes | change the files in Git and merge |
 | reboot | GRUB boots Windows by default | `grub-reboot 0` before a remote reboot, or pick Ubuntu in the menu |
+| `prune` and objects made by hand | Argo CD prunes only what it tracks (annotation `argocd.argoproj.io/tracking-id`); objects left by an earlier `kubectl apply` stay, here 3 old ConfigMaps in `lab` | list them with `kubectl get cm -n lab -o custom-columns=NAME:.metadata.name,TRACKED:.metadata.annotations.argocd\.argoproj\.io/tracking-id`, check nothing mounts them, delete by hand |
+| EndpointSlice in the Argo CD UI | not shown: Argo CD excludes `Endpoints` and `EndpointSlice` by default (`resource.exclusions` in `argocd-cm`), they change on every readiness change | `kubectl get endpointslice -n lab`; the UI Network view shows Ingress → Service → pods |
 
 ## 10. Next
 1. CI/CD: GitHub Actions builds the `web` image
