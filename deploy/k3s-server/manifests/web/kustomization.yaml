@@ -18,3 +18,8 @@ configMapGenerator:
   - name: web-nginx-conf
     files:
       - nginx/default.conf
+
+# The tag of our site image; the workflow web-image writes it after each build (the short commit SHA).
+images:
+  - name: ghcr.io/dezxxx/web
+    newTag: not-built-yet
