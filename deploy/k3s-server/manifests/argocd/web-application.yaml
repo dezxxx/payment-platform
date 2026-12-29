@@ -1,4 +1,4 @@
-# The site web is deployed by Argo CD from Git: main, folder manifests/web. Applied once: make argocd-apps.
+# The site web is deployed by Argo CD from Git: main, folder manifests/web. Applied once: make argocd-app-apply.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

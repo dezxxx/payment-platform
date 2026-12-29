@@ -35,7 +35,7 @@ export MSYS_NO_PATHCONV := 1
 .PHONY: help nodes web-build web-apply web-status web-deploy web-history web-undo web-undo-to web-logs \
         ingress-template ingress-upgrade ingress-status ingress-deploy ingress-history ingress-rollback \
         ingress-conf ingress-upstream ingress-logs \
-        argocd-template argocd-deploy argocd-status argocd-history argocd-rollback argocd-ui argocd-password argocd-apps \
+        argocd-template argocd-deploy argocd-status argocd-history argocd-rollback argocd-ui argocd-password argocd-app-apply \
         deploy-all check ssh htop top server-health server-pods k3s-logs firewall poweroff need-server
 
 help:
@@ -65,7 +65,7 @@ help:
 	@echo argocd-rollback  - Argo CD back to previous Helm version, or REV=1. Values file stays newer: fix it, then argocd-deploy
 	@echo argocd-ui        - web UI on https://localhost:8080 through port-forward: keep this terminal open, Ctrl+C to close
 	@echo argocd-password  - password of the admin user, generated at install
-	@echo argocd-apps      - hand the Applications to Argo CD, once: then Git main is what runs. Lists them with sync and health
+	@echo argocd-app-apply - hand the Applications to Argo CD, once: then Git main is what runs. Lists them with sync and health
 	@echo deploy-all       - whole cluster in order: ingress-deploy, then web-deploy. For an empty cluster too
 	@echo check            - request from outside: curl to port 80
 	@echo --- server, over ssh ---
@@ -195,7 +195,7 @@ argocd-password:
 	kubectl get secret argocd-initial-admin-secret -n $(NS_ARGOCD) -o go-template="{{println (.data.password | base64decode)}}"
 
 # Once applied, Argo CD keeps the site equal to Git main by itself; this is not run on every change.
-argocd-apps:
+argocd-app-apply:
 	kubectl apply -f $(ARGO_APPS)
 	kubectl get applications -n $(NS_ARGOCD)
 

@@ -250,7 +250,7 @@ The UI talks HTTPS, the `argocd` CLI talks gRPC (HTTP/2) on the same port. Expos
 needs a host and TLS: one Ingress with `--grpc-web` on the CLI, or a second gRPC Ingress (`server.ingressGrpc`), or SSL
 passthrough; part of the TLS step.
 
-**Application `web`** (`manifests/argocd/web-application.yaml`, applied once by `make argocd-apps`): source = this
+**Application `web`** (`manifests/argocd/web-application.yaml`, applied once by `make argocd-app-apply`): source = this
 repository, `main`, `deploy/k3s-server/manifests/web` (Argo CD finds the `kustomization.yaml` itself); destination = this
 cluster (`https://kubernetes.default.svc`), namespace `lab`. Automated sync with `prune` (a file removed from Git removes
 its object) and `selfHeal` (a change by hand in the cluster is reverted); both are `false` unless set. The repository is
@@ -268,7 +268,7 @@ All commands that were run by hand are targets of the `Makefile`; it is the work
   `containerd-shim` → `pause` → `nginx`), `htop`, `k3s-logs`, `firewall`, `poweroff`.
 - Look-only targets for the site and the controller: `web-logs` (who answered), `ingress-conf`, `ingress-upstream` (the load balancer: pod IPs and method), `ingress-logs`.
 - Argo CD: `argocd-template` (render only), `argocd-deploy`, `argocd-status`, `argocd-history`, `argocd-rollback`,
-  `argocd-ui` (port-forward, runs until Ctrl+C), `argocd-password`, `argocd-apps` (hands the Applications to Argo CD, once).
+  `argocd-ui` (port-forward, runs until Ctrl+C), `argocd-password`, `argocd-app-apply` (hands the Applications to Argo CD, once).
 - Run from this folder (`cd deploy/k3s-server` once). kubectl uses the current context (`home-server`).
 
 ## 8. Operations and diagnostics

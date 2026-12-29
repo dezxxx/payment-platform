@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: web
   annotations:
     # Shown in `kubectl rollout history`; outside the pod template, so changing it alone makes no new ReplicaSet.
-    kubernetes.io/change-cause: "version 3"
+    kubernetes.io/change-cause: "version 4"
 spec:
   replicas: 3
   selector:
