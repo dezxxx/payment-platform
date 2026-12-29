@@ -1,0 +1,13 @@
+# Overrides for the F5 NGINX Ingress Controller chart (nginx-ingress 2.9.2, controller 5.8.2).
+# Only what differs from the chart's values.yaml or must be visible here.
+controller:
+  # Serve Ingress rules without host: the site is reached by the server IP.
+  # Back to false once sites get names and TLS.
+  allowEmptyIngressHost: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    # Not set by the chart; no CPU limit (throttling instead of a stop).
+    limits:
+      memory: 256Mi

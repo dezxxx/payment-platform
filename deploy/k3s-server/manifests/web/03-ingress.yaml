@@ -1,0 +1,24 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: lab
+  labels:
+    app.kubernetes.io/name: web
+  annotations:
+    # An Ingress without host lands in the controller's default server, which redirects HTTP to HTTPS.
+    # There is no certificate yet, so the redirect is off until TLS is added.
+    ingress.kubernetes.io/ssl-redirect: "false"
+spec:
+  ingressClassName: nginx
+  # No host: the site is reached by the server IP (controller flag allowEmptyIngressHost).
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http
